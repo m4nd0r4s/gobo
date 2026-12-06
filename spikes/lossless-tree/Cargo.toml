@@ -1,0 +1,18 @@
+[package]
+name = "spike-lossless-tree"
+description = "L0 spike: rowan against the hand-rolled flat tree of gobo-syntax (not part of the main workspace)"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Its own workspace: rowan and this crate never enter the core crates' dependency closure.
+[workspace]
+
+[dependencies]
+gobo-syntax = { path = "../../crates/gobo-syntax" }
+rowan = "0.16"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1

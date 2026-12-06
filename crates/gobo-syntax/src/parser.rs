@@ -38,10 +38,23 @@ impl Parse {
     /// comments) so that the tree covers every byte of the source.
     pub fn build<S: TreeSink>(&self, src: &str, sink: &mut S) {
         let mut next = 0usize; // next token not yet emitted
-        for ev in &self.events {
+        let last = self.events.len().saturating_sub(1);
+        for (n, ev) in self.events.iter().enumerate() {
             match *ev {
                 Event::Start(k) => sink.start_node(k),
-                Event::Finish => sink.finish_node(),
+                Event::Finish => {
+                    if n == last {
+                        // the root closes last: the trailing trivia belongs inside it
+                        while next < self.tokens.len() {
+                            let t = &self.tokens[next];
+                            if t.kind != K::Eof {
+                                sink.token(t.kind, t.span.text(src));
+                            }
+                            next += 1;
+                        }
+                    }
+                    sink.finish_node();
+                }
                 Event::Token(i) => {
                     let i = i as usize;
                     while next < i {
@@ -54,13 +67,6 @@ impl Parse {
                     next = i + 1;
                 }
             }
-        }
-        while next < self.tokens.len() {
-            let t = &self.tokens[next];
-            if t.kind != K::Eof {
-                sink.token(t.kind, t.span.text(src));
-            }
-            next += 1;
         }
     }
 }

@@ -169,3 +169,17 @@ fn long_chain_is_rejected_not_crashed() {
     assert!(p.diagnostics.iter().any(|d| d.code == "E0010"));
     assert_eq!(p.tree.text_from_tokens(), src);
 }
+
+#[test]
+fn root_covers_every_byte_including_trailing_trivia() {
+    let src = "// leading\nfn f() {}\n\n  // trailing comment\n\n";
+    let p = parse_module(src);
+    let root = p.tree.root();
+    assert_eq!(root.span().start, 0);
+    assert_eq!(root.span().end as usize, src.len());
+    assert!(p.tree.root().parent().is_none());
+    // every token has a parent (there are no loose top-level tokens)
+    for c in root.children() {
+        assert!(c.parent().is_some());
+    }
+}

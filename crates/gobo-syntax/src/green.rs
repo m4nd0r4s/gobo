@@ -39,7 +39,7 @@ impl GreenBuilder {
     pub fn new(src: &str) -> GreenBuilder {
         GreenBuilder {
             src: src.into(),
-            entries: Vec::with_capacity(src.len() / 2 + 8),
+            entries: Vec::with_capacity(src.len() + 8),
             open: Vec::with_capacity(32),
             offset: 0,
         }
