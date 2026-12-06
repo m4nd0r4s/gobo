@@ -38,3 +38,7 @@ harness = false
 [[bench]]
 name = "ablation"
 harness = false
+
+[[bench]]
+name = "binary_trees"
+harness = false
