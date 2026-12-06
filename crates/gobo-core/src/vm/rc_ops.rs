@@ -41,13 +41,15 @@ unsafe fn list_of(slot: usize, kind: u8) -> Result<*mut ListObj, Trap> {
 }
 
 rc_ops! {
-    rc_list_new_p => |p, rcb, out, ins, f| { put(rcb.add(a_of(ins)), new_list_stride(KIND_LIST_P, c_of(ins), b_of(ins)) as usize); Ok(()) };
-    rc_list_new_r => |p, rcb, out, ins, f| { put(rcb.add(a_of(ins)), new_list(KIND_LIST_R, b_of(ins)) as usize); Ok(()) };
+    rc_list_new_p => |p, rcb, out, ins, f| { put(rcb.add(a_of(ins)), new_list_stride(KIND_LIST_P, c_of(ins), b_of(ins)) as usize); if over_budget() { return Err(Trap::OutOfMemory); } Ok(()) };
+    rc_list_new_r => |p, rcb, out, ins, f| { put(rcb.add(a_of(ins)), new_list(KIND_LIST_R, b_of(ins)) as usize); if over_budget() { return Err(Trap::OutOfMemory); } Ok(()) };
     rc_list_push_p => |p, rcb, out, ins, f| {
         let o = unique(rcb.add(a_of(ins)), KIND_LIST_P)? as *mut ListObj;
         let data = &mut (*o).data;
         if data.len() >= max_words(stride_of((*o).hdr.meta)) { return Err(Trap::OutOfMemory); }
         data.push(*p.add(b_of(ins)));
+        charge(8);
+        if over_budget() { return Err(Trap::OutOfMemory); }
         Ok(())
     };
     rc_list_push_r => |p, rcb, out, ins, f| {
@@ -57,6 +59,8 @@ rc_ops! {
         let src = rcb.add(b_of(ins));
         data.push(*src as u64);
         *src = 0;
+        charge(8);
+        if over_budget() { return Err(Trap::OutOfMemory); }
         Ok(())
     };
     rc_list_get_p => |p, rcb, out, ins, f| {
@@ -163,6 +167,7 @@ rc_ops! {
     // ---- heap structs
     obj_new => |p, rcb, out, ins, f| {
         put(rcb.add(a_of(ins)), new_struct(b_of(ins), c_of(ins)) as usize);
+        if over_budget() { return Err(Trap::OutOfMemory); }
         Ok(())
     };
     obj_init_r => |p, rcb, out, ins, f| {
@@ -260,6 +265,7 @@ rc_ops! {
         s.push_str(xs);
         s.push_str(ys);
         put(rcb.add(a_of(ins)), new_str(s) as usize);
+        if over_budget() { return Err(Trap::OutOfMemory); }
         Ok(())
     };
     str_eq => |p, rcb, out, ins, f| {
@@ -318,6 +324,12 @@ unsafe fn key_s(rcb: *mut usize, r: usize) -> Result<HKey, Trap> {
         let s = expect(*rcb.add(r), KIND_STR)?;
         Ok(str_key(s as usize))
     }
+}
+
+#[inline(always)]
+fn uncharge_entry() {
+    // the entry's bytes (kept in step with `charge(MAP_ENTRY_BYTES)` on insert)
+    obj_uncharge(MAP_ENTRY_BYTES);
 }
 
 /// Insert or update. `kw`: word key (else the string in rc register `kreg`), `val`: where the
@@ -381,6 +393,10 @@ unsafe fn map_set(
                 if val_is_rc {
                     *rcb.add(c_of(ins)) = 0;
                 }
+                charge(MAP_ENTRY_BYTES);
+                if over_budget() {
+                    return Err(Trap::OutOfMemory);
+                }
             }
         }
         Ok(())
@@ -412,6 +428,10 @@ unsafe fn set_add(p: *mut u64, rcb: *mut usize, ins: u32, key_is_str: bool) -> R
                 *kp = 0;
             } else {
                 (*m).keys.push(*p.add(b_of(ins)));
+            }
+            charge(MAP_ENTRY_BYTES);
+            if over_budget() {
+                return Err(Trap::OutOfMemory);
             }
         } else if key_is_str {
             let kp = rcb.add(b_of(ins));
@@ -496,6 +516,7 @@ unsafe fn map_remove(p: *mut u64, rcb: *mut usize, ins: u32, key_is_str: bool) -
         match (*m).find(&hk) {
             Some(i) => {
                 let (k, v) = (*m).remove_at(i, &hk);
+                uncharge_entry();
                 if fl & MAP_KEY_STR != 0 {
                     release(k as usize);
                 }
@@ -544,6 +565,8 @@ rc_ops! {
             for &k in (*m).keys.iter() { retain(k as usize); }
         }
         (*(l as *mut ListObj)).data.extend_from_slice(&(*m).keys);
+        charge((*m).keys.len() * 8);
+        if over_budget() { return Err(Trap::OutOfMemory); }
         put(rcb.add(a_of(ins)), l as usize);
         Ok(())
     };
@@ -557,6 +580,8 @@ rc_ops! {
             for &v in (*m).vals.iter() { retain(v as usize); }
         }
         (*(l as *mut ListObj)).data.extend_from_slice(&(*m).vals);
+        charge((*m).vals.len() * 8);
+        if over_budget() { return Err(Trap::OutOfMemory); }
         put(rcb.add(a_of(ins)), l as usize);
         Ok(())
     };

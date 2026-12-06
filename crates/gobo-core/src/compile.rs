@@ -594,10 +594,11 @@ impl<'a> FnCompiler<'a> {
             }
             HKind::Block(stmts, tail) => {
                 let (n, rn) = (self.next, self.rc_next);
-                self.stmts(stmts);
+                let held = self.stmts(stmts);
                 if let Some(t) = tail {
                     self.expr_to(t, dst);
                 }
+                self.release_held(&held, e);
                 self.next = n;
                 self.rc_next = rn;
             }
@@ -763,7 +764,10 @@ impl<'a> FnCompiler<'a> {
         }
     }
 
-    fn stmts(&mut self, stmts: &[HStmt]) {
+    /// Compile the statements of a block; returns the rc registers its `let`s hold, which the
+    /// block releases when it ends (so a heap value does not outlive its scope).
+    fn stmts(&mut self, stmts: &[HStmt]) -> Vec<u8> {
+        let mut held = Vec::new();
         for s in stmts {
             match s {
                 HStmt::Let(id, init) => {
@@ -773,6 +777,7 @@ impl<'a> FnCompiler<'a> {
                         let r = self.alloc_rc();
                         self.reg_of[*id as usize] = r as u32;
                         self.rc_to(init, r);
+                        held.push(r);
                     } else {
                         let w = self.width(ty);
                         let r = self.alloc(w);
@@ -797,6 +802,17 @@ impl<'a> FnCompiler<'a> {
                 }
                 HStmt::Expr(e) => self.effect(e),
             }
+        }
+        held
+    }
+
+    /// Release the heap values a finished block's `let`s held (unless the block diverged).
+    fn release_held(&mut self, held: &[u8], block: &HExpr) {
+        if block.ty == Ty::Never {
+            return;
+        }
+        for &r in held {
+            self.emit(abc(Op::RcClear, r, 0, 0));
         }
     }
 
@@ -989,10 +1005,11 @@ impl<'a> FnCompiler<'a> {
             }
             HKind::Block(stmts, tail) => {
                 let (n, rn) = (self.next, self.rc_next);
-                self.stmts(stmts);
+                let held = self.stmts(stmts);
                 if let Some(t) = tail {
                     self.rc_to(t, rdst);
                 }
+                self.release_held(&held, e);
                 self.next = n;
                 self.rc_next = rn;
             }

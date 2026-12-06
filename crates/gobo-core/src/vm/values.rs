@@ -201,7 +201,10 @@ impl Cx<'_> {
                     let l = new_list(KIND_LIST_R, xs.len());
                     for x in xs {
                         match self.obj(x, el) {
-                            Ok(p) => unsafe { (*(l as *mut ListObj)).data.push(p as u64) },
+                            Ok(p) => unsafe {
+                                (*(l as *mut ListObj)).data.push(p as u64);
+                                charge(8);
+                            },
                             Err(e) => {
                                 unsafe { release(l as usize) };
                                 return Err(e);
@@ -219,6 +222,7 @@ impl Cx<'_> {
                             return Err(e);
                         }
                         unsafe { (*(l as *mut ListObj)).data.extend_from_slice(&w) };
+                        charge(w.len() * 8);
                     }
                     Ok(l as usize)
                 }
@@ -277,6 +281,7 @@ impl Cx<'_> {
                                 (*mo).index.insert(hk, pos);
                                 (*mo).keys.push(kw);
                                 (*mo).vals.push(vw);
+                                charge(MAP_ENTRY_BYTES);
                             }
                         }
                         Ok(())
@@ -304,6 +309,7 @@ impl Cx<'_> {
                                 let pos = (*mo).keys.len() as u32;
                                 (*mo).index.insert(hk, pos);
                                 (*mo).keys.push(kw);
+                                charge(MAP_ENTRY_BYTES);
                             }
                         },
                         Err(e) => {
@@ -729,6 +735,15 @@ impl Vm {
     /// # Safety
     /// As [`Vm::call`].
     pub unsafe fn call_values(
+        &mut self,
+        ctx: *mut (),
+        func: u32,
+        args: &[Value],
+    ) -> Result<Value, ScriptError> {
+        self.guarded(|vm| unsafe { vm.call_values_inner(ctx, func, args) })
+    }
+
+    unsafe fn call_values_inner(
         &mut self,
         ctx: *mut (),
         func: u32,

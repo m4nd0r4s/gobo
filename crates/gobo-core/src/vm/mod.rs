@@ -25,7 +25,7 @@ use crate::schema::Value;
 use crate::verify::{VerifyError, verify};
 use std::sync::Arc;
 
-pub use obj::{ListObj, live_lists, live_objects, reset_live_objects};
+pub use obj::{ListObj, heap_bytes, live_lists, live_objects, reset_live_objects};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -118,6 +118,10 @@ pub struct Limits {
     /// Maximum size in slots of the prim and rc stacks (they start small and grow on demand).
     pub prim_slots: usize,
     pub rc_slots: usize,
+    /// The heap one call may build up (approximate bytes of strings, lists, objects and maps);
+    /// past it the call traps with `OutOfMemory`. Bytes a call leaves behind (only hand-written
+    /// bytecode can build a reference cycle) are subtracted from the VM's later calls.
+    pub heap_bytes: usize,
 }
 
 impl Default for Limits {
@@ -127,6 +131,7 @@ impl Default for Limits {
             max_depth: 4096,
             prim_slots: 1 << 20,
             rc_slots: 1 << 14,
+            heap_bytes: 256 << 20,
         }
     }
 }
@@ -162,6 +167,8 @@ pub struct Vm {
     pub(crate) host_values: Vec<Option<ValuesHostFn>>,
     /// The message of the last failed host function (read when the trap is reported).
     pub(crate) host_error: Option<String>,
+    /// Bytes calls of this VM left alive (leaked reference cycles): charged against the budget.
+    leaked_bytes: usize,
     // The stacks grow on demand (doubling, up to the limits). `p_ptr`/`r_ptr` always point at the
     // current buffers; code that caches them must refresh after a call (see `grow`).
     p: Vec<u64>,
@@ -353,6 +360,7 @@ impl Vm {
             host,
             host_values,
             host_error: None,
+            leaked_bytes: 0,
             p_cap: p.len(),
             r_cap: r.len(),
             p,
@@ -372,6 +380,27 @@ impl Vm {
             rb: 0,
             dispatch: Dispatch::Match,
         })
+    }
+
+    /// Bytes that finished calls left alive in this VM (a leaked reference cycle); the heap budget
+    /// of every later call is reduced by this much.
+    pub fn leaked_bytes(&self) -> usize {
+        self.leaked_bytes
+    }
+
+    /// Run `f` as one entry from the host: set the heap ceiling (the budget less what this VM
+    /// has already leaked), and afterwards charge the bytes the entry left behind as leaked.
+    pub(crate) fn guarded<R>(&mut self, f: impl FnOnce(&mut Vm) -> R) -> R {
+        let pre = obj::heap_bytes();
+        let budget = self.limits.heap_bytes.saturating_sub(self.leaked_bytes);
+        obj::set_heap_limit(pre.saturating_add(budget));
+        let r = f(self);
+        obj::set_heap_limit(usize::MAX);
+        let post = obj::heap_bytes();
+        if post > pre {
+            self.leaked_bytes += post - pre;
+        }
+        r
     }
 
     pub fn program(&self) -> &Arc<Program> {
@@ -442,12 +471,12 @@ impl Vm {
     ) -> Result<(), ScriptError> {
         self.check_entry(func, args.len(), ret.len())?;
         self.reserve_entry(func)?;
-        unsafe {
-            std::ptr::copy_nonoverlapping(args.as_ptr(), self.p_ptr, args.len());
-            self.enter(ctx, func)?;
-            std::ptr::copy_nonoverlapping(self.p_ptr, ret.as_mut_ptr(), ret.len());
-        }
-        Ok(())
+        self.guarded(|vm| unsafe {
+            std::ptr::copy_nonoverlapping(args.as_ptr(), vm.p_ptr, args.len());
+            vm.enter(ctx, func)?;
+            std::ptr::copy_nonoverlapping(vm.p_ptr, ret.as_mut_ptr(), ret.len());
+            Ok(())
+        })
     }
 
     /// Run `func` once per `stride`-slot instance in `data`, in one VM entry. The instance is the
@@ -469,16 +498,16 @@ impl Vm {
             stride > 0 && data.len().is_multiple_of(stride),
             "data must be a whole number of instances"
         );
-        unsafe {
-            let p = self.p_ptr;
+        self.guarded(|vm| unsafe {
+            let p = vm.p_ptr;
             std::ptr::copy_nonoverlapping(extra.as_ptr(), p.add(stride), extra.len());
             for inst in data.chunks_exact_mut(stride) {
                 std::ptr::copy_nonoverlapping(inst.as_ptr(), p, stride);
-                self.enter(ctx, func)?;
+                vm.enter(ctx, func)?;
                 std::ptr::copy_nonoverlapping(p, inst.as_mut_ptr(), stride);
             }
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     /// Grow the stacks (if needed) so that `func`'s own frame fits.

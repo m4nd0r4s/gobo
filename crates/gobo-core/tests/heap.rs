@@ -325,3 +325,120 @@ fn f() -> int {
 "#;
     assert_eq!(run(src, "f", &[], 1), vec![6 * 1000 + 100]);
 }
+
+// ---- the heap budget (L1b, bead .30) ------------------------------------------------------
+
+fn budget_limits(bytes: usize) -> Limits {
+    Limits {
+        heap_bytes: bytes,
+        ..Limits::default()
+    }
+}
+
+#[test]
+fn a_call_that_builds_too_much_traps_and_frees_what_it_built() {
+    let src = r#"
+fn lists() -> int {
+    var xs: [int] = []
+    var i = 0
+    while i < 10000000 { xs.push(i); i += 1 }
+    xs.len()
+}
+fn strings() -> int {
+    var s = "xxxxxxxx"
+    while true { s = s + s }
+    0
+}
+fn nodes() -> int {
+    var xs: [[int]] = []
+    var i = 0
+    while i < 1000000 { xs.push([i, i, i]); i += 1 }
+    xs.len()
+}
+"#;
+    for name in ["lists", "strings", "nodes"] {
+        let before = live_objects();
+        {
+            let mut vm = vm_for(src, budget_limits(1 << 20));
+            let id = vm.program().func_index(name).unwrap();
+            let e = unsafe { vm.call(std::ptr::null_mut(), id, &[], &mut [0u64; 1]) }.unwrap_err();
+            assert_eq!(e.trap(), Some(Trap::OutOfMemory), "{name}");
+            assert_eq!(vm.leaked_bytes(), 0, "{name}: a trap unwinds everything");
+        }
+        assert_eq!(live_objects(), before, "{name} leaked");
+    }
+}
+
+#[test]
+fn a_modest_call_fits_a_modest_budget_again_and_again() {
+    let src = r#"
+fn go() -> int {
+    var xs: [int] = []
+    for i in 0..1000 { xs.push(i) }
+    xs.len()
+}
+"#;
+    let mut vm = vm_for(src, budget_limits(256 << 10));
+    let id = vm.program().func_index("go").unwrap();
+    for _ in 0..200 {
+        let mut ret = [0u64; 1];
+        unsafe { vm.call(std::ptr::null_mut(), id, &[], &mut ret).unwrap() };
+        assert_eq!(ret[0], 1000);
+    }
+    assert_eq!(vm.leaked_bytes(), 0, "freed lists are not charged again");
+}
+
+/// A reference cycle needs hand-written bytecode (the compiler's values are acyclic): the VM
+/// charges what a call leaves behind against its later calls, so a leaking program runs out of
+/// budget instead of exhausting the process.
+#[test]
+fn leaked_cycles_are_bounded_by_the_budget() {
+    use gobo_core::bytecode::{Function, Op, Program, abc};
+    use gobo_core::ty::Ty;
+    let code = vec![
+        abc(Op::ObjNew, 0, 1, 0),   // r0 = a one-field object
+        abc(Op::RcCopy, 1, 0, 0),   // r1 = r0 (count 2)
+        abc(Op::ObjInitR, 0, 0, 1), // r0.field = r1: the object holds itself
+        abc(Op::Ret, 0, 0, 0),      // the frame releases r0: the count falls to 1, never to 0
+    ];
+    let n = code.len();
+    let prog = Program {
+        funcs: vec![Function {
+            name: "leak".into(),
+            code,
+            consts: vec![],
+            spans: vec![0; n],
+            param_tys: vec![],
+            ret_ty: Ty::Unit,
+            ret_rc: false,
+            param_slots: 0,
+            ret_slots: 0,
+            prim_regs: 4,
+            rc_params: 0,
+            rc_locals: 2,
+            rc_regs: 6,
+            closure_sig: None,
+        }],
+        host: vec![],
+        structs: vec![],
+        tab: Default::default(),
+        strings: vec![],
+    };
+    let before = live_objects();
+    let mut vm = Vm::new(Arc::new(prog), vec![], budget_limits(200)).unwrap();
+    let mut outcomes = Vec::new();
+    for _ in 0..20 {
+        outcomes.push(unsafe { vm.call(std::ptr::null_mut(), 0, &[], &mut []) });
+    }
+    let ok = outcomes.iter().filter(|r| r.is_ok()).count();
+    assert!((1..20).contains(&ok), "some calls fit the budget: {ok}");
+    let last = outcomes.last().unwrap().as_ref().unwrap_err();
+    assert_eq!(last.trap(), Some(Trap::OutOfMemory));
+    let leaked = vm.leaked_bytes();
+    assert!(
+        leaked > 0 && leaked <= 200,
+        "the leak stays within the budget: {leaked}"
+    );
+    // the deliberate leak is not a leak of the test suite
+    gobo_core::vm::reset_live_objects(before);
+}

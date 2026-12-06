@@ -313,6 +313,7 @@ fn random_bytecode_is_verified_or_rejected_and_verified_code_cannot_crash_the_vm
                 max_depth: 32,
                 prim_slots: 2048,
                 rc_slots: 128,
+                heap_bytes: 16 << 20,
             };
             let mut vm =
                 Vm::new(Arc::new(prog.clone()), vec![], limits).expect("verified code loads");

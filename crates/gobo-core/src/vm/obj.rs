@@ -111,6 +111,7 @@ impl MapObj {
 
 pub fn new_map(flags: u32) -> *mut ObjHeader {
     track(1);
+    charge(OBJ_OVERHEAD);
     Box::into_raw(Box::new(MapObj {
         hdr: ObjHeader {
             rc: 1,
@@ -136,7 +137,42 @@ pub struct StrObj {
 
 thread_local! {
     static LIVE: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
+    /// Approximate bytes held by live objects on this thread, and the ceiling of the call that is
+    /// running (`usize::MAX` when none): the per-VM heap budget (`Limits::heap_bytes`).
+    static BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static LIMIT: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
 }
+/// Approximate live heap bytes on this thread.
+pub fn heap_bytes() -> usize {
+    BYTES.with(|c| c.get())
+}
+/// Set the byte ceiling for the call about to run.
+pub fn set_heap_limit(limit: usize) {
+    LIMIT.with(|c| c.set(limit));
+}
+/// Has the running call used more than its budget?
+#[inline(always)]
+pub fn over_budget() -> bool {
+    BYTES.with(|b| b.get()) > LIMIT.with(|l| l.get())
+}
+/// Charge `n` bytes (a list gaining words, a map gaining an entry).
+#[inline(always)]
+pub fn charge(n: usize) {
+    BYTES.with(|b| b.set(b.get() + n));
+}
+/// Give `n` bytes back (a map losing an entry).
+#[inline(always)]
+pub fn obj_uncharge(n: usize) {
+    uncharge(n)
+}
+#[inline(always)]
+fn uncharge(n: usize) {
+    BYTES.with(|b| b.set(b.get().saturating_sub(n)));
+}
+/// Bytes charged for an object's header (and the allocator's rounding).
+const OBJ_OVERHEAD: usize = 48;
+/// Bytes charged per map entry.
+pub const MAP_ENTRY_BYTES: usize = 64;
 /// Number of heap objects currently alive on this thread (a leak check for tests).
 pub fn live_objects() -> isize {
     LIVE.with(|c| c.get())
@@ -192,6 +228,7 @@ pub unsafe fn new_struct(nrc: usize, nprim: usize) -> *mut ObjHeader {
         (*o).rc = 1;
         (*o).meta = KIND_STRUCT as u32 | (nrc as u32) << 8 | (nprim as u32) << 16;
         track(1);
+        charge((HDR_WORDS + nrc + nprim) * 8);
         o
     }
 }
@@ -203,6 +240,7 @@ pub fn new_list(kind: u8, cap: usize) -> *mut ObjHeader {
 
 pub fn new_list_stride(kind: u8, stride: usize, cap: usize) -> *mut ObjHeader {
     track(1);
+    charge(OBJ_OVERHEAD);
     Box::into_raw(Box::new(ListObj {
         hdr: ObjHeader {
             rc: 1,
@@ -214,14 +252,16 @@ pub fn new_list_stride(kind: u8, stride: usize, cap: usize) -> *mut ObjHeader {
 }
 
 pub fn new_str(s: impl Into<Box<str>>) -> *mut ObjHeader {
+    let s: Box<str> = s.into();
     track(1);
+    charge(OBJ_OVERHEAD + s.len());
     Box::into_raw(Box::new(StrObj {
         hdr: ObjHeader {
             rc: 1,
             meta: KIND_STR as u32,
             link: null_mut(),
         },
-        s: s.into(),
+        s,
     })) as *mut ObjHeader
 }
 
@@ -298,6 +338,7 @@ unsafe fn free_chain(root: *mut ObjHeader) {
                     for i in 0..nrc {
                         dec_child(*w.add(i) as usize, &mut head);
                     }
+                    uncharge((HDR_WORDS + nrc + np) * 8);
                     dealloc(o as *mut u8, struct_layout(nrc + np));
                 }
                 KIND_LIST_R => {
@@ -305,9 +346,13 @@ unsafe fn free_chain(root: *mut ObjHeader) {
                     for &c in (*l).data.iter() {
                         dec_child(c as usize, &mut head);
                     }
+                    uncharge(OBJ_OVERHEAD + (*l).data.len() * 8);
                     drop(Box::from_raw(l));
                 }
-                KIND_LIST_P => drop(Box::from_raw(o as *mut ListObj)),
+                KIND_LIST_P => {
+                    uncharge(OBJ_OVERHEAD + (*(o as *mut ListObj)).data.len() * 8);
+                    drop(Box::from_raw(o as *mut ListObj))
+                }
                 KIND_MAP => {
                     let m = o as *mut MapObj;
                     let fl = (*m).flags();
@@ -321,9 +366,13 @@ unsafe fn free_chain(root: *mut ObjHeader) {
                             dec_child(c as usize, &mut head);
                         }
                     }
+                    uncharge(OBJ_OVERHEAD + (*m).keys.len() * MAP_ENTRY_BYTES);
                     drop(Box::from_raw(m));
                 }
-                _ => drop(Box::from_raw(o as *mut StrObj)),
+                _ => {
+                    uncharge(OBJ_OVERHEAD + (*(o as *mut StrObj)).s.len());
+                    drop(Box::from_raw(o as *mut StrObj))
+                }
             }
         }
     }
@@ -368,6 +417,7 @@ unsafe fn clone_obj(o: *mut ObjHeader) -> *mut ObjHeader {
                     }
                 }
                 (*cl).data.extend_from_slice(&(*l).data);
+                charge((*l).data.len() * 8);
                 c
             }
             KIND_MAP => {
@@ -387,6 +437,7 @@ unsafe fn clone_obj(o: *mut ObjHeader) -> *mut ObjHeader {
                 (*c).keys = (*m).keys.clone();
                 (*c).vals = (*m).vals.clone();
                 (*c).index = (*m).index.clone();
+                charge((*m).keys.len() * MAP_ENTRY_BYTES);
                 c as *mut ObjHeader
             }
             _ => {
@@ -409,6 +460,9 @@ pub unsafe fn unique(slot: *mut usize, kind: u8) -> Result<*mut ObjHeader, Trap>
         let c = clone_obj(o);
         (*o).rc -= 1;
         *slot = c as usize;
+        if over_budget() {
+            return Err(Trap::OutOfMemory);
+        }
         Ok(c)
     }
 }
