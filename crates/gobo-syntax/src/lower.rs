@@ -568,30 +568,10 @@ fn err_expr(n: Node<'_>) -> Expr {
 }
 
 /// A node's span without its leading and trailing trivia (the tree puts whitespace inside the
-/// node that is open when it is flushed).
+/// node that is open when it is flushed). Linear in the size of the subtree: an earlier recursive
+/// version was exponential on chains of single-child nodes (found by the fuzzer, `T??????`).
 fn trimmed(n: Node<'_>) -> Span {
-    let mut it = n.children().filter(|c| !c.kind().is_trivia());
-    let first = it.next();
-    let last = n.children().filter(|c| !c.kind().is_trivia()).last();
-    match (first, last) {
-        (Some(f), Some(l)) => Span::new(trim_start(f), trim_end(l)),
-        _ => first_non_trivia(n),
-    }
-}
-
-fn trim_start(n: Node<'_>) -> u32 {
-    if n.is_token() {
-        n.span().start
-    } else {
-        trimmed(n).start
-    }
-}
-fn trim_end(n: Node<'_>) -> u32 {
-    if n.is_token() {
-        n.span().end
-    } else {
-        trimmed(n).end
-    }
+    n.content_span()
 }
 
 fn is_type(k: K) -> bool {

@@ -311,3 +311,17 @@ fn f() -> float {
     let got = f64::from_bits(run(src, "f", &[], 1)[0]);
     assert_eq!(got, 498.0 + 38.0 + 4000.0 + 20000.0);
 }
+
+#[test]
+fn operands_are_evaluated_left_to_right_even_when_the_right_side_changes_a_local() {
+    let src = r#"
+fn f() -> int {
+    var x = 1
+    let a = x + { x = 5; x }       // 1 + 5
+    var y = 10
+    let b = if y < { y = 100; 50 } { y } else { -1 }   // 10 < 50, then y is 100
+    a * 1000 + b
+}
+"#;
+    assert_eq!(run(src, "f", &[], 1), vec![6 * 1000 + 100]);
+}

@@ -69,6 +69,10 @@ thread_local! {
 pub fn live_objects() -> isize {
     LIVE.with(|c| c.get())
 }
+/// Reset the leak counter (tests that deliberately leak, e.g. cyclic bytecode).
+pub fn reset_live_objects(v: isize) {
+    LIVE.with(|c| c.set(v));
+}
 /// Old name of [`live_objects`].
 pub fn live_lists() -> isize {
     live_objects()

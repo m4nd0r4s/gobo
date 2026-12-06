@@ -8,7 +8,7 @@ use crate::lexer::{Token, lex};
 use crate::{Diagnostic, Span, SyntaxKind, SyntaxKind as K};
 
 /// Maximum nesting of blocks and expressions (a compiler-DoS limit, see proposal §9).
-pub const MAX_DEPTH: u32 = 128;
+pub const MAX_DEPTH: u32 = 64;
 /// Maximum length of a left-nested chain (`a + b + c ...`, `a.b.c ...`, `f(x)(y) ...`).
 pub const MAX_CHAIN: u32 = 256;
 
@@ -510,10 +510,37 @@ impl<'a> Parser<'a> {
     }
 
     fn ty(&mut self) {
+        if !self.enter() {
+            // too deep (`[[[[...`): consume a token so the caller makes progress, then unwind
+            if !self.at_eof() && !matches!(self.cur(), K::RBrace | K::RBracket | K::RParen) {
+                self.err_bump("too deep");
+            }
+            self.leave();
+            return;
+        }
+        self.ty_inner();
+        self.leave();
+    }
+
+    fn ty_inner(&mut self) {
         let cp = self.checkpoint();
         self.ty_atom();
-        // `T?` (and `T??`, which the lexer reads as one token)
+        // `T?` (and `T??`, which the lexer reads as one token); each `?` nests one node deeper,
+        // so the number of them is limited like every other nesting
+        let mut wraps = 0u32;
         loop {
+            wraps += 1;
+            if wraps > 16 && matches!(self.cur(), K::Question | K::QuestionQuestion) {
+                let span = self.tok(0).span;
+                self.diags.push(
+                    Diagnostic::error("E0010", "too many `?` after a type", span)
+                        .with_help("an option of an option is not supported; use one `?`"),
+                );
+                while matches!(self.cur(), K::Question | K::QuestionQuestion) {
+                    self.bump();
+                }
+                break;
+            }
             match self.cur() {
                 K::Question if !self.nl_before() => {
                     self.start_at(cp, K::OptionType);

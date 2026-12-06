@@ -1,0 +1,44 @@
+[package]
+name = "gobo-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+# Its own workspace: libFuzzer never enters the core crates' dependency closure.
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+gobo-syntax = { path = "../crates/gobo-syntax" }
+gobo-core = { path = "../crates/gobo-core" }
+
+[[bin]]
+name = "parse"
+path = "fuzz_targets/parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pipeline"
+path = "fuzz_targets/pipeline.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "verify"
+path = "fuzz_targets/verify.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ron"
+path = "fuzz_targets/ron.rs"
+test = false
+doc = false
+bench = false

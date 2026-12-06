@@ -24,7 +24,7 @@ use crate::bytecode::Program;
 use crate::verify::{VerifyError, verify};
 use std::sync::Arc;
 
-pub use obj::{ListObj, live_lists, live_objects};
+pub use obj::{ListObj, live_lists, live_objects, reset_live_objects};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]

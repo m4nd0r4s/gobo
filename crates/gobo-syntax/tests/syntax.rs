@@ -202,7 +202,11 @@ mod l1_tree {
         for (name, src) in CORPUS {
             let p = parse_module(src);
             assert_eq!(p.tree.text_from_tokens(), src, "{name} is not lossless");
-            let errors = p.diagnostics.iter().filter(|d| d.severity == gobo_syntax::Severity::Error).count();
+            let errors = p
+                .diagnostics
+                .iter()
+                .filter(|d| d.severity == gobo_syntax::Severity::Error)
+                .count();
             assert_eq!(errors > 0, name == "recover", "{name}: {:?}", p.diagnostics);
         }
     }
@@ -261,7 +265,10 @@ mod l1_tree {
             .unwrap();
         assert_eq!(d.doc, "Balance numbers for one weapon.");
         assert_eq!(d.fields[0].doc, "Damage dealt per hit.");
-        assert_eq!(d.fields[1].doc, "", "the trailing comment of field 0 is not field 1's doc");
+        assert_eq!(
+            d.fields[1].doc, "",
+            "the trailing comment of field 0 is not field 1's doc"
+        );
         assert_eq!(d.fields[0].attrs.len(), 3);
         assert_eq!(d.fields[0].attrs[1].text, "@range(1, 500)");
     }
@@ -286,9 +293,18 @@ mod l1_tree {
             internal.set_default_edit("7").unwrap(),
         ];
         let out = apply_edits(src, &edits).unwrap();
-        assert!(out.contains("export damage: float = 12.5 // trailing comment"), "{out}");
-        assert!(out.contains("@was(\"delay\") @group(\"Damage\") @range(0.05, 5)"), "{out}");
-        assert!(out.contains("export projectile: Asset<Vfx> = none"), "{out}");
+        assert!(
+            out.contains("export damage: float = 12.5 // trailing comment"),
+            "{out}"
+        );
+        assert!(
+            out.contains("@was(\"delay\") @group(\"Damage\") @range(0.05, 5)"),
+            "{out}"
+        );
+        assert!(
+            out.contains("export projectile: Asset<Vfx> = none"),
+            "{out}"
+        );
         assert!(out.contains("internal: int = 7"), "{out}");
         // everything else is byte for byte the same
         let q = parse_module(&out);

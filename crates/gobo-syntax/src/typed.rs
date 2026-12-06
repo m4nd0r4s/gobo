@@ -106,7 +106,10 @@ impl<'t> TypeDef<'t> {
             .child_tokens()
             .filter(|t| t.kind() == K::RBrace)
             .last()?;
-        Some(TextEdit::insert(close.span().start, format!("    {text}\n")))
+        Some(TextEdit::insert(
+            close.span().start,
+            format!("    {text}\n"),
+        ))
     }
 }
 

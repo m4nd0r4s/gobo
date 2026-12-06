@@ -196,6 +196,47 @@ impl<'a> FnCompiler<'a> {
         }
     }
 
+    /// Evaluating `e` cannot change any local (no assignment, call, block or loop inside).
+    fn pure_read(e: &HExpr) -> bool {
+        match &e.kind {
+            HKind::Int(_)
+            | HKind::Float(_)
+            | HKind::Bool(_)
+            | HKind::Str(_)
+            | HKind::None
+            | HKind::Local(_)
+            | HKind::Unit => true,
+            HKind::Field(b, _)
+            | HKind::Comp(b, _)
+            | HKind::Unary(_, b)
+            | HKind::Cast(b)
+            | HKind::ListLen(b)
+            | HKind::StrLen(b)
+            | HKind::IsSome(b)
+            | HKind::Some(b)
+            | HKind::ToStr(b)
+            | HKind::HField { base: b, .. } => Self::pure_read(b),
+            HKind::Binary(_, l, r) | HKind::Index(l, r) | HKind::Coalesce(l, r) => {
+                Self::pure_read(l) && Self::pure_read(r)
+            }
+            _ => false,
+        }
+    }
+
+    /// Registers for the two operands of a binary operation, left to right. A local used as the
+    /// left operand is **copied** when the right operand may change it (`x + { x = 5; x }` reads
+    /// the old `x`): the evaluation order of the language is left to right.
+    fn operands(&mut self, l: &HExpr, r: &HExpr) -> (u8, u8) {
+        let lr = if self.static_reg(l).is_some() && !Self::pure_read(r) {
+            let t = self.alloc(self.width(l.ty));
+            self.expr_to(l, t);
+            t
+        } else {
+            self.expr_reg(l)
+        };
+        (lr, self.expr_reg(r))
+    }
+
     fn tys(&self) -> Types<'a> {
         Types {
             structs: &self.hir.structs,
@@ -960,8 +1001,7 @@ impl<'a> FnCompiler<'a> {
             }
             _ => {}
         }
-        let lr = self.expr_reg(l);
-        let rr = self.expr_reg(r);
+        let (lr, rr) = self.operands(l, r);
         self.cur_span = l.span.start;
         let (o, swap) = match (op, l.ty, r.ty) {
             (BinOp::Add, Ty::Int, _) => (Op::AddI, false),
@@ -1075,8 +1115,7 @@ impl<'a> FnCompiler<'a> {
             };
             return self.emit(abc(o, a, k as i8 as u8, 0));
         }
-        let a = self.expr_reg(l);
-        let b = self.expr_reg(r);
+        let (a, b) = self.operands(l, r);
         self.cur_span = l.span.start;
         if l.ty == Ty::Int {
             let (o, x, y) = match (op, when) {
