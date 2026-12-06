@@ -1,0 +1,7 @@
+{
+  "database": "dolt",
+  "backend": "dolt",
+  "dolt_mode": "embedded",
+  "dolt_database": "gobo",
+  "project_id": "2f86da76-eaf4-4867-b9d3-727a0eb64c5c"
+}
