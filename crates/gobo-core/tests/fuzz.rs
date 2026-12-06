@@ -28,7 +28,32 @@ impl Rng {
     }
 }
 
-const SEEDS: [&str; 6] = [
+const NEW_SYNTAX: &str = r#"
+enum Mood { Idle, Chasing(target: Entity), Searching { last_seen: Vec3 } }
+trait Show { fn show(self) -> string }
+struct P { x: int, tag: (int, string) }
+impl Show for P { fn show(self) -> string { "p{self.x}" } }
+fn pick<T: Ord>(a: T, b: T) -> T { if a > b { a } else { b } }
+fn parse(n: int) -> Result<int, string> { if n < 0 { Err("neg") } else { Ok(n) } }
+fn go(m: Mood, xs: [int]) -> Result<int, string> {
+    let f = |x: int| x * 2 + pick(1, 2)
+    var seen: Set<int> = {}
+    var counts: Map<string, int> = { "a": 1 }
+    for (k, v) in counts { seen.insert(v) }
+    counts["b"] += 1
+    let n = parse(f(xs[0]))?
+    match m {
+        Mood::Idle => Ok(n),
+        Mood::Chasing(e) if n > 1 => Ok(n + 1),
+        Mood::Searching { last_seen, .. } => Ok(last_seen.x as int),
+        _ => Err("x"),
+    }
+}
+test "t" { assert_eq(pick(1, 2), 2) }
+"#;
+
+const SEEDS: [&str; 7] = [
+    NEW_SYNTAX,
     include_str!("../../gobo-syntax/tests/corpus/weapon.gobo"),
     include_str!("../../gobo-syntax/tests/corpus/trees.gobo"),
     include_str!("../../gobo-syntax/tests/corpus/strings.gobo"),
@@ -37,7 +62,27 @@ const SEEDS: [&str; 6] = [
     "struct P { pos: Vec3, w: float }\nfn f(xs: [P], n: int) -> float { var s = 0.0\n for p in xs { s += p.w }\n while n > 0 { n -= 1 }\n s }",
 ];
 
-const TOKENS: [&str; 40] = [
+const TOKENS: &[&str] = &[
+    "match ",
+    "=>",
+    "enum ",
+    "|x| ",
+    "|| ",
+    "::",
+    "..=",
+    "impl ",
+    "trait ",
+    "use a::{b}",
+    "test \"t\" {",
+    "Ok(",
+    "Err(",
+    "(1, 2)",
+    "{ \"a\": 1 }",
+    "<T: Ord>",
+    "Map<string, int>",
+    "x?",
+    "_ => ",
+    ".0",
     "{",
     "}",
     "(",
@@ -181,6 +226,30 @@ fn deep_and_long_inputs_are_refused_not_crashed() {
                     format!("struct A {{ x: int{} }}", "?".repeat(n)),
                     "@".repeat(n),
                     format!("data D {{ {} }}", "@a ".repeat(n)),
+                    format!(
+                        "fn f(x: int) -> int {{ {}0{} }}",
+                        "match x { 0 => ".repeat(n),
+                        ", _ => 1 }".repeat(n)
+                    ),
+                    format!("fn f() -> int {{ {}1 }}", "|x| ".repeat(n)),
+                    format!("fn f() -> int {{ {}1{} }}", "(1, ".repeat(n), ")".repeat(n)),
+                    format!(
+                        "fn f() -> int {{ {}1{} }}",
+                        "{ \"a\": ".repeat(n),
+                        " }".repeat(n)
+                    ),
+                    format!("fn f() -> int {{ 1{} }}", "?".repeat(n)),
+                    format!(
+                        "fn f(x: {}int{}) {{ }}",
+                        "fn(".repeat(n),
+                        ") -> int".repeat(n)
+                    ),
+                    format!(
+                        "fn f(x: int) -> int {{ match x {{ {}0{} => 1 }} }}",
+                        "(".repeat(n),
+                        ")".repeat(n)
+                    ),
+                    format!("enum E {{ A({}int{}) }}", "(".repeat(n), ", int)".repeat(n)),
                 ];
                 for (k, c) in cases.iter().enumerate() {
                     let t0 = std::time::Instant::now();
@@ -255,6 +324,37 @@ fn rand_func(rng: &mut Rng, name: &str, nfuncs: usize) -> Function {
                     Op::StrFromI | Op::StrFromF | Op::StrFromB => abc(op, r(rng), b, c),
                     Op::RcArg => abc(op, small(rng, 5), r(rng), c),
                     Op::MoveN => abc(op, a, b, small(rng, 6)),
+                    // maps, sets, closures and panics: rc and prim operands in any order, so some
+                    // combinations verify and run
+                    Op::MapNew
+                    | Op::MapSetPP
+                    | Op::MapSetPR
+                    | Op::MapSetRP
+                    | Op::MapSetRR
+                    | Op::SetAddP
+                    | Op::SetAddR
+                    | Op::MapGetPP
+                    | Op::MapGetPR
+                    | Op::MapGetRP
+                    | Op::MapGetRR
+                    | Op::MapHasP
+                    | Op::MapHasR
+                    | Op::MapRemoveP
+                    | Op::MapRemoveR
+                    | Op::MapLen
+                    | Op::MapKeys
+                    | Op::MapValues
+                    | Op::CallClosure
+                    | Op::Panic => {
+                        let mut pick = |rng: &mut Rng| {
+                            if rng.chance(50) {
+                                r(rng)
+                            } else {
+                                small(rng, PRIM as usize)
+                            }
+                        };
+                        abc(op, pick(rng), pick(rng), pick(rng))
+                    }
                     _ => abc(op, a, b, c),
                 }
             }

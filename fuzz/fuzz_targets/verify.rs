@@ -42,7 +42,7 @@ fuzz_target!(|data: &[u8]| {
     };
     if gobo_core::verify::verify(&prog).is_ok() {
         for d in [Dispatch::Match, Dispatch::Threaded] {
-            let limits = Limits { fuel: 2_000, max_depth: 32, prim_slots: 2048, rc_slots: 128 };
+            let limits = Limits { fuel: 2_000, max_depth: 32, prim_slots: 2048, rc_slots: 128, heap_bytes: 16 << 20 };
             let mut vm = Vm::new(Arc::new(prog.clone()), vec![], limits).unwrap();
             vm.set_dispatch(d);
             let _ = unsafe { vm.call(std::ptr::null_mut(), 0, &[], &mut []) };

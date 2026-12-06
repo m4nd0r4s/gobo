@@ -14,8 +14,8 @@
 #    or fails, and `Dispatch::Threaded` must not be the default there (keep `Match`);
 # 5. the swap seam: the rowan differential test of the spikes (skipped if rowan is not
 #    available offline, unless GOBO_CI_STRICT is set);
-# 6. a short libFuzzer run of every target when nightly and cargo-fuzz exist (GOBO_FUZZ_SECS,
-#    default 20; set 0 to skip).
+# 6. a short libFuzzer run of every target (parse, pipeline, verify, ron, fmt, interface) when
+#    nightly and cargo-fuzz exist (GOBO_FUZZ_SECS, default 20; set 0 to skip).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mode="${1:-full}"
@@ -66,7 +66,7 @@ fi
 
 secs="${GOBO_FUZZ_SECS:-20}"
 if [ "$secs" != 0 ] && command -v cargo-fuzz >/dev/null 2>&1 && rustup toolchain list | grep -q '^nightly'; then
-  for t in parse pipeline verify ron; do
+  for t in parse pipeline verify ron fmt interface; do
     step "fuzz $t (${secs}s)"
     # the sanitizer retains freed memory on macOS: do not trip over its RSS accounting
     (cd fuzz && cargo +nightly fuzz run "$t" -- -max_total_time="$secs" -rss_limit_mb=8192)

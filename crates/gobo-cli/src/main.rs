@@ -8,6 +8,7 @@
 //! gobo repl                            read-eval-print loop (`:help` inside)
 //! gobo fmt [--check] FILE...           format in place (`--check`: list the files that would change)
 //! gobo test FILE [FILTER] [--junit F]  run `test "..." { }` blocks and `@test` functions
+//! gobo disasm FILE [FN]                the bytecode of the file's functions (or of FN)
 //! ```
 use gobo_core::schema::{TypeRef, Value, type_table};
 use gobo_core::vm::{Limits, Vm};
@@ -208,6 +209,14 @@ fn test_cmd(args: &[String]) -> ExitCode {
     }
 }
 
+/// Is `name` a function of the standard prelude (hidden from `gobo disasm` unless asked for)?
+fn is_prelude_fn(name: &str) -> bool {
+    gobo_core::PRELUDE.lines().any(|l| {
+        l.strip_prefix("fn ")
+            .is_some_and(|rest| rest.split(['(', '<']).next() == Some(name))
+    })
+}
+
 fn repl() {
     let mut r = gobo_core::repl::Repl::new();
     let stdin = std::io::stdin();
@@ -297,6 +306,29 @@ fn main() -> ExitCode {
         Some("repl") => {
             repl();
             ExitCode::SUCCESS
+        }
+        Some("disasm") => {
+            let Some(file) = args.get(1) else {
+                return fail("usage: gobo disasm FILE [FN]".into());
+            };
+            match read(file).and_then(|src| {
+                compile_source(&src, &[]).map_err(|d| render_diagnostics(file, &src, &d))
+            }) {
+                Err(e) => fail(e),
+                Ok(prog) => {
+                    // the prelude's functions come first: show only the file's own unless named
+                    for f in &prog.funcs {
+                        let show = match args.get(2) {
+                            Some(n) => &f.name == n,
+                            None => !is_prelude_fn(&f.name),
+                        };
+                        if show {
+                            print!("{}", gobo_core::disasm::disassemble(f));
+                        }
+                    }
+                    ExitCode::SUCCESS
+                }
+            }
         }
         Some("fmt") => fmt_cmd(&args[1..]),
         Some("test") => test_cmd(&args[1..]),
