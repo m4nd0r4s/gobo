@@ -505,7 +505,12 @@ impl<'a> FnCompiler<'a> {
                     None => self.patch_here(&jf),
                 }
             }
-            HKind::IfLet { local, scrut, then, els } => {
+            HKind::IfLet {
+                local,
+                scrut,
+                then,
+                els,
+            } => {
                 let (n, rn) = (self.next, self.rc_next);
                 let jf = self.if_let_head(*local, scrut);
                 self.expr_to(then, dst);
@@ -582,16 +587,13 @@ impl<'a> FnCompiler<'a> {
             }
             HKind::Index(list, idx) => {
                 let (rmark, mark) = (self.rc_next, self.next);
-                if w != 1 {
-                    self.fail(
-                        "E0203",
-                        "lists of multi-slot values (`Vec3`, flat structs) are not supported by the VM yet".into(),
-                        e.span,
-                    );
-                }
                 let (lr, temp) = self.rc_operand(list);
                 let ir = self.expr_reg(idx);
-                self.emit(abc(Op::ListGetP, dst, lr, ir));
+                let base = self.word_base(ir, w);
+                for k in 0..w {
+                    let wi = self.word_at(base, k);
+                    self.emit(abc(Op::ListGetP, dst + k as u8, lr, wi));
+                }
                 self.release_temp(lr, temp);
                 self.next = mark;
                 self.rc_next = rmark;
@@ -749,15 +751,17 @@ impl<'a> FnCompiler<'a> {
             HKind::List(items) => {
                 let elem = self.tys().list_elem(e.ty).unwrap_or(Ty::Error);
                 let r = self.rc(elem);
-                if !r && self.width(elem) != 1 {
-                    self.fail(
-                        "E0203",
-                        "lists of multi-slot values (`Vec3`, flat structs) are not supported by the VM yet".into(),
-                        e.span,
-                    );
+                let ew = self.width(elem);
+                if r {
+                    self.emit(abc(Op::ListNewR, rdst, items.len().min(255) as u8, 0));
+                } else {
+                    self.emit(abc(
+                        Op::ListNewP,
+                        rdst,
+                        items.len().min(255) as u8,
+                        ew.min(255) as u8,
+                    ));
                 }
-                let op = if r { Op::ListNewR } else { Op::ListNewP };
-                self.emit(abc(op, rdst, items.len().min(255) as u8, 0));
                 for it in items {
                     let (mark, rmark) = (self.next, self.rc_next);
                     if r {
@@ -766,7 +770,9 @@ impl<'a> FnCompiler<'a> {
                         self.emit(abc(Op::ListPushR, rdst, t, 0));
                     } else {
                         let rg = self.expr_reg(it);
-                        self.emit(abc(Op::ListPushP, rdst, rg, 0));
+                        for k in 0..ew {
+                            self.emit(abc(Op::ListPushP, rdst, rg + k as u8, 0));
+                        }
                     }
                     self.next = mark;
                     self.rc_next = rmark;
@@ -852,7 +858,12 @@ impl<'a> FnCompiler<'a> {
                 self.rc_to(b, rdst);
                 self.patch_here(&[j]);
             }
-            HKind::IfLet { local, scrut, then, els } => {
+            HKind::IfLet {
+                local,
+                scrut,
+                then,
+                els,
+            } => {
                 let (n, rn) = (self.next, self.rc_next);
                 let jf = self.if_let_head(*local, scrut);
                 self.rc_to(then, rdst);
@@ -900,7 +911,6 @@ impl<'a> FnCompiler<'a> {
             _ => {}
         }
     }
-
 
     // ---- operators ----------------------------------------------------------------------
 
@@ -1106,6 +1116,37 @@ impl<'a> FnCompiler<'a> {
     // ---- places and calls ---------------------------------------------------------------
 
     /// Store `src` (a prim register run) into a place of a flat aggregate held in registers.
+    /// A register holding `index * w` (the word index of element `index` of a list whose
+    /// elements are `w` words wide).
+    fn word_base(&mut self, ir: u8, w: u16) -> u8 {
+        if w == 1 {
+            return ir;
+        }
+        let wr = self.alloc(1);
+        self.load_int(wr, w as i64);
+        let b = self.alloc(1);
+        self.emit(abc(Op::MulI, b, ir, wr));
+        b
+    }
+
+    /// A register holding `base + k`.
+    fn word_at(&mut self, base: u8, k: u16) -> u8 {
+        if k == 0 {
+            return base;
+        }
+        if k > 127 {
+            self.fail(
+                "E0203",
+                "a list element is too wide (more than 128 slots)".into(),
+                self.f.span,
+            );
+            return base;
+        }
+        let t = self.alloc(1);
+        self.emit(abc(Op::AddImm, t, base, k as u8));
+        t
+    }
+
     fn store_flat(&mut self, place: &Place, src: u8) {
         let mut off = 0u16;
         let mut comp = None;
@@ -1190,7 +1231,11 @@ impl<'a> FnCompiler<'a> {
                     let ir = idx_regs[ix];
                     ix += 1;
                     if !self.rc(*ty) {
-                        self.fail("E0203", "cannot assign through a list of multi-slot values yet".into(), self.f.span);
+                        self.fail(
+                            "E0203",
+                            "cannot assign through a list of multi-slot values yet".into(),
+                            self.f.span,
+                        );
                         return;
                     }
                     self.emit(abc(Op::RcUnique, cur, 0, 0));
@@ -1200,17 +1245,20 @@ impl<'a> FnCompiler<'a> {
                     cur = t;
                 }
                 _ => {
-                    self.fail("E0203", "this assignment path is not supported yet".into(), self.f.span);
+                    self.fail(
+                        "E0203",
+                        "this assignment path is not supported yet".into(),
+                        self.f.span,
+                    );
                     return;
                 }
             }
         }
         match leaf {
             Leaf::Push(Val::P(r, w)) => {
-                if w != 1 {
-                    self.fail("E0203", "lists of multi-slot values are not supported by the VM yet".into(), self.f.span);
+                for k in 0..w {
+                    self.emit(abc(Op::ListPushP, cur, r + k as u8, 0));
                 }
-                self.emit(abc(Op::ListPushP, cur, r, 0));
             }
             Leaf::Push(Val::R(t)) => {
                 self.emit(abc(Op::ListPushR, cur, t, 0));
@@ -1256,14 +1304,44 @@ impl<'a> FnCompiler<'a> {
                             self.emit(abc(Op::ListSetR, cur, ir, t));
                         }
                         Val::P(r, w) => {
-                            if w != 1 || self.rc(*ty) {
-                                self.fail("E0203", "lists of multi-slot values are not supported by the VM yet".into(), self.f.span);
+                            // the element is `ew` words; trailing field steps select a part of it
+                            let ew = self.width(*ty);
+                            let mut off = 0u16;
+                            let mut comp = None;
+                            for s in &steps[leaf_start + 1..] {
+                                match s {
+                                    Step::Off(o, _) => off += *o,
+                                    Step::Comp(c) => comp = Some(*c),
+                                    _ => {}
+                                }
                             }
-                            self.emit(abc(Op::ListSetP, cur, ir, r));
+                            let base = self.word_base(ir, ew);
+                            match comp {
+                                None => {
+                                    for k in 0..w {
+                                        let wi = self.word_at(base, off + k);
+                                        self.emit(abc(Op::ListSetP, cur, wi, r + k as u8));
+                                    }
+                                }
+                                Some(c) => {
+                                    let t = self.alloc(2);
+                                    let (w0, w1) =
+                                        (self.word_at(base, off), self.word_at(base, off + 1));
+                                    self.emit(abc(Op::ListGetP, t, cur, w0));
+                                    self.emit(abc(Op::ListGetP, t + 1, cur, w1));
+                                    self.emit(abc(Op::V3Set, t, r, c));
+                                    self.emit(abc(Op::ListSetP, cur, w0, t));
+                                    self.emit(abc(Op::ListSetP, cur, w1, t + 1));
+                                }
+                            }
                         }
                     }
                 }
-                _ => self.fail("E0203", "this assignment path is not supported yet".into(), self.f.span),
+                _ => self.fail(
+                    "E0203",
+                    "this assignment path is not supported yet".into(),
+                    self.f.span,
+                ),
             },
         }
         for (is_obj, parent, key, child) in puts.into_iter().rev() {
@@ -1282,10 +1360,9 @@ impl<'a> FnCompiler<'a> {
             let lr = self.reg_of[place.root as usize] as u8;
             match val {
                 Val::P(r, w) => {
-                    if w != 1 {
-                        self.fail("E0203", "lists of multi-slot values are not supported by the VM yet".into(), v.span);
+                    for k in 0..w {
+                        self.emit(abc(Op::ListPushP, lr, r + k as u8, 0));
                     }
-                    self.emit(abc(Op::ListPushP, lr, r, 0));
                 }
                 Val::R(t) => {
                     self.emit(abc(Op::ListPushR, lr, t, 0));

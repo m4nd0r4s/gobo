@@ -13,6 +13,9 @@
 // Objects are only reachable through the VM, which is single-threaded per `Vm`: the `&mut`
 // borrows of the `Vec` inside a list object never overlap with another access.
 #![allow(dangerous_implicit_autorefs)]
+// The safety contract of every `unsafe fn` here is the one in the module docs: pointers are live
+// objects of this module (or null where stated).
+#![allow(clippy::missing_safety_doc)]
 use super::Trap;
 use std::alloc::{Layout, alloc_zeroed, dealloc};
 use std::ptr::null_mut;
@@ -31,6 +34,19 @@ pub struct ObjHeader {
     /// `kind | nrc << 8 | nprim << 16` (the counts are only meaningful for structs).
     pub meta: u32,
     pub link: *mut ObjHeader,
+}
+
+/// The element width in words of a list object (1 unless the elements are multi-slot values).
+#[inline(always)]
+pub fn stride_of(meta: u32) -> usize {
+    (((meta >> 8) & 0xff) as usize).max(1)
+}
+
+/// The most words a list of this stride may hold: a multiple of the stride, so that pushing an
+/// element word by word either fits entirely or is refused at its first word.
+#[inline(always)]
+pub fn max_words(stride: usize) -> usize {
+    MAX_LIST_LEN - MAX_LIST_LEN % stride
 }
 
 /// A list of 64-bit prim words (`KIND_LIST_P`) or of object pointers (`KIND_LIST_R`).
@@ -104,12 +120,17 @@ pub unsafe fn new_struct(nrc: usize, nprim: usize) -> *mut ObjHeader {
     }
 }
 
+/// A list of `kind` whose elements are `stride` words wide (1 for pointers and single words).
 pub fn new_list(kind: u8, cap: usize) -> *mut ObjHeader {
+    new_list_stride(kind, 1, cap)
+}
+
+pub fn new_list_stride(kind: u8, stride: usize, cap: usize) -> *mut ObjHeader {
     track(1);
     Box::into_raw(Box::new(ListObj {
         hdr: ObjHeader {
             rc: 1,
-            meta: kind as u32,
+            meta: kind as u32 | (stride.clamp(1, 255) as u32) << 8,
             link: null_mut(),
         },
         data: Vec::with_capacity(cap.min(1 << 16)),
@@ -237,7 +258,7 @@ unsafe fn clone_obj(o: *mut ObjHeader) -> *mut ObjHeader {
             }
             KIND_LIST_P | KIND_LIST_R => {
                 let l = o as *mut ListObj;
-                let c = new_list(kind_of(o), (*l).data.len());
+                let c = new_list_stride(kind_of(o), stride_of((*o).meta), (*l).data.len());
                 let cl = c as *mut ListObj;
                 if kind_of(o) == KIND_LIST_R {
                     for &p in (*l).data.iter() {

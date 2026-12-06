@@ -10,7 +10,9 @@ pub fn lower(tree: &SyntaxTree, diags: &mut Vec<Diagnostic>) -> Module {
     for n in tree.root().child_nodes() {
         match n.kind() {
             K::FnDef => items.push(Item::Fn(cx.fn_decl(n))),
-            K::StructDef => items.push(Item::Struct(cx.struct_decl(n))),
+            K::StructDef => items.push(Item::Struct(cx.struct_decl(n, false))),
+            K::DataDef => items.push(Item::Struct(cx.struct_decl(n, true))),
+            K::ValidateDef => items.push(Item::Validate(cx.validate_decl(n))),
             _ => {}
         }
     }
@@ -39,22 +41,97 @@ fn first_non_trivia(n: Node<'_>) -> Span {
 }
 
 impl Cx<'_> {
-    fn struct_decl(&mut self, n: Node<'_>) -> StructDecl {
+    fn struct_decl(&mut self, n: Node<'_>, data: bool) -> StructDecl {
         let fields = n
             .child_nodes()
             .filter(|c| c.kind() == K::FieldDef)
-            .map(|f| FieldDecl {
-                name: ident(f),
-                ty: f
-                    .child_nodes()
-                    .next()
-                    .map_or_else(|| err_ty(f), |t| self.ty(t)),
+            .map(|f| {
+                let default = f
+                    .child_node(K::DefaultValue)
+                    .and_then(|d| d.child_nodes().next())
+                    .map(|e| self.expr(e));
+                FieldDecl {
+                    name: ident(f),
+                    ty: f
+                        .child_nodes()
+                        .find(|c| is_type(c.kind()))
+                        .map_or_else(|| err_ty(f), |t| self.ty(t)),
+                    export: f.child_token(K::ExportKw).is_some(),
+                    default,
+                    attrs: self.attrs(f),
+                    doc: doc_of(f),
+                    span: trimmed(f),
+                }
             })
             .collect();
         StructDecl {
             name: ident(n),
             fields,
             span: trimmed(n),
+            data,
+            attrs: self.attrs(n),
+            doc: doc_of(n),
+        }
+    }
+
+    fn attrs(&mut self, n: Node<'_>) -> Vec<Attr> {
+        n.child_nodes()
+            .filter(|c| c.kind() == K::Attr)
+            .filter_map(|a| {
+                let name = a
+                    .child_tokens()
+                    .find(|t| t.kind() == K::Ident || t.kind().is_keyword())?;
+                let args = a.child_node(K::ArgList).map_or_else(Vec::new, |al| {
+                    al.child_nodes()
+                        .filter(|x| x.kind() == K::Arg)
+                        .filter_map(|x| x.child_nodes().next())
+                        .map(|e| self.expr(e))
+                        .collect()
+                });
+                Some(Attr {
+                    name: Ident {
+                        name: name.text().to_string(),
+                        span: name.span(),
+                    },
+                    args,
+                    span: trimmed(a),
+                    text: a.content_span().text(a.tree_source()).to_string(),
+                })
+            })
+            .collect()
+    }
+
+    fn validate_decl(&mut self, n: Node<'_>) -> ValidateDecl {
+        let idents: Vec<_> = n.child_tokens().filter(|t| t.kind() == K::Ident).collect();
+        let id = |i: usize| {
+            idents.get(i).map_or_else(
+                || Ident {
+                    name: "<missing>".into(),
+                    span: Span::new(n.span().start, n.span().start),
+                },
+                |t| Ident {
+                    name: t.text().to_string(),
+                    span: t.span(),
+                },
+            )
+        };
+        ValidateDecl {
+            target: id(0),
+            param: id(1),
+            ret: n
+                .child_node(K::RetType)
+                .and_then(|r| r.child_nodes().next())
+                .map(|t| self.ty(t)),
+            body: match n.child_node(K::Block) {
+                Some(b) => self.block(b),
+                None => Block {
+                    stmts: vec![],
+                    tail: None,
+                    span: n.span(),
+                },
+            },
+            span: trimmed(n),
+            doc: doc_of(n),
         }
     }
 
@@ -90,6 +167,8 @@ impl Cx<'_> {
             ret,
             body,
             span: trimmed(n),
+            attrs: self.attrs(n),
+            doc: doc_of(n),
         }
     }
 
@@ -97,6 +176,10 @@ impl Cx<'_> {
         let span = trimmed(n);
         let kind = match n.kind() {
             K::TypeRef => match n.child_token(K::Ident) {
+                Some(t) if n.child_token(K::Lt).is_some() => TypeKind::Generic(
+                    t.text().to_string(),
+                    n.child_nodes().map(|c| self.ty(c)).collect(),
+                ),
                 Some(t) => TypeKind::Named(t.text().to_string()),
                 None if n.child_token(K::LParen).is_some() => TypeKind::Unit,
                 None => TypeKind::Error,
@@ -271,10 +354,7 @@ impl Cx<'_> {
             }
             K::IfExpr if n.child_node(K::LetCond).is_some() => {
                 let lc = n.child_node(K::LetCond).unwrap();
-                let idents: Vec<_> = lc
-                    .child_tokens()
-                    .filter(|t| t.kind() == K::Ident)
-                    .collect();
+                let idents: Vec<_> = lc.child_tokens().filter(|t| t.kind() == K::Ident).collect();
                 let scrut = lc.child_nodes().next();
                 let then = n.child_nodes().find(|b| b.kind() == K::Block);
                 let els = n
@@ -516,4 +596,39 @@ fn trim_end(n: Node<'_>) -> u32 {
 
 fn is_type(k: K) -> bool {
     matches!(k, K::TypeRef | K::ListType | K::OptionType)
+}
+
+/// The `///` comment lines in front of a node (before its first token, possibly inside its first
+/// attribute), joined.
+fn doc_of(n: Node<'_>) -> String {
+    fn go(n: Node<'_>, lines: &mut Vec<String>) -> bool {
+        for c in n.children() {
+            if !c.is_token() {
+                if !go(c, lines) {
+                    return false;
+                }
+                continue;
+            }
+            match c.kind() {
+                K::Comment => {
+                    if let Some(rest) = c.text().strip_prefix("///") {
+                        lines.push(
+                            rest.strip_prefix(' ')
+                                .unwrap_or(rest)
+                                .trim_end()
+                                .to_string(),
+                        );
+                    } else {
+                        lines.clear(); // a plain comment breaks the doc block
+                    }
+                }
+                K::Whitespace | K::Newline => {}
+                _ => return false,
+            }
+        }
+        true
+    }
+    let mut lines = Vec::new();
+    go(n, &mut lines);
+    lines.join("\n")
 }

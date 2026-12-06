@@ -41,12 +41,12 @@ unsafe fn list_of(slot: usize, kind: u8) -> Result<*mut ListObj, Trap> {
 }
 
 rc_ops! {
-    rc_list_new_p => |p, rcb, out, ins, f| { put(rcb.add(a_of(ins)), new_list(KIND_LIST_P, b_of(ins)) as usize); Ok(()) };
+    rc_list_new_p => |p, rcb, out, ins, f| { put(rcb.add(a_of(ins)), new_list_stride(KIND_LIST_P, c_of(ins), b_of(ins)) as usize); Ok(()) };
     rc_list_new_r => |p, rcb, out, ins, f| { put(rcb.add(a_of(ins)), new_list(KIND_LIST_R, b_of(ins)) as usize); Ok(()) };
     rc_list_push_p => |p, rcb, out, ins, f| {
         let o = unique(rcb.add(a_of(ins)), KIND_LIST_P)? as *mut ListObj;
         let data = &mut (*o).data;
-        if data.len() >= MAX_LIST_LEN { return Err(Trap::OutOfMemory); }
+        if data.len() >= max_words(stride_of((*o).hdr.meta)) { return Err(Trap::OutOfMemory); }
         data.push(*p.add(b_of(ins)));
         Ok(())
     };
@@ -99,7 +99,7 @@ rc_ops! {
         if o.is_null() { return Err(Trap::BadObject); }
         let k = kind_of(o);
         if k != KIND_LIST_P && k != KIND_LIST_R { return Err(Trap::BadObject); }
-        *p.add(a_of(ins)) = (*(o as *mut ListObj)).data.len() as u64;
+        *p.add(a_of(ins)) = ((*(o as *mut ListObj)).data.len() / stride_of((*o).meta)) as u64;
         Ok(())
     };
     rc_list_take => |p, rcb, out, ins, f| {

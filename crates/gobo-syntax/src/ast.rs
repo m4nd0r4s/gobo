@@ -16,19 +16,43 @@ pub struct Module {
 pub enum Item {
     Fn(FnDecl),
     Struct(StructDecl),
+    Validate(ValidateDecl),
 }
 
+/// `@name` or `@name(args)`.
+#[derive(Clone, Debug)]
+pub struct Attr {
+    pub name: Ident,
+    pub args: Vec<Expr>,
+    pub span: Span,
+    /// The attribute as written, e.g. `@range(0, 180)`.
+    pub text: String,
+}
+
+/// A `struct` (a value type) or a `data` type (edited in the Studio's Details).
 #[derive(Clone, Debug)]
 pub struct StructDecl {
     pub name: Ident,
     pub fields: Vec<FieldDecl>,
     pub span: Span,
+    /// Declared with `data` instead of `struct`.
+    pub data: bool,
+    pub attrs: Vec<Attr>,
+    /// The `///` comment in front of it.
+    pub doc: String,
 }
 
 #[derive(Clone, Debug)]
 pub struct FieldDecl {
     pub name: Ident,
     pub ty: TypeExpr,
+    /// `export`: serialized in scenes and shown in Details.
+    pub export: bool,
+    /// `= value`
+    pub default: Option<Expr>,
+    pub attrs: Vec<Attr>,
+    pub doc: String,
+    pub span: Span,
 }
 
 #[derive(Clone, Debug)]
@@ -38,6 +62,19 @@ pub struct FnDecl {
     pub ret: Option<TypeExpr>,
     pub body: Block,
     pub span: Span,
+    pub attrs: Vec<Attr>,
+    pub doc: String,
+}
+
+/// `validate Type(self) -> [Problem] { .. }`
+#[derive(Clone, Debug)]
+pub struct ValidateDecl {
+    pub target: Ident,
+    pub param: Ident,
+    pub ret: Option<TypeExpr>,
+    pub body: Block,
+    pub span: Span,
+    pub doc: String,
 }
 
 #[derive(Clone, Debug)]
@@ -56,6 +93,8 @@ pub struct TypeExpr {
 #[derive(Clone, Debug)]
 pub enum TypeKind {
     Named(String),
+    /// `Name<A, B>`
+    Generic(String, Vec<TypeExpr>),
     List(Box<TypeExpr>),
     /// `T?`
     Option(Box<TypeExpr>),

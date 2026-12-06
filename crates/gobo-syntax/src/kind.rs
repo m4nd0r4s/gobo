@@ -62,6 +62,10 @@ pub enum SyntaxKind {
     StrEnd,
     ForKw,
     InKw,
+    ExportKw,
+    DataKw,
+    ValidateKw,
+    At,
     /// A character the lexer does not know.
     ErrorToken,
     Eof,
@@ -102,6 +106,10 @@ pub enum SyntaxKind {
     LetCond,
     ForExpr,
     RangeExpr,
+    DataDef,
+    ValidateDef,
+    Attr,
+    DefaultValue,
     ErrorNode,
 }
 
@@ -111,6 +119,17 @@ impl SyntaxKind {
             self,
             SyntaxKind::Whitespace | SyntaxKind::Newline | SyntaxKind::Comment
         )
+    }
+    pub fn is_keyword(self) -> bool {
+        (SyntaxKind::FnKw as u16..=SyntaxKind::NotKw as u16).contains(&(self as u16))
+            || matches!(
+                self,
+                SyntaxKind::ForKw
+                    | SyntaxKind::InKw
+                    | SyntaxKind::ExportKw
+                    | SyntaxKind::DataKw
+                    | SyntaxKind::ValidateKw
+            )
     }
     pub fn is_token(self) -> bool {
         (self as u16) < (SyntaxKind::Root as u16)
@@ -182,6 +201,10 @@ all_kinds!(
     StrEnd,
     ForKw,
     InKw,
+    ExportKw,
+    DataKw,
+    ValidateKw,
+    At,
     ErrorToken,
     Eof,
     Root,
@@ -220,5 +243,9 @@ all_kinds!(
     LetCond,
     ForExpr,
     RangeExpr,
+    DataDef,
+    ValidateDef,
+    Attr,
+    DefaultValue,
     ErrorNode,
 );

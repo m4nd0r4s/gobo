@@ -1,6 +1,6 @@
 //! `loop { match op }` dispatch. The machine state lives in locals (registers).
-use super::ops::*;
 use super::obj::sweep;
+use super::ops::*;
 use super::rc_ops::*;
 use super::{Frame, Trap, Vm};
 use crate::bytecode::*;

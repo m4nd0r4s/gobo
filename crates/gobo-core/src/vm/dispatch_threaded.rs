@@ -5,8 +5,8 @@
 //!
 //! Machine state that does not fit the argument registers (`cur` function, `pbase`, `rb`) lives
 //! in the `Vm` struct; `pc`, `p`, `fuel` and `ctx` are passed in registers.
-use super::ops::*;
 use super::obj::sweep;
+use super::ops::*;
 use super::rc_ops::*;
 use super::{Frame, Trap, Vm};
 use crate::bytecode::*;
@@ -139,7 +139,13 @@ unsafe fn h_jmpnull(vm: &mut Vm, pc: *const u32, p: *mut u64, mut fuel: i64, ctx
         dispatch!(vm, pc.add(1), p, fuel, ctx)
     }
 }
-unsafe fn h_jmpnotnull(vm: &mut Vm, pc: *const u32, p: *mut u64, mut fuel: i64, ctx: *mut ()) -> Res {
+unsafe fn h_jmpnotnull(
+    vm: &mut Vm,
+    pc: *const u32,
+    p: *mut u64,
+    mut fuel: i64,
+    ctx: *mut (),
+) -> Res {
     unsafe {
         let ins = *pc;
         if *vm.r_ptr.add(vm.rb + a_of(ins)) != 0 {

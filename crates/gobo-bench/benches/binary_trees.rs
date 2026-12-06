@@ -158,7 +158,9 @@ fn main() {
         rows.push((n, expect, ms(a), ms(b), ms(c)));
     }
     println!("\n## markdown\n");
-    println!("| n | nodes allocated and checked | Gobo match (ms) | Gobo threaded (ms) | Lua 5.4 (ms) | match / Lua | threaded / Lua |");
+    println!(
+        "| n | nodes allocated and checked | Gobo match (ms) | Gobo threaded (ms) | Lua 5.4 (ms) | match / Lua | threaded / Lua |"
+    );
     println!("|---:|---:|---:|---:|---:|---:|---:|");
     for (n, nodes, a, b, c) in rows {
         println!(

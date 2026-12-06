@@ -268,7 +268,8 @@ fn host_function_call_and_context() {
         };
         let mut ret = [0u64];
         unsafe {
-            vm.call(&mut ctx as *mut Ctx as *mut (), 0, &[7], &mut ret)
+            let id = vm.program().func_index("f").unwrap();
+            vm.call(&mut ctx as *mut Ctx as *mut (), id, &[7], &mut ret)
                 .unwrap();
         }
         assert_eq!(f64::from_bits(ret[0]), 140.0);
@@ -291,7 +292,8 @@ fn batch_call_updates_instances_in_place() {
             data[i * stride + 3] = vel[2].to_bits() as u64;
         }
         unsafe {
-            vm.call_batch(std::ptr::null_mut(), 0, &mut data, stride, &[f(0.5)])
+            let id = vm.program().func_index("on_update").unwrap();
+            vm.call_batch(std::ptr::null_mut(), id, &mut data, stride, &[f(0.5)])
                 .unwrap()
         };
         for i in 0..3 {

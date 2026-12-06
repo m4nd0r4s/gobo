@@ -1,7 +1,10 @@
-//! A hand-rolled **flat lossless tree**: one preorder `Vec<Entry>` of 20-byte entries (nodes and
-//! tokens), with absolute offsets, a parent index and a subtree-end index. Token text is not
-//! stored: it is sliced from the source the tree owns. Cursors ([`Node`]) are `Copy` and cost
-//! two words.
+//! A hand-rolled **flat lossless tree**: one preorder `Vec<Entry>` of **12-byte** entries (nodes
+//! and tokens): the start offset, the index of the first entry after the subtree, and the parent
+//! index packed with the kind. Token text is not stored (it is sliced from the source the tree
+//! owns) and neither is the end offset: tokens tile the source, so the end of an entry is the
+//! start of the entry after its subtree (or the end of the source). Cursors ([`Node`]) are `Copy`
+//! and cost two words. The builder is told the exact number of entries up front
+//! ([`TreeSink::reserve`]) so nothing is over-allocated.
 //!
 //! Trade-off against `rowan` (measured in `docs/language-spikes.md`): smaller and faster to
 //! build, O(1) parent and sibling moves, no refcounts; but it is **not persistent** (no
@@ -12,15 +15,37 @@ use crate::parser::TreeSink;
 use crate::{Span, SyntaxKind};
 
 const NONE: u32 = u32::MAX;
+/// The parent field is 24 bits: a tree has at most this many entries.
+pub const MAX_ENTRIES: usize = (1 << 24) - 2;
+const NO_PARENT: u32 = 0xff_ffff;
 
 #[derive(Clone, Copy, Debug)]
 struct Entry {
     start: u32,
-    end: u32,
-    parent: u32,
     /// Index of the first entry after this subtree (`idx + 1` for a token).
     next: u32,
-    kind: SyntaxKind,
+    /// `parent << 8 | kind`; `parent == NO_PARENT` for the root.
+    meta: u32,
+}
+
+impl Entry {
+    fn new(start: u32, next: u32, parent: u32, kind: SyntaxKind) -> Entry {
+        let parent = if parent == NONE { NO_PARENT } else { parent };
+        Entry {
+            start,
+            next,
+            meta: parent << 8 | kind as u32,
+        }
+    }
+    fn kind(&self) -> SyntaxKind {
+        SyntaxKind::from_u16((self.meta & 0xff) as u16)
+    }
+    fn parent(&self) -> u32 {
+        match self.meta >> 8 {
+            NO_PARENT => NONE,
+            p => p,
+        }
+    }
 }
 
 pub struct SyntaxTree {
@@ -39,7 +64,7 @@ impl GreenBuilder {
     pub fn new(src: &str) -> GreenBuilder {
         GreenBuilder {
             src: src.into(),
-            entries: Vec::with_capacity(src.len() + 8),
+            entries: Vec::new(),
             open: Vec::with_capacity(32),
             offset: 0,
         }
@@ -54,37 +79,26 @@ impl GreenBuilder {
 }
 
 impl TreeSink for GreenBuilder {
+    fn reserve(&mut self, entries: usize) {
+        self.entries.reserve_exact(entries.min(MAX_ENTRIES));
+    }
     fn start_node(&mut self, kind: SyntaxKind) {
         let idx = self.entries.len() as u32;
         let parent = self.open.last().copied().unwrap_or(NONE);
-        self.entries.push(Entry {
-            start: self.offset,
-            end: self.offset,
-            parent,
-            next: NONE,
-            kind,
-        });
+        self.entries
+            .push(Entry::new(self.offset, NONE, parent, kind));
         self.open.push(idx);
     }
     fn token(&mut self, kind: SyntaxKind, text: &str) {
         let idx = self.entries.len() as u32;
         let parent = self.open.last().copied().unwrap_or(NONE);
-        let end = self.offset + text.len() as u32;
-        self.entries.push(Entry {
-            start: self.offset,
-            end,
-            parent,
-            next: idx + 1,
-            kind,
-        });
-        self.offset = end;
+        self.entries
+            .push(Entry::new(self.offset, idx + 1, parent, kind));
+        self.offset += text.len() as u32;
     }
     fn finish_node(&mut self) {
         let idx = self.open.pop().expect("finish without start");
-        let next = self.entries.len() as u32;
-        let e = &mut self.entries[idx as usize];
-        e.end = self.offset;
-        e.next = next;
+        self.entries[idx as usize].next = self.entries.len() as u32;
     }
 }
 
@@ -111,19 +125,32 @@ impl SyntaxTree {
     pub fn token_at(&self, offset: u32) -> Option<Node<'_>> {
         let i = self.entries.partition_point(|e| e.start <= offset);
         (0..i).rev().find_map(|j| {
-            let e = &self.entries[j];
-            (e.kind.is_token() && e.start <= offset && offset < e.end).then_some(Node {
+            let n = Node {
                 tree: self,
                 idx: j as u32,
-            })
+            };
+            let sp = n.span();
+            (n.kind().is_token() && sp.start <= offset && offset < sp.end).then_some(n)
         })
+    }
+    /// End offset of entry `idx`: the start of the entry after its subtree.
+    fn end_of(&self, idx: usize) -> u32 {
+        let e = &self.entries[idx];
+        let after = if e.kind().is_token() {
+            idx + 1
+        } else {
+            e.next as usize
+        };
+        self.entries
+            .get(after)
+            .map_or(self.src.len() as u32, |n| n.start)
     }
     /// Reconstruct the text by concatenating all tokens: used to assert losslessness.
     pub fn text_from_tokens(&self) -> String {
         let mut s = String::with_capacity(self.src.len());
-        for e in &self.entries {
-            if e.kind.is_token() {
-                s.push_str(&self.src[e.start as usize..e.end as usize]);
+        for (i, e) in self.entries.iter().enumerate() {
+            if e.kind().is_token() {
+                s.push_str(&self.src[e.start as usize..self.end_of(i) as usize]);
             }
         }
         s
@@ -177,19 +204,47 @@ impl<'t> Node<'t> {
         &self.tree.entries[self.idx as usize]
     }
     pub fn kind(&self) -> SyntaxKind {
-        self.e().kind
+        self.e().kind()
     }
     pub fn is_token(&self) -> bool {
-        self.e().kind.is_token()
+        self.kind().is_token()
     }
     pub fn span(&self) -> Span {
-        Span::new(self.e().start, self.e().end)
+        Span::new(self.e().start, self.tree.end_of(self.idx as usize))
     }
     pub fn text(&self) -> &'t str {
-        &self.tree.src[self.e().start as usize..self.e().end as usize]
+        let sp = self.span();
+        &self.tree.src[sp.start as usize..sp.end as usize]
+    }
+    /// The span without leading and trailing trivia (the tree puts whitespace and comments
+    /// inside the node that is open when they are flushed).
+    pub fn content_span(&self) -> Span {
+        let after = if self.is_token() {
+            self.idx as usize + 1
+        } else {
+            self.e().next as usize
+        };
+        let t = self.tree;
+        let tok = |i: usize| {
+            let e = &t.entries[i];
+            (e.kind().is_token() && !e.kind().is_trivia()).then_some(i)
+        };
+        let first = (self.idx as usize..after).find_map(tok);
+        let last = (self.idx as usize..after).rev().find_map(tok);
+        match (first, last) {
+            (Some(f), Some(l)) => Span::new(t.entries[f].start, t.end_of(l)),
+            _ => {
+                let s = self.e().start;
+                Span::new(s, s)
+            }
+        }
+    }
+    /// The source text the tree was built from.
+    pub fn tree_source(&self) -> &'t str {
+        &self.tree.src
     }
     pub fn parent(&self) -> Option<Node<'t>> {
-        let p = self.e().parent;
+        let p = self.e().parent();
         (p != NONE).then_some(Node {
             tree: self.tree,
             idx: p,
@@ -200,7 +255,7 @@ impl<'t> Node<'t> {
         let e = self.e();
         Children {
             tree: self.tree,
-            at: if e.kind.is_token() {
+            at: if e.kind().is_token() {
                 e.next
             } else {
                 self.idx + 1

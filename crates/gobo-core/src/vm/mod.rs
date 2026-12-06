@@ -18,6 +18,7 @@ mod dispatch_threaded;
 pub mod obj;
 pub mod ops;
 mod rc_ops;
+mod values;
 
 use crate::bytecode::Program;
 use crate::verify::{VerifyError, verify};
@@ -400,7 +401,7 @@ impl Vm {
     }
 
     /// Grow the stacks (if needed) so that `func`'s own frame fits.
-    fn reserve_entry(&mut self, func: u32) -> Result<(), ScriptError> {
+    pub(crate) fn reserve_entry(&mut self, func: u32) -> Result<(), ScriptError> {
         let f = &self.rt[func as usize];
         let (need_p, need_r) = (f.prim_regs as usize, f.rc_regs as usize);
         if self.grow(need_p, need_r) {
@@ -440,7 +441,7 @@ impl Vm {
 
     /// Enter `func` with its arguments already in the prim stack.
     #[inline]
-    unsafe fn enter(&mut self, ctx: *mut (), func: u32) -> Result<(), ScriptError> {
+    pub(crate) unsafe fn enter(&mut self, ctx: *mut (), func: u32) -> Result<(), ScriptError> {
         unsafe {
             let f = self.rt.as_ptr().add(func as usize);
             self.frames.set_len(0);

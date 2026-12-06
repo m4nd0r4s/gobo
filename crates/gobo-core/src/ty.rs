@@ -34,6 +34,8 @@ pub enum Ty {
     List(u32),
     /// `T?`: the index is into [`TyTable::inner`].
     Opt(u32),
+    /// `Asset<Kind>`: a handle to a project asset (one prim slot); the value comes from the host.
+    Asset(u32),
     /// The type of the `none` literal before it meets an expected type.
     NoneLit,
     /// A type error was already reported.
@@ -53,6 +55,7 @@ pub enum Shape {
 pub struct TyTable {
     elems: Vec<Ty>,
     inners: Vec<Ty>,
+    assets: Vec<String>,
     list_ix: HashMap<Ty, u32>,
     opt_ix: HashMap<Ty, u32>,
 }
@@ -75,6 +78,17 @@ impl TyTable {
         self.inners.push(inner);
         self.opt_ix.insert(inner, i);
         Ty::Opt(i)
+    }
+    /// Intern an asset kind (`Asset<Audio>` has the kind `Audio`).
+    pub fn asset(&mut self, kind: &str) -> Ty {
+        if let Some(i) = self.assets.iter().position(|k| k == kind) {
+            return Ty::Asset(i as u32);
+        }
+        self.assets.push(kind.to_string());
+        Ty::Asset(self.assets.len() as u32 - 1)
+    }
+    pub fn asset_kind(&self, i: u32) -> &str {
+        self.assets.get(i as usize).map_or("?", String::as_str)
     }
     /// The element type of `[T]`.
     pub fn elem(&self, i: u32) -> Ty {
@@ -138,7 +152,7 @@ pub struct Types<'a> {
 impl Types<'_> {
     pub fn shape(&self, t: Ty) -> Shape {
         match t {
-            Ty::Int | Ty::Float | Ty::Bool => Shape::Prim(1),
+            Ty::Int | Ty::Float | Ty::Bool | Ty::Asset(_) => Shape::Prim(1),
             Ty::Vec3 => Shape::Prim(2),
             Ty::Unit | Ty::Never | Ty::Error | Ty::NoneLit => Shape::Unit,
             Ty::Str | Ty::List(_) => Shape::Rc,
@@ -175,6 +189,7 @@ impl Types<'_> {
             Ty::Error => "{error}".into(),
             Ty::NoneLit => "none".into(),
             Ty::Str => "string".into(),
+            Ty::Asset(i) => format!("Asset<{}>", self.tab.asset_kind(i)),
             Ty::Struct(i) => self
                 .structs
                 .get(i as usize)

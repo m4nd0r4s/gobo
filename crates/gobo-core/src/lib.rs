@@ -8,6 +8,7 @@ pub mod check;
 pub mod compile;
 pub mod disasm;
 pub mod hir;
+pub mod schema;
 pub mod ty;
 pub mod verify;
 pub mod vm;
@@ -15,6 +16,57 @@ pub mod vm;
 pub use gobo_syntax as syntax;
 use gobo_syntax::{Diagnostic, Severity};
 use ty::HostSig;
+
+/// The standard prelude, written in Gobo and compiled with every module: the `Problem` type and
+/// its constructors (for `validate`), the editor's math and colour structs, and a few numeric
+/// helpers. Its names are reserved. It is the whole of L1's "minimal std".
+pub const PRELUDE: &str = r#"
+/// What a validator reports: `severity` 0 is a warning, 1 an error; `at` names a field.
+struct Problem { severity: int, message: string, at: string }
+struct Vec2 { x: float, y: float }
+struct Vec4 { x: float, y: float, z: float, w: float }
+struct Quat { x: float, y: float, z: float, w: float }
+/// Linear RGBA (HDR allowed).
+struct Color { r: float, g: float, b: float, a: float }
+fn warn(message: string, at: string) -> Problem { Problem { severity: 0, message: message, at: at } }
+fn error(message: string, at: string) -> Problem { Problem { severity: 1, message: message, at: at } }
+fn clamp(x: float, lo: float, hi: float) -> float { min(max(x, lo), hi) }
+fn lerp(a: float, b: float, t: float) -> float { a + (b - a) * t }
+fn approach(current: float, target: float, step: float) -> float {
+    if current < target { min(current + step, target) } else { max(current - step, target) }
+}
+fn radians(deg: float) -> float { deg * 0.017453292519943295 }
+fn degrees(rad: float) -> float { rad * 57.29577951308232 }
+fn sign(x: float) -> float { if x > 0.0 { 1.0 } else if x < 0.0 { -1.0 } else { 0.0 } }
+fn imin(a: int, b: int) -> int { if a < b { a } else { b } }
+fn imax(a: int, b: int) -> int { if a > b { a } else { b } }
+fn iabs(a: int) -> int { if a < 0 { -a } else { a } }
+fn clamp_int(x: int, lo: int, hi: int) -> int { imin(imax(x, lo), hi) }
+"#;
+
+/// The prelude's items followed by the user's, and how many items the prelude contributes.
+fn with_prelude(user: &gobo_syntax::ast::Module) -> (gobo_syntax::ast::Module, usize) {
+    static PRELUDE_AST: std::sync::OnceLock<gobo_syntax::ast::Module> = std::sync::OnceLock::new();
+    let p = PRELUDE_AST.get_or_init(|| {
+        let parsed = gobo_syntax::parse_module(PRELUDE);
+        assert!(
+            parsed.diagnostics.is_empty(),
+            "the prelude must parse cleanly"
+        );
+        parsed.module
+    });
+    let mut items = p.items.clone();
+    let n = items.len();
+    items.extend(user.items.iter().cloned());
+    (gobo_syntax::ast::Module { items }, n)
+}
+
+fn parse_errors(parsed: &gobo_syntax::Parsed) -> bool {
+    parsed
+        .diagnostics
+        .iter()
+        .any(|d| d.severity == Severity::Error)
+}
 
 /// The whole front end: parse, check, compile. Returns every diagnostic on failure.
 pub fn compile_source(src: &str, host: &[HostSig]) -> Result<bytecode::Program, Vec<Diagnostic>> {
@@ -27,16 +79,34 @@ pub fn compile_source_with(
     host: &[HostSig],
     opts: compile::Options,
 ) -> Result<bytecode::Program, Vec<Diagnostic>> {
+    let hir = check_source(src, host, true)?;
+    compile::compile_with(&hir, opts)
+}
+
+/// Parse and type-check (no code generation).
+pub fn check_source(
+    src: &str,
+    host: &[HostSig],
+    bodies: bool,
+) -> Result<hir::Hir, Vec<Diagnostic>> {
     let parsed = gobo_syntax::parse_module(src);
-    if parsed
-        .diagnostics
-        .iter()
-        .any(|d| d.severity == Severity::Error)
-    {
+    if parse_errors(&parsed) {
         return Err(parsed.diagnostics);
     }
-    let hir = check::check(&parsed.module, host)?;
-    compile::compile_with(&hir, opts)
+    let (module, prelude_items) = with_prelude(&parsed.module);
+    check::check_with(
+        &module,
+        host,
+        check::CheckOpts {
+            prelude_items,
+            bodies,
+        },
+    )
+}
+
+/// Check declarations only (types, defaults, attributes, signatures): what the type table needs.
+pub fn check_decls(src: &str, host: &[HostSig]) -> Result<hir::Hir, Vec<Diagnostic>> {
+    check_source(src, host, false)
 }
 
 /// Render all diagnostics of a failed compile.

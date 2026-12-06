@@ -14,8 +14,69 @@ pub struct Hir {
     pub tab: TyTable,
     /// String literals (indices into the VM's constant string pool).
     pub strings: Vec<String>,
+    /// Every `struct` and `data` type with its fields, defaults and Studio metadata.
+    pub decls: Vec<DeclInfo>,
+    /// The first `prelude_structs` structs and `prelude_fns` functions come from the prelude.
+    pub prelude_structs: usize,
+    pub prelude_fns: usize,
     pub fns: Vec<HirFn>,
     pub host: Vec<HostSig>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ColorSpace {
+    Hdr,
+    Srgb,
+}
+
+/// The Studio-facing attributes of one field (`docs/language-proposal.md` §3.9).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FieldAttrs {
+    pub range: Option<(f64, f64, Option<f64>)>,
+    pub unit: Option<String>,
+    pub tooltip: Option<String>,
+    pub group: Option<String>,
+    pub subgroup: Option<String>,
+    pub header: Option<String>,
+    pub spacer: bool,
+    pub readonly: bool,
+    pub hidden: bool,
+    pub advanced: bool,
+    pub asset_filter: Option<String>,
+    pub color: Option<ColorSpace>,
+    pub multiline: bool,
+    pub file: Option<String>,
+    pub sealed: bool,
+    pub was: Option<String>,
+    /// Recognized attributes that are kept as source text for the editor (`@visible_if(..)`,
+    /// `@enabled_if(..)`, `@on_edit(..)`, `@enum_names(..)`): `(name, text as written)`.
+    pub raw: Vec<(String, String)>,
+}
+
+#[derive(Clone, Debug)]
+pub struct FieldMeta {
+    pub name: String,
+    pub ty: Ty,
+    pub export: bool,
+    /// The default value, a constant expression.
+    pub default: Option<HExpr>,
+    pub attrs: FieldAttrs,
+    pub doc: String,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct DeclInfo {
+    /// Index into [`Hir::structs`].
+    pub sid: u32,
+    /// Declared with `data` (edited in Details, stored in `.data.ron` files).
+    pub data: bool,
+    pub name: String,
+    pub doc: String,
+    pub fields: Vec<FieldMeta>,
+    /// Name of the `validate` function of this type, if any.
+    pub validator: Option<String>,
+    pub span: Span,
 }
 
 #[derive(Debug)]
@@ -39,6 +100,9 @@ pub struct HirFn {
     pub locals: Vec<Local>,
     pub body: HExpr,
     pub span: Span,
+    pub doc: String,
+    /// `validate T(self)`: the struct id `T`.
+    pub validate_of: Option<u32>,
 }
 
 #[derive(Clone, Debug)]
@@ -112,7 +176,11 @@ pub enum HKind {
     /// Field of a flat struct at a slot offset.
     Field(Box<HExpr>, u16),
     /// Field of a heap struct object (`idx` as in [`Step::Field`]).
-    HField { base: Box<HExpr>, idx: u16, rc: bool },
+    HField {
+        base: Box<HExpr>,
+        idx: u16,
+        rc: bool,
+    },
     /// A string literal: index into [`Hir::strings`].
     Str(u32),
     /// `none` (the expression's type is the option type).
@@ -126,7 +194,12 @@ pub enum HKind {
     /// `opt ?? default`.
     Coalesce(Box<HExpr>, Box<HExpr>),
     /// `if let Some(local) = scrutinee { then } else { els }`.
-    IfLet { local: LocalId, scrut: Box<HExpr>, then: Box<HExpr>, els: Option<Box<HExpr>> },
+    IfLet {
+        local: LocalId,
+        scrut: Box<HExpr>,
+        then: Box<HExpr>,
+        els: Option<Box<HExpr>>,
+    },
     /// Text of a number or bool (for string interpolation).
     ToStr(Box<HExpr>),
     /// Vec3 component 0..3.

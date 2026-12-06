@@ -22,6 +22,8 @@ pub enum Event {
 
 /// Receives the finished tree as a stream; implemented by every tree representation.
 pub trait TreeSink {
+    /// The exact number of entries (nodes plus tokens) that will follow; a hint.
+    fn reserve(&mut self, _entries: usize) {}
     fn start_node(&mut self, kind: SyntaxKind);
     fn token(&mut self, kind: SyntaxKind, text: &str);
     fn finish_node(&mut self);
@@ -37,6 +39,12 @@ impl Parse {
     /// Replay the events into a tree, interleaving the trivia tokens (whitespace, newlines,
     /// comments) so that the tree covers every byte of the source.
     pub fn build<S: TreeSink>(&self, src: &str, sink: &mut S) {
+        let nodes = self
+            .events
+            .iter()
+            .filter(|e| matches!(e, Event::Start(_)))
+            .count();
+        sink.reserve(nodes + self.tokens.len().saturating_sub(1));
         let mut next = 0usize; // next token not yet emitted
         let last = self.events.len().saturating_sub(1);
         for (n, ev) in self.events.iter().enumerate() {
@@ -50,6 +58,22 @@ impl Parse {
                             if t.kind != K::Eof {
                                 sink.token(t.kind, t.span.text(src));
                             }
+                            next += 1;
+                        }
+                    }
+                    // Trivia policy: a comment on the same line as the token that ends the
+                    // outermost node closing here is that node's trailing comment; every other
+                    // comment (a line of its own) is the leading trivia of the item that follows.
+                    if n != last && !matches!(self.events.get(n + 1), Some(Event::Finish)) {
+                        let k = |j: usize| self.tokens.get(j).map(|t| t.kind);
+                        let take = match (k(next), k(next + 1)) {
+                            (Some(K::Whitespace), Some(K::Comment)) => 2,
+                            (Some(K::Comment), _) => 1,
+                            _ => 0,
+                        };
+                        for _ in 0..take {
+                            let t = &self.tokens[next];
+                            sink.token(t.kind, t.span.text(src));
                             next += 1;
                         }
                     }
@@ -257,16 +281,75 @@ impl<'a> Parser<'a> {
         self.start(K::Root);
         while !self.at_eof() {
             let before = self.pos;
-            match self.cur() {
-                K::FnKw => self.fn_def(),
-                K::StructKw => self.struct_def(),
-                _ => self.recover_item(),
-            }
+            self.item();
             if self.pos == before {
                 self.err_bump("unexpected token");
             }
         }
         self.finish();
+    }
+
+    /// One top-level item, with the attributes in front of it inside its node.
+    fn item(&mut self) {
+        let cp = self.checkpoint();
+        self.attrs();
+        match self.cur() {
+            K::FnKw => {
+                self.start_at(cp, K::FnDef);
+                self.fn_def_inner();
+                self.finish();
+            }
+            K::StructKw => {
+                self.start_at(cp, K::StructDef);
+                self.struct_inner();
+                self.finish();
+            }
+            K::DataKw => {
+                self.start_at(cp, K::DataDef);
+                self.struct_inner();
+                self.finish();
+            }
+            K::ValidateKw => {
+                self.start_at(cp, K::ValidateDef);
+                self.validate_inner();
+                self.finish();
+            }
+            _ => {
+                if self.checkpoint() != cp {
+                    // attributes with nothing to attach to
+                    self.error_here(
+                        "E0016",
+                        "attributes must be followed by an item or a field".into(),
+                    );
+                }
+                self.recover_item();
+            }
+        }
+    }
+
+    /// `@name` or `@name(arg, ...)`, zero or more.
+    fn attrs(&mut self) {
+        while self.at(K::At) {
+            self.start(K::Attr);
+            self.bump();
+            if !self.eat_ident_like() {
+                self.error_here("E0017", "expected an attribute name after `@`".into());
+            }
+            if self.at(K::LParen) && !self.nl_before() {
+                self.arg_list();
+            }
+            self.finish();
+        }
+    }
+
+    /// Attribute names may be keywords too (`@export` is not one, but `@data` could be).
+    fn eat_ident_like(&mut self) -> bool {
+        if self.at(K::Ident) || self.cur().is_keyword() {
+            self.bump();
+            true
+        } else {
+            false
+        }
     }
 
     fn recover_item(&mut self) {
@@ -275,14 +358,21 @@ impl<'a> Parser<'a> {
         self.diags.push(
             Diagnostic::error(
                 "E0003",
-                format!("expected `fn` or `struct`, found {found}"),
+                format!("expected `fn`, `struct`, `data` or `validate`, found {found}"),
                 span,
             )
-            .with_help("only functions and structs can appear at the top level"),
+            .with_help(
+                "only functions, structs, data types and validators can appear at the top level",
+            ),
         );
         self.start(K::ErrorNode);
         self.bump();
-        while !self.at_eof() && !(matches!(self.cur(), K::FnKw | K::StructKw) && self.nl_before()) {
+        while !self.at_eof()
+            && !(matches!(
+                self.cur(),
+                K::FnKw | K::StructKw | K::DataKw | K::ValidateKw | K::At
+            ) && self.nl_before())
+        {
             self.bump();
         }
         self.finish();
@@ -294,30 +384,41 @@ impl<'a> Parser<'a> {
         self.finish();
     }
 
-    fn struct_def(&mut self) {
-        self.start(K::StructDef);
-        self.bump();
-        self.expect(K::Ident, "a struct name");
+    fn struct_inner(&mut self) {
+        self.bump(); // `struct` or `data`
+        self.expect(K::Ident, "a type name");
         if self.expect(K::LBrace, "`{`") {
             while !self.at(K::RBrace) && !self.at_eof() {
                 let before = self.pos;
-                if self.at(K::FnKw) || self.at(K::StructKw) {
-                    break; // an unclosed struct: let the item loop recover
+                if self.at(K::FnKw)
+                    || self.at(K::StructKw)
+                    || self.at(K::DataKw)
+                    || self.at(K::ValidateKw)
+                {
+                    break; // an unclosed type: let the item loop recover
                 }
                 self.field_def();
                 if self.pos == before {
                     self.err_bump("unexpected token");
                 }
             }
-            self.expect(K::RBrace, "`}` to close the struct");
+            self.expect(K::RBrace, "`}` to close the type");
         }
-        self.finish();
     }
 
     fn field_def(&mut self) {
-        self.start(K::FieldDef);
+        let cp = self.checkpoint();
+        self.attrs();
+        self.start_at(cp, K::FieldDef);
+        self.eat(K::ExportKw);
         if self.expect(K::Ident, "a field name") && self.expect(K::Colon, "`:` and a type") {
             self.ty();
+            if self.at(K::Eq) && !self.nl_before() {
+                self.start(K::DefaultValue);
+                self.bump();
+                self.expr(0);
+                self.finish();
+            }
         }
         if !self.eat(K::Comma) && !self.at(K::RBrace) && !self.nl_before() {
             self.error_here(
@@ -331,8 +432,34 @@ impl<'a> Parser<'a> {
         self.finish();
     }
 
-    fn fn_def(&mut self) {
-        self.start(K::FnDef);
+    /// `validate Type(self) -> [Problem] { ... }`
+    fn validate_inner(&mut self) {
+        self.bump();
+        self.expect(K::Ident, "the type to validate");
+        if self.expect(K::LParen, "`(`") {
+            self.expect(K::Ident, "the name of the value (`self`)");
+            self.expect(K::RParen, "`)`");
+        }
+        if self.at(K::Arrow) {
+            self.start(K::RetType);
+            self.bump();
+            self.ty();
+            self.finish();
+        }
+        if self.at(K::LBrace) {
+            self.block();
+        } else {
+            self.error_here(
+                "E0002",
+                format!(
+                    "expected `{{` to start the validator body, found {}",
+                    describe(self.cur())
+                ),
+            );
+        }
+    }
+
+    fn fn_def_inner(&mut self) {
         self.bump();
         self.expect(K::Ident, "a function name");
         self.param_list();
@@ -353,7 +480,6 @@ impl<'a> Parser<'a> {
                 ),
             );
         }
-        self.finish();
     }
 
     fn param_list(&mut self) {
@@ -411,6 +537,18 @@ impl<'a> Parser<'a> {
             K::Ident => {
                 self.start(K::TypeRef);
                 self.bump();
+                if self.at(K::Lt) && !self.nl_before() {
+                    // `Asset<Audio>`: type arguments
+                    self.bump();
+                    while !self.at(K::Gt) && !self.at_eof() {
+                        let before = self.pos;
+                        self.ty();
+                        if !self.eat(K::Comma) || self.pos == before {
+                            break;
+                        }
+                    }
+                    self.expect(K::Gt, "`>` to close the type arguments");
+                }
                 self.finish();
             }
             K::LParen => {

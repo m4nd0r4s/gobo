@@ -53,7 +53,11 @@ fn trap(src: &str, name: &str, args: &[u64]) -> Trap {
                 .expect_err("expected a trap");
             traps.push(e.trap().unwrap());
         }
-        assert_eq!(live_objects(), before, "objects leaked after a trap under {d:?}");
+        assert_eq!(
+            live_objects(),
+            before,
+            "objects leaked after a trap under {d:?}"
+        );
     }
     assert!(traps.windows(2).all(|w| w[0] == w[1]));
     traps[0]
@@ -180,7 +184,10 @@ fn f() -> int {
 }
 "#;
     // g.cells: 1 + 40 = 41; snapshot untouched: (1 + 2) * 1000 = 3000; names 2 * 100000; "zz" 2 * 1e7
-    assert_eq!(run(src, "f", &[], 1), vec![41 + 3000 + 200_000 + 20_000_000]);
+    assert_eq!(
+        run(src, "f", &[], 1),
+        vec![41 + 3000 + 200_000 + 20_000_000]
+    );
 }
 
 #[test]
@@ -249,7 +256,10 @@ fn f() -> int {
 }
 "#;
     // a.xs = [100, 2, 3]; b.xs = [1, 2, 3, 4]
-    assert_eq!(run(src, "f", &[], 1), vec![100 + 30 + 1000 + 400_000 + 70_000_000]);
+    assert_eq!(
+        run(src, "f", &[], 1),
+        vec![100 + 30 + 1000 + 400_000 + 70_000_000]
+    );
 }
 
 #[test]
@@ -270,4 +280,34 @@ fn recursive_structs_without_an_option_are_infinite() {
     let src = "struct A { a: A }\nfn f() -> int { 0 }";
     let d = compile_source(src, &[]).unwrap_err();
     assert!(d.iter().any(|d| d.code == "E0123"), "{d:?}");
+}
+
+#[test]
+fn lists_of_multi_slot_values_use_a_stride() {
+    let src = r#"
+struct P { pos: Vec3, w: float }
+struct Path { pts: [Vec3], ps: [P] }
+
+fn f() -> float {
+    var pts = [Vec3(1, 2, 3), Vec3(4, 5, 6)]
+    pts.push(Vec3(7, 8, 9))
+    pts[1] = Vec3(40, 50, 60)
+    pts[0].y = 20.0
+    var ps = [P { pos: Vec3(0, 0, 0), w: 1.0 }]
+    ps.push(P { pos: Vec3(1, 1, 1), w: 2.0 })
+    ps[0].w = 10.0
+    ps[1].pos.z = 9.0
+    var holder = Path { pts: pts, ps: ps }
+    holder.pts.push(Vec3(100, 100, 100))
+    holder.ps[0].pos = Vec3(5, 5, 5)
+    var sum = 0.0
+    for p in holder.pts { sum += p.x + p.y + p.z }
+    for q in holder.ps { sum += q.w + q.pos.x + q.pos.y + q.pos.z }
+    sum + holder.pts.len() as float * 1000.0 + holder.ps.len() as float * 10000.0
+}
+"#;
+    // pts: (1,20,3)=24, (40,50,60)=150, (7,8,9)=24, (100,100,100)=300 -> 498
+    // ps: (5,5,5) w 10 -> 25, (1,1,9) w 2 -> 13 -> 38 ; lens 4 and 2
+    let got = f64::from_bits(run(src, "f", &[], 1)[0]);
+    assert_eq!(got, 498.0 + 38.0 + 4000.0 + 20000.0);
 }

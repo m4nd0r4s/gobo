@@ -112,6 +112,7 @@ pub fn lex(src: &str, diags: &mut Vec<Diagnostic>) -> Vec<Token> {
                         b'/' => (K::Slash, 1),
                         b'%' => (K::Percent, 1),
                         b'?' => (K::Question, 1),
+                        b'@' => (K::At, 1),
                         _ => (K::ErrorToken, 0),
                     },
                 };
@@ -170,6 +171,9 @@ fn keyword(s: &str) -> SyntaxKind {
         "struct" => K::StructKw,
         "for" => K::ForKw,
         "in" => K::InKw,
+        "export" => K::ExportKw,
+        "data" => K::DataKw,
+        "validate" => K::ValidateKw,
         "true" => K::TrueKw,
         "false" => K::FalseKw,
         "as" => K::AsKw,
@@ -220,7 +224,7 @@ fn number(b: &[u8], mut i: usize) -> (SyntaxKind, usize) {
 /// interpolation) up to the closing quote or the next `{`. Returns the token kind and the end.
 fn string(src: &str, mut i: usize, cont: bool, diags: &mut Vec<Diagnostic>) -> (SyntaxKind, usize) {
     let b = src.as_bytes();
-    let start = if cont { i - 1 } else { i - 1 };
+    let start = i - 1;
     while i < b.len() {
         match b[i] {
             b'\\' => i += 2.min(b.len() - i),

@@ -7,8 +7,39 @@ use gobo_syntax::ast::{self, BinOp, ExprKind, UnOp};
 use gobo_syntax::{Diagnostic, Span};
 use std::collections::HashMap;
 
+/// Options of the checker.
+#[derive(Clone, Copy, Debug)]
+pub struct CheckOpts {
+    /// The first `prelude_items` items of the module come from the prelude.
+    pub prelude_items: usize,
+    /// Check function bodies. Off: only declarations (types, defaults, attributes, signatures),
+    /// which is what the type table needs while the script is mid-edit.
+    pub bodies: bool,
+}
+
 pub fn check(module: &ast::Module, host: &[HostSig]) -> Result<Hir, Vec<Diagnostic>> {
+    check_with(
+        module,
+        host,
+        CheckOpts {
+            prelude_items: 0,
+            bodies: true,
+        },
+    )
+}
+
+pub fn check_with(
+    module: &ast::Module,
+    host: &[HostSig],
+    opts: CheckOpts,
+) -> Result<Hir, Vec<Diagnostic>> {
     let mut cx = Checker {
+        opts,
+        defaults: Vec::new(),
+        decls: Vec::new(),
+        pending_validators: Vec::new(),
+        prelude_structs: 0,
+        prelude_fns: 0,
         host,
         structs: Vec::new(),
         tab: TyTable::default(),
@@ -29,6 +60,9 @@ pub fn check(module: &ast::Module, host: &[HostSig]) -> Result<Hir, Vec<Diagnost
             structs: cx.structs,
             tab: cx.tab,
             strings: cx.strings,
+            decls: cx.decls,
+            prelude_structs: cx.prelude_structs,
+            prelude_fns: cx.prelude_fns,
             fns,
             host: host.to_vec(),
         })
@@ -44,6 +78,12 @@ struct FnSig {
 }
 
 struct Checker<'h> {
+    opts: CheckOpts,
+    defaults: Vec<Vec<Option<HExpr>>>,
+    decls: Vec<DeclInfo>,
+    pending_validators: Vec<(u32, String)>,
+    prelude_structs: usize,
+    prelude_fns: usize,
     host: &'h [HostSig],
     structs: Vec<StructInfo>,
     tab: TyTable,
@@ -114,6 +154,13 @@ impl Checker<'_> {
     // ---- items --------------------------------------------------------------------------
 
     fn run(&mut self, m: &ast::Module) -> Vec<HirFn> {
+        for it in m.items.iter().take(self.opts.prelude_items) {
+            match it {
+                ast::Item::Struct(_) => self.prelude_structs += 1,
+                ast::Item::Fn(_) => self.prelude_fns += 1,
+                ast::Item::Validate(_) => {}
+            }
+        }
         // 1. struct names
         let decls: Vec<&ast::StructDecl> = m
             .items
@@ -172,7 +219,7 @@ impl Checker<'_> {
         // 3. layout: infinite-size detection, heap or flat, slot offsets
         self.layout_all(&field_tys);
         // 4. function signatures
-        let fn_decls: Vec<&ast::FnDecl> = m
+        let mut fn_decls: Vec<&ast::FnDecl> = m
             .items
             .iter()
             .filter_map(|i| {
@@ -183,6 +230,9 @@ impl Checker<'_> {
                 }
             })
             .collect();
+        // `validate T(self) -> [Problem] { .. }` is the function `validate$T(self: T)`
+        let synth = self.validator_fns(m);
+        fn_decls.extend(synth.iter());
         let mut sig_of_decl = Vec::new();
         for f in &fn_decls {
             let params: Vec<(Ty, bool)> = f
@@ -210,14 +260,17 @@ impl Checker<'_> {
             }
             if let Some(&first_id) = self.fn_ids.get(&f.name.name) {
                 let first = self.fn_sigs[first_id as usize].span;
-                self.err(
-                    Diagnostic::error(
-                        "E0120",
-                        format!("function `{}` is defined twice", f.name.name),
-                        f.name.span,
-                    )
-                    .with_label(first, "first defined here"),
+                let mut d = Diagnostic::error(
+                    "E0120",
+                    format!("function `{}` is defined twice", f.name.name),
+                    f.name.span,
                 );
+                if (first_id as usize) < self.prelude_fns {
+                    d = d.with_help("this name is defined by the standard prelude");
+                } else {
+                    d = d.with_label(first, "first defined here");
+                }
+                self.err(d);
                 sig_of_decl.push(None);
                 continue;
             }
@@ -240,11 +293,17 @@ impl Checker<'_> {
             });
             sig_of_decl.push(Some(id));
         }
+        // 4b. field defaults and attributes (the Studio-facing metadata)
+        self.build_decls(&decls, &decl_ids);
         // 5. bodies
         let mut out: Vec<Option<HirFn>> = (0..self.fn_sigs.len()).map(|_| None).collect();
         for (f, id) in fn_decls.iter().zip(sig_of_decl) {
             let Some(id) = id else { continue };
-            out[id as usize] = Some(self.fn_body(f, id));
+            out[id as usize] = Some(if self.opts.bodies {
+                self.fn_body(f, id)
+            } else {
+                self.fn_stub(f, id)
+            });
         }
         out.into_iter().flatten().collect()
     }
@@ -339,8 +398,8 @@ impl Checker<'_> {
         // becomes heap itself)
         loop {
             let mut changed = false;
-            for i in 0..n {
-                self.structs[i].heap = heap[i];
+            for (s, h) in self.structs.iter_mut().zip(&heap) {
+                s.heap = *h;
             }
             for i in 0..n {
                 if heap[i] {
@@ -356,8 +415,8 @@ impl Checker<'_> {
                 break;
             }
         }
-        for i in 0..n {
-            self.structs[i].heap = heap[i];
+        for (s, h) in self.structs.iter_mut().zip(&heap) {
+            s.heap = *h;
         }
         // offsets; flat widths are computed leaves first
         let mut done = vec![false; n];
@@ -366,7 +425,13 @@ impl Checker<'_> {
         }
     }
 
-    fn layout_one(&mut self, i: usize, ftys: &[Vec<(String, Ty, Span)>], done: &mut [bool], bad: &[bool]) {
+    fn layout_one(
+        &mut self,
+        i: usize,
+        ftys: &[Vec<(String, Ty, Span)>],
+        done: &mut [bool],
+        bad: &[bool],
+    ) {
         if done[i] {
             return;
         }
@@ -449,18 +514,43 @@ impl Checker<'_> {
                 match it {
                     Ty::Error => Ty::Error,
                     Ty::Unit | Ty::Never => {
-                        self.err(Diagnostic::error("E0128", "an option cannot hold `()`", t.span));
+                        self.err(Diagnostic::error(
+                            "E0128",
+                            "an option cannot hold `()`",
+                            t.span,
+                        ));
                         Ty::Error
                     }
                     Ty::Opt(_) => {
                         self.err(
-                            Diagnostic::error("E0128", "nested options (`T??`) are not supported", t.span)
-                                .with_help("use one `?`, or wrap the inner value in a struct"),
+                            Diagnostic::error(
+                                "E0128",
+                                "nested options (`T??`) are not supported",
+                                t.span,
+                            )
+                            .with_help("use one `?`, or wrap the inner value in a struct"),
                         );
                         Ty::Error
                     }
                     _ => self.tab.opt(it),
                 }
+            }
+            ast::TypeKind::Generic(n, args) => {
+                if n == "Asset"
+                    && args.len() == 1
+                    && let ast::TypeKind::Named(kind) = &args[0].kind
+                {
+                    return self.tab.asset(kind);
+                }
+                self.err(
+                    Diagnostic::error(
+                        "E0122",
+                        format!("cannot find type `{n}` with these type arguments"),
+                        t.span,
+                    )
+                    .with_help("the only generic type is `Asset<Kind>`"),
+                );
+                Ty::Error
             }
             ast::TypeKind::Named(n) => match n.as_str() {
                 "int" => Ty::Int,
@@ -488,6 +578,39 @@ impl Checker<'_> {
                     }
                 }
             },
+        }
+    }
+
+    /// A function with its signature and no body (declarations-only mode).
+    fn fn_stub(&mut self, f: &ast::FnDecl, id: u32) -> HirFn {
+        self.locals.clear();
+        self.decl_spans.clear();
+        self.scope.clear();
+        let sig_params = self.fn_sigs[id as usize].params.clone();
+        let ret = self.fn_sigs[id as usize].ret;
+        let params = f
+            .params
+            .iter()
+            .zip(&sig_params)
+            .map(|(p, (ty, var))| HirParam {
+                local: self.declare(&p.name.name, *ty, *var, p.name.span),
+                var: *var,
+            })
+            .collect();
+        let validate_of = f
+            .name
+            .name
+            .strip_prefix("validate$")
+            .and_then(|t| self.struct_ids.get(t).copied());
+        HirFn {
+            name: f.name.name.clone(),
+            params,
+            ret,
+            locals: std::mem::take(&mut self.locals),
+            body: hx(Ty::Unit, HKind::Unit, f.span),
+            span: f.span,
+            doc: f.doc.clone(),
+            validate_of,
         }
     }
 
@@ -532,6 +655,11 @@ impl Checker<'_> {
                 self.mismatch(ret, body.ty, body.span, "function body");
             }
         }
+        let validate_of = f
+            .name
+            .name
+            .strip_prefix("validate$")
+            .and_then(|t| self.struct_ids.get(t).copied());
         HirFn {
             name: f.name.name.clone(),
             params,
@@ -539,7 +667,372 @@ impl Checker<'_> {
             locals: std::mem::take(&mut self.locals),
             body,
             span: f.span,
+            doc: f.doc.clone(),
+            validate_of,
         }
+    }
+
+    // ---- declarations: defaults, attributes, validators -----------------------------------
+
+    /// Type-check the default of every field and the attributes of every field, and record the
+    /// result in [`Hir::decls`] (the type table is built from it).
+    fn build_decls(&mut self, decls: &[&ast::StructDecl], ids: &[Option<u32>]) {
+        self.defaults = vec![Vec::new(); self.structs.len()];
+        for (s, id) in decls.iter().zip(ids) {
+            let Some(sid) = *id else { continue };
+            if !s.attrs.is_empty() {
+                let a = &s.attrs[0];
+                self.err(
+                    Diagnostic::error("E0165", "attributes on types are not supported yet", a.span)
+                        .with_help(
+                            "attributes go on fields: `@range(0, 10) export x: float = 1.0`",
+                        ),
+                );
+            }
+            let mut fields = Vec::new();
+            let mut defaults: Vec<Option<HExpr>> = Vec::new();
+            for f in &s.fields {
+                let Some(info) = self.structs[sid as usize]
+                    .fields
+                    .iter()
+                    .find(|i| i.name == f.name.name)
+                    .cloned()
+                else {
+                    defaults.push(None);
+                    continue; // a duplicate field, already reported
+                };
+                if f.export && !s.data {
+                    self.err(
+                        Diagnostic::error(
+                            "E0160",
+                            "`export` is only allowed in `data` types",
+                            f.name.span,
+                        )
+                        .with_help("declare the type with `data` instead of `struct`"),
+                    );
+                }
+                let default = f.default.as_ref().map(|e| {
+                    self.locals.clear();
+                    self.scope.clear();
+                    let h = self.expr(e, Some(info.ty));
+                    let h = self.coerce(h, info.ty, "default value");
+                    if h.ty != Ty::Error && !Self::is_const(&h) {
+                        self.err(
+                            Diagnostic::error("E0161", "a default value must be a constant", e.span)
+                                .with_help("use literals, `none`, `Some(..)`, lists, struct literals and `Vec3(..)`"),
+                        );
+                    }
+                    h
+                });
+                defaults.push(default.clone());
+                let attrs = self.field_attrs(&f.attrs, info.ty, f.export);
+                fields.push(FieldMeta {
+                    name: f.name.name.clone(),
+                    ty: info.ty,
+                    export: f.export,
+                    default,
+                    attrs,
+                    doc: f.doc.clone(),
+                    span: f.span,
+                });
+            }
+            // defaults are indexed by field index in the layout order (declaration order)
+            let mut by_index: Vec<Option<HExpr>> =
+                vec![None; self.structs[sid as usize].fields.len()];
+            for (i, fi) in self.structs[sid as usize].fields.iter().enumerate() {
+                if let Some(m) = fields.iter().find(|m| m.name == fi.name) {
+                    by_index[i] = m.default.clone();
+                }
+            }
+            self.defaults[sid as usize] = by_index;
+            self.decls.push(DeclInfo {
+                sid,
+                data: s.data,
+                name: s.name.name.clone(),
+                doc: s.doc.clone(),
+                fields,
+                validator: None,
+                span: s.span,
+            });
+        }
+        for (sid, name) in std::mem::take(&mut self.pending_validators) {
+            if let Some(d) = self.decls.iter_mut().find(|d| d.sid == sid) {
+                d.validator = Some(name);
+            }
+        }
+    }
+
+    fn is_const(e: &HExpr) -> bool {
+        match &e.kind {
+            HKind::Int(_) | HKind::Float(_) | HKind::Bool(_) | HKind::Str(_) | HKind::None => true,
+            HKind::Unary(UnOp::Neg, x) | HKind::Some(x) | HKind::Cast(x) => Self::is_const(x),
+            HKind::List(xs) => xs.iter().all(Self::is_const),
+            HKind::StructLit(_, fs) => fs.iter().all(|(_, v)| Self::is_const(v)),
+            HKind::Call(Callee::Intrinsic(Intrinsic::Vec3New), args) => {
+                args.iter().all(|a| Self::is_const(&a.expr))
+            }
+            _ => false,
+        }
+    }
+
+    /// `validate T(self) -> [Problem] { .. }` becomes the function `validate$T(self: T)`.
+    fn validator_fns(&mut self, m: &ast::Module) -> Vec<ast::FnDecl> {
+        let mut out = Vec::new();
+        let mut seen: Vec<String> = Vec::new();
+        for it in &m.items {
+            let ast::Item::Validate(v) = it else { continue };
+            let target = &v.target.name;
+            let Some(&sid) = self.struct_ids.get(target) else {
+                self.err(Diagnostic::error(
+                    "E0170",
+                    format!("cannot validate `{target}`: no such struct or data type"),
+                    v.target.span,
+                ));
+                continue;
+            };
+            if seen.contains(target) {
+                self.err(Diagnostic::error(
+                    "E0172",
+                    format!("`{target}` already has a validator"),
+                    v.target.span,
+                ));
+                continue;
+            }
+            seen.push(target.clone());
+            let problem_list = ast::TypeExpr {
+                kind: ast::TypeKind::List(Box::new(ast::TypeExpr {
+                    kind: ast::TypeKind::Named("Problem".into()),
+                    span: v.span,
+                })),
+                span: v.span,
+            };
+            if let Some(r) = &v.ret {
+                let ok = matches!(&r.kind, ast::TypeKind::List(i) if matches!(&i.kind, ast::TypeKind::Named(n) if n == "Problem"));
+                if !ok {
+                    self.err(
+                        Diagnostic::error("E0171", "a validator returns `[Problem]`", r.span)
+                            .with_help("write `validate T(self) -> [Problem] { .. }`"),
+                    );
+                }
+            }
+            let name = format!("validate${target}");
+            self.pending_validators.push((sid, name.clone()));
+            out.push(ast::FnDecl {
+                name: ast::Ident {
+                    name,
+                    span: v.target.span,
+                },
+                params: vec![ast::Param {
+                    var: false,
+                    name: v.param.clone(),
+                    ty: ast::TypeExpr {
+                        kind: ast::TypeKind::Named(target.clone()),
+                        span: v.target.span,
+                    },
+                }],
+                ret: Some(problem_list),
+                body: v.body.clone(),
+                span: v.span,
+                attrs: Vec::new(),
+                doc: v.doc.clone(),
+            });
+        }
+        out
+    }
+
+    fn lit_num(e: &ast::Expr) -> Option<f64> {
+        match &e.kind {
+            ExprKind::Int(v) => Some(*v as f64),
+            ExprKind::Float(v) => Some(*v),
+            ExprKind::Unary(UnOp::Neg, i) => Self::lit_num(i).map(|v| -v),
+            _ => None,
+        }
+    }
+
+    fn field_attrs(&mut self, attrs: &[ast::Attr], ty: Ty, export: bool) -> FieldAttrs {
+        const VOCAB: &[&str] = &[
+            "range",
+            "unit",
+            "tooltip",
+            "group",
+            "subgroup",
+            "header",
+            "spacer",
+            "readonly",
+            "hidden",
+            "advanced",
+            "asset_filter",
+            "color",
+            "multiline",
+            "file",
+            "sealed",
+            "was",
+            "visible_if",
+            "enabled_if",
+            "on_edit",
+            "enum_names",
+        ];
+        let mut out = FieldAttrs::default();
+        let inner = match ty {
+            Ty::Opt(k) => self.tab.inner(k),
+            t => t,
+        };
+        let is_color = matches!(inner, Ty::Struct(s) if self.structs[s as usize].name == "Color");
+        for a in attrs {
+            let name = a.name.name.as_str();
+            if !export {
+                self.err(
+                    Diagnostic::error("E0166", format!("`@{name}` needs an `export` field"), a.span)
+                        .with_help("attributes describe how a field is edited; add `export` in front of the field"),
+                );
+                continue;
+            }
+            let string_arg = |cx: &mut Self| -> Option<String> {
+                if let [
+                    ast::Expr {
+                        kind: ExprKind::Str(s),
+                        ..
+                    },
+                ] = a.args.as_slice()
+                {
+                    Some(s.clone())
+                } else {
+                    cx.err(Diagnostic::error(
+                        "E0163",
+                        format!("`@{name}` takes one string: `@{name}(\"..\")`"),
+                        a.span,
+                    ));
+                    None
+                }
+            };
+            let no_args = |cx: &mut Self| -> bool {
+                if a.args.is_empty() {
+                    true
+                } else {
+                    cx.err(Diagnostic::error(
+                        "E0163",
+                        format!("`@{name}` takes no arguments"),
+                        a.span,
+                    ));
+                    false
+                }
+            };
+            match name {
+                "range" => {
+                    let nums: Vec<Option<f64>> = a.args.iter().map(Self::lit_num).collect();
+                    if !(2..=3).contains(&nums.len()) || nums.iter().any(Option::is_none) {
+                        self.err(
+                            Diagnostic::error("E0163", "`@range` takes numbers: `@range(min, max)` or `@range(min, max, step)`", a.span),
+                        );
+                    } else if !matches!(inner, Ty::Int | Ty::Float | Ty::Vec3) {
+                        let n = self.ty_name(ty);
+                        self.err(Diagnostic::error(
+                            "E0164",
+                            format!("`@range` applies to numbers, not `{n}`"),
+                            a.span,
+                        ));
+                    } else {
+                        let (lo, hi) = (nums[0].unwrap(), nums[1].unwrap());
+                        if lo > hi {
+                            self.err(Diagnostic::error(
+                                "E0163",
+                                "`@range` minimum is above its maximum",
+                                a.span,
+                            ));
+                        }
+                        out.range = Some((lo, hi, nums.get(2).copied().flatten()));
+                    }
+                }
+                "unit" => out.unit = string_arg(self),
+                "tooltip" => out.tooltip = string_arg(self),
+                "group" => out.group = string_arg(self),
+                "subgroup" => out.subgroup = string_arg(self),
+                "header" => out.header = string_arg(self),
+                "was" => out.was = string_arg(self),
+                "file" => out.file = string_arg(self),
+                "asset_filter" => {
+                    if !matches!(inner, Ty::Asset(_)) {
+                        let n = self.ty_name(ty);
+                        self.err(Diagnostic::error(
+                            "E0164",
+                            format!("`@asset_filter` applies to `Asset<..>` fields, not `{n}`"),
+                            a.span,
+                        ));
+                    } else {
+                        out.asset_filter = string_arg(self);
+                    }
+                }
+                "color" => {
+                    let mode = match a.args.as_slice() {
+                        [] => Some(ColorSpace::Srgb),
+                        [
+                            ast::Expr {
+                                kind: ExprKind::Path(p),
+                                ..
+                            },
+                        ] if p == "hdr" => Some(ColorSpace::Hdr),
+                        [
+                            ast::Expr {
+                                kind: ExprKind::Path(p),
+                                ..
+                            },
+                        ] if p == "srgb" => Some(ColorSpace::Srgb),
+                        _ => {
+                            self.err(Diagnostic::error(
+                                "E0163",
+                                "`@color` takes `hdr` or `srgb`",
+                                a.span,
+                            ));
+                            None
+                        }
+                    };
+                    if !is_color {
+                        let n = self.ty_name(ty);
+                        self.err(Diagnostic::error(
+                            "E0164",
+                            format!("`@color` applies to `Color` fields, not `{n}`"),
+                            a.span,
+                        ));
+                    } else {
+                        out.color = mode;
+                    }
+                }
+                "multiline" => {
+                    if no_args(self) {
+                        if inner != Ty::Str {
+                            self.err(Diagnostic::error(
+                                "E0164",
+                                "`@multiline` applies to `string` fields",
+                                a.span,
+                            ));
+                        }
+                        out.multiline = true;
+                    }
+                }
+                "spacer" => out.spacer = no_args(self),
+                "readonly" => out.readonly = no_args(self),
+                "hidden" => out.hidden = no_args(self),
+                "advanced" => out.advanced = no_args(self),
+                "sealed" => out.sealed = no_args(self),
+                "visible_if" | "enabled_if" | "on_edit" | "enum_names" => {
+                    out.raw.push((name.to_string(), a.text.clone()));
+                }
+                _ => {
+                    let mut d = Diagnostic::error(
+                        "E0162",
+                        format!("unknown attribute `@{name}`"),
+                        a.name.span,
+                    );
+                    if let Some(s) = suggest(name, VOCAB.iter().copied()) {
+                        d = d.with_help(format!("an attribute with a similar name exists: `@{s}`"));
+                    } else {
+                        d = d.with_help(format!("the attributes are: {}", VOCAB.join(", ")));
+                    }
+                    self.err(d);
+                }
+            }
+        }
+        out
     }
 
     // ---- scopes -------------------------------------------------------------------------
@@ -876,7 +1369,12 @@ impl Checker<'_> {
                 hx(Ty::Str, HKind::Str(i), span)
             }
             ExprKind::Interp(parts) => self.interp(parts, span),
-            ExprKind::IfLet { name, scrut, then, els } => {
+            ExprKind::IfLet {
+                name,
+                scrut,
+                then,
+                els,
+            } => {
                 let want = expect.and_then(|t| self.tys().opt_inner(t));
                 let _ = want;
                 let s = self.expr(scrut, None);
@@ -886,8 +1384,12 @@ impl Checker<'_> {
                     other => {
                         let n = self.ty_name(other);
                         self.err(
-                            Diagnostic::error("E0150", format!("`if let Some(..)` needs an option, found `{n}`"), s.span)
-                                .with_help("the value must have a type like `T?`"),
+                            Diagnostic::error(
+                                "E0150",
+                                format!("`if let Some(..)` needs an option, found `{n}`"),
+                                s.span,
+                            )
+                            .with_help("the value must have a type like `T?`"),
                         );
                         None
                     }
@@ -905,20 +1407,40 @@ impl Checker<'_> {
                                     .with_help("add an `else` branch, or end the block with `;` to discard the value"),
                             );
                         }
-                        hx(Ty::Unit, HKind::IfLet { local, scrut: Box::new(s), then: Box::new(t), els: None }, span)
+                        hx(
+                            Ty::Unit,
+                            HKind::IfLet {
+                                local,
+                                scrut: Box::new(s),
+                                then: Box::new(t),
+                                els: None,
+                            },
+                            span,
+                        )
                     }
                     Some(el) => {
                         let ex = self.expr(el, expect);
                         let ty = self.join(t.ty, ex.ty, t.span, ex.span, "`if let` and `else`");
-                        hx(ty, HKind::IfLet { local, scrut: Box::new(s), then: Box::new(t), els: Some(Box::new(ex)) }, span)
+                        hx(
+                            ty,
+                            HKind::IfLet {
+                                local,
+                                scrut: Box::new(s),
+                                then: Box::new(t),
+                                els: Some(Box::new(ex)),
+                            },
+                            span,
+                        )
                     }
                 }
             }
             ExprKind::For { var, iter, body } => self.for_loop(var, iter, body, span),
             ExprKind::Range(..) => {
-                self.err(
-                    Diagnostic::error("E0151", "a range can only be used as `for x in lo..hi`", span),
-                );
+                self.err(Diagnostic::error(
+                    "E0151",
+                    "a range can only be used as `for x in lo..hi`",
+                    span,
+                ));
                 hx(Ty::Error, HKind::Error, span)
             }
         }
@@ -953,12 +1475,20 @@ impl Checker<'_> {
                     let h = self.expr(e, None);
                     match h.ty {
                         Ty::Str | Ty::Error => h,
-                        Ty::Int | Ty::Float | Ty::Bool => hx(Ty::Str, HKind::ToStr(Box::new(h)), e.span),
+                        Ty::Int | Ty::Float | Ty::Bool => {
+                            hx(Ty::Str, HKind::ToStr(Box::new(h)), e.span)
+                        }
                         other => {
                             let n = self.ty_name(other);
                             self.err(
-                                Diagnostic::error("E0152", format!("cannot interpolate a value of type `{n}`"), e.span)
-                                    .with_help("only `int`, `float`, `bool` and `string` can appear in `{..}`"),
+                                Diagnostic::error(
+                                    "E0152",
+                                    format!("cannot interpolate a value of type `{n}`"),
+                                    e.span,
+                                )
+                                .with_help(
+                                    "only `int`, `float`, `bool` and `string` can appear in `{..}`",
+                                ),
                             );
                             hx(Ty::Error, HKind::Error, e.span)
                         }
@@ -971,7 +1501,11 @@ impl Checker<'_> {
                     if a.ty == Ty::Error || piece.ty == Ty::Error {
                         hx(Ty::Error, HKind::Error, span)
                     } else {
-                        hx(Ty::Str, HKind::Binary(BinOp::Add, Box::new(a), Box::new(piece)), span)
+                        hx(
+                            Ty::Str,
+                            HKind::Binary(BinOp::Add, Box::new(a), Box::new(piece)),
+                            span,
+                        )
                     }
                 }
             });
@@ -984,7 +1518,13 @@ impl Checker<'_> {
 
     /// `for x in lo..hi { .. }` and `for x in list { .. }`, desugared to a `while` with hidden
     /// locals (so the VM has no loop construct beyond `while`).
-    fn for_loop(&mut self, var: &ast::Ident, iter: &ast::Expr, body: &ast::Block, span: Span) -> HExpr {
+    fn for_loop(
+        &mut self,
+        var: &ast::Ident,
+        iter: &ast::Expr,
+        body: &ast::Block,
+        span: Span,
+    ) -> HExpr {
         let mark = self.scope.len();
         let mut stmts: Vec<HStmt> = Vec::new();
         let int_lit = |v: i64, sp: Span| hx(Ty::Int, HKind::Int(v), sp);
@@ -1014,7 +1554,11 @@ impl Checker<'_> {
                         let e = self.hidden("$end", Ty::Int, false);
                         let len = hx(
                             Ty::Int,
-                            HKind::ListLen(Box::new(hx(self.locals[lst as usize].ty, HKind::Local(lst), span))),
+                            HKind::ListLen(Box::new(hx(
+                                self.locals[lst as usize].ty,
+                                HKind::Local(lst),
+                                span,
+                            ))),
                             span,
                         );
                         stmts.push(HStmt::Let(e, len));
@@ -1028,8 +1572,12 @@ impl Checker<'_> {
                     other => {
                         let n = self.ty_name(other);
                         self.err(
-                            Diagnostic::error("E0153", format!("cannot loop over a value of type `{n}`"), it.span)
-                                .with_help("loop over a range `0..n` or a list"),
+                            Diagnostic::error(
+                                "E0153",
+                                format!("cannot loop over a value of type `{n}`"),
+                                it.span,
+                            )
+                            .with_help("loop over a range `0..n` or a list"),
                         );
                         self.scope.truncate(mark);
                         return hx(Ty::Error, HKind::Error, span);
@@ -1039,7 +1587,11 @@ impl Checker<'_> {
         }
         let cond = hx(
             Ty::Bool,
-            HKind::Binary(BinOp::Lt, Box::new(hx(Ty::Int, HKind::Local(idx), span)), Box::new(end)),
+            HKind::Binary(
+                BinOp::Lt,
+                Box::new(hx(Ty::Int, HKind::Local(idx), span)),
+                Box::new(end),
+            ),
             span,
         );
         // body: let var = $i (or $list[$i]); { body }; $i += 1
@@ -1063,15 +1615,23 @@ impl Checker<'_> {
         if !matches!(b.ty, Ty::Unit | Ty::Never | Ty::Error) {
             let n = self.ty_name(b.ty);
             self.err(
-                Diagnostic::error("E0109", format!("the body of `for` must have type `()`, found `{n}`"), b.span)
-                    .with_help("end the last expression with `;` to discard its value"),
+                Diagnostic::error(
+                    "E0109",
+                    format!("the body of `for` must have type `()`, found `{n}`"),
+                    b.span,
+                )
+                .with_help("end the last expression with `;` to discard its value"),
             );
         }
         self.scope.truncate(inner_mark);
         let bump = hx(
             Ty::Unit,
             HKind::Assign(
-                Place { root: idx, steps: vec![], ty: Ty::Int },
+                Place {
+                    root: idx,
+                    steps: vec![],
+                    ty: Ty::Int,
+                },
                 Box::new(hx(
                     Ty::Int,
                     HKind::Binary(
@@ -1086,17 +1646,28 @@ impl Checker<'_> {
         );
         let loop_body = hx(
             Ty::Unit,
-            HKind::Block(vec![HStmt::Let(v, init), HStmt::Expr(b), HStmt::Expr(bump)], None),
+            HKind::Block(
+                vec![HStmt::Let(v, init), HStmt::Expr(b), HStmt::Expr(bump)],
+                None,
+            ),
             span,
         );
-        stmts.push(HStmt::Expr(hx(Ty::Unit, HKind::While(Box::new(cond), Box::new(loop_body)), span)));
+        stmts.push(HStmt::Expr(hx(
+            Ty::Unit,
+            HKind::While(Box::new(cond), Box::new(loop_body)),
+            span,
+        )));
         self.scope.truncate(mark);
         hx(Ty::Unit, HKind::Block(stmts, None), span)
     }
 
     fn hidden(&mut self, name: &str, ty: Ty, mutable: bool) -> LocalId {
         let id = self.locals.len() as LocalId;
-        self.locals.push(Local { name: name.to_string(), ty, mutable });
+        self.locals.push(Local {
+            name: name.to_string(),
+            ty,
+            mutable,
+        });
         self.decl_spans.push(Span::new(0, 0));
         id
     }
@@ -1154,7 +1725,8 @@ impl Checker<'_> {
                 _ => None,
             },
             Rem => (l == Ty::Int && r == Ty::Int).then_some(Ty::Int),
-            Eq | Ne => (l == r && matches!(l, Ty::Int | Ty::Float | Ty::Bool | Ty::Str)).then_some(Ty::Bool),
+            Eq | Ne => (l == r && matches!(l, Ty::Int | Ty::Float | Ty::Bool | Ty::Str))
+                .then_some(Ty::Bool),
             Lt | Le | Gt | Ge => (l == r && l.is_numeric()).then_some(Ty::Bool),
             And | Or => (l == Ty::Bool && r == Ty::Bool).then_some(Ty::Bool),
             Coalesce => None,
@@ -1178,8 +1750,12 @@ impl Checker<'_> {
                 other => {
                     let n = self.ty_name(other);
                     self.err(
-                        Diagnostic::error("E0154", format!("the left side of `??` must be an option, found `{n}`"), lh.span)
-                            .with_help("`a ?? b` gives `a`'s value, or `b` when `a` is `none`"),
+                        Diagnostic::error(
+                            "E0154",
+                            format!("the left side of `??` must be an option, found `{n}`"),
+                            lh.span,
+                        )
+                        .with_help("`a ?? b` gives `a`'s value, or `b` when `a` is `none`"),
                     );
                     None
                 }
@@ -1315,7 +1891,12 @@ impl Checker<'_> {
                                 let tys = self.tys();
                                 let (rc, w) = (tys.is_rc(f.ty), tys.width(f.ty));
                                 p.steps.push(if heap {
-                                    Step::Field { idx: f.offset, rc, w, ty: f.ty }
+                                    Step::Field {
+                                        idx: f.offset,
+                                        rc,
+                                        w,
+                                        ty: f.ty,
+                                    }
                                 } else {
                                     Step::Off(f.offset, f.ty)
                                 });
@@ -1381,7 +1962,15 @@ impl Checker<'_> {
             e = match s {
                 Step::Off(o, ty) => hx(*ty, HKind::Field(Box::new(e), *o), span),
                 Step::Comp(c) => hx(Ty::Float, HKind::Comp(Box::new(e), *c), span),
-                Step::Field { idx, rc, ty, .. } => hx(*ty, HKind::HField { base: Box::new(e), idx: *idx, rc: *rc }, span),
+                Step::Field { idx, rc, ty, .. } => hx(
+                    *ty,
+                    HKind::HField {
+                        base: Box::new(e),
+                        idx: *idx,
+                        rc: *rc,
+                    },
+                    span,
+                ),
                 Step::Index(i, ty) => hx(*ty, HKind::Index(Box::new(e), i.clone()), span),
             };
         }
@@ -1485,7 +2074,15 @@ impl Checker<'_> {
                 match f {
                     Some(f) if heap => {
                         let rc = self.tys().is_rc(f.ty);
-                        hx(f.ty, HKind::HField { base: Box::new(b), idx: f.offset, rc }, span)
+                        hx(
+                            f.ty,
+                            HKind::HField {
+                                base: Box::new(b),
+                                idx: f.offset,
+                                rc,
+                            },
+                            span,
+                        )
                     }
                     Some(f) => hx(f.ty, HKind::Field(Box::new(b), f.offset), span),
                     None => {
@@ -1563,6 +2160,13 @@ impl Checker<'_> {
                 }
             }
         }
+        for (i, v) in vals.iter_mut().enumerate() {
+            if v.is_none()
+                && let Some(Some(d)) = self.defaults.get(sid as usize).and_then(|ds| ds.get(i))
+            {
+                *v = Some(d.clone());
+            }
+        }
         let missing: Vec<&str> = info
             .fields
             .iter()
@@ -1582,7 +2186,7 @@ impl Checker<'_> {
                     ),
                     span,
                 )
-                .with_help("every field must be given (defaults arrive with `export` in L1)"),
+                .with_help("give every field, or declare a default: `field: T = value`"),
             );
             return hx(Ty::Error, HKind::Error, span);
         }
@@ -1612,7 +2216,13 @@ impl Checker<'_> {
         self.err(d);
     }
 
-    fn call(&mut self, callee: &ast::Expr, args: &[ast::Arg], expect: Option<Ty>, span: Span) -> HExpr {
+    fn call(
+        &mut self,
+        callee: &ast::Expr,
+        args: &[ast::Arg],
+        expect: Option<Ty>,
+        span: Span,
+    ) -> HExpr {
         match &callee.kind {
             ExprKind::Path(name) => self.call_named(name, callee.span, args, expect, span),
             ExprKind::Field(base, m) => self.method(base, m, args, span),
@@ -1648,7 +2258,14 @@ impl Checker<'_> {
             .collect()
     }
 
-    fn call_named(&mut self, name: &str, name_span: Span, args: &[ast::Arg], expect: Option<Ty>, span: Span) -> HExpr {
+    fn call_named(
+        &mut self,
+        name: &str,
+        name_span: Span,
+        args: &[ast::Arg],
+        expect: Option<Ty>,
+        span: Span,
+    ) -> HExpr {
         // user function
         if let Some(&fid) = self.fn_ids.get(name) {
             let (params, ret, def) = {
@@ -1742,7 +2359,11 @@ impl Checker<'_> {
                 return hx(Ty::Error, HKind::Error, span);
             }
             if matches!(h.ty, Ty::Opt(_) | Ty::NoneLit | Ty::Unit | Ty::Never) {
-                self.err(Diagnostic::error("E0128", "`Some` cannot wrap an option, `none` or `()`", span));
+                self.err(Diagnostic::error(
+                    "E0128",
+                    "`Some` cannot wrap an option, `none` or `()`",
+                    span,
+                ));
                 return hx(Ty::Error, HKind::Error, span);
             }
             let t = self.tab.opt(h.ty);
@@ -1879,7 +2500,11 @@ impl Checker<'_> {
                 } else {
                     Intrinsic::Abs
                 };
-                hx(Ty::Float, HKind::Call(Callee::Intrinsic(i), vec![arg(b)]), span)
+                hx(
+                    Ty::Float,
+                    HKind::Call(Callee::Intrinsic(i), vec![arg(b)]),
+                    span,
+                )
             }
             _ => {
                 // Float min / max
