@@ -247,7 +247,7 @@ pub fn module(attr: TokenStream, item: TokenStream) -> TokenStream {
 // ---- #[derive(GoboData)] -----------------------------------------------------------------------
 
 /// `#[derive(GoboData)]` on a struct of plain numbers, booleans and a few math types: the struct
-/// crosses into Gobo as a run of VM slots (`to_words` / `from_words`, a few nanoseconds, no
+/// crosses into Gobo as a run of VM slots (`to_words` / `apply_words`, a few nanoseconds, no
 /// reflection) and describes itself in `.goboi` (`goboi()`), so a Rust component works in scripts
 /// with typed fields and completion.
 ///
@@ -362,7 +362,7 @@ fn gobo_data(item: &syn::DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
                 quote! { <#fty as ::gobo_host::GoboData>::NAME.to_string() },
                 quote! { <#fty as ::gobo_host::GoboData>::SLOTS },
                 quote! { ::gobo_host::GoboData::to_words(&self.#fid, &mut out[__at..]); },
-                quote! { ::gobo_host::GoboData::from_words(&mut self.#fid, &w[__at..]); },
+                quote! { ::gobo_host::GoboData::apply_words(&mut self.#fid, &w[__at..]); },
             )
         } else {
             let tn = match fty {
@@ -427,7 +427,7 @@ fn gobo_data(item: &syn::DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
                 #(#writes)*
             }
             #[allow(unused_assignments, unused_mut)]
-            fn from_words(&mut self, w: &[u64]) {
+            fn apply_words(&mut self, w: &[u64]) {
                 let mut __off = 0usize;
                 #(#reads)*
             }

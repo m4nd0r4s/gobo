@@ -69,7 +69,7 @@ fn slots_goboi_and_round_trip() {
     let mut w = [0u64; 6];
     b.to_words(&mut w);
     let mut back = BodyRs::default();
-    back.from_words(&w);
+    back.apply_words(&w);
     assert_eq!(back.pos, b.pos);
     assert_eq!(back.owner, b.owner);
     assert_eq!(back.stats, b.stats);

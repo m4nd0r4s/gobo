@@ -144,7 +144,7 @@ impl GoboTy for Vec3 {
 }
 
 /// A Rust struct that crosses into Gobo as a run of VM slots, written by
-/// `#[derive(GoboData)]`: the fast path for hot components (`to_words` and `from_words` are a few
+/// `#[derive(GoboData)]`: the fast path for hot components (`to_words` and `apply_words` are a few
 /// nanoseconds, no reflection) and the source of the type's `.goboi` declaration.
 pub trait GoboData {
     /// The Gobo name of the type.
@@ -156,7 +156,7 @@ pub trait GoboData {
     /// Write the value as `SLOTS` words.
     fn to_words(&self, out: &mut [u64]);
     /// Read the value from `SLOTS` words.
-    fn from_words(&mut self, w: &[u64]);
+    fn apply_words(&mut self, w: &[u64]);
 }
 
 /// Word-level helpers the `GoboData` derive calls for math types.
