@@ -1,0 +1,15 @@
+[package]
+name = "gobo-host-macros"
+description = "The #[gobo::module] attribute macro (L0 spike)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+proc-macro = true
+
+[dependencies]
+syn = { version = "2", features = ["full"] }
+quote = "1"
+proc-macro2 = "1"

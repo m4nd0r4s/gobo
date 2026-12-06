@@ -1,0 +1,13 @@
+[package]
+name = "gobo-core"
+description = "Gobo type checker, bytecode, verifier and split-slot register VM (L0 spike)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+gobo-syntax.workspace = true
+
+[lints]
+workspace = true

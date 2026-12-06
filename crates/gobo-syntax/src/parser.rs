@@ -1,0 +1,828 @@
+//! Event-based recursive-descent / Pratt parser. It never fails: it always produces a complete
+//! event stream (so a tree) plus diagnostics, recovering at statement and item boundaries.
+//!
+//! Gobo statements end at newlines (or `;`); an infix or postfix operator on the next line does
+//! **not** continue the expression, an operator at the end of a line does.
+
+use crate::lexer::{Token, lex};
+use crate::{Diagnostic, Span, SyntaxKind, SyntaxKind as K};
+
+/// Maximum nesting of blocks and expressions (a compiler-DoS limit, see proposal §9).
+pub const MAX_DEPTH: u32 = 128;
+/// Maximum length of a left-nested chain (`a + b + c ...`, `a.b.c ...`, `f(x)(y) ...`).
+pub const MAX_CHAIN: u32 = 256;
+
+#[derive(Clone, Copy, Debug)]
+pub enum Event {
+    Start(SyntaxKind),
+    Finish,
+    /// Index into the full token vector (trivia included).
+    Token(u32),
+}
+
+/// Receives the finished tree as a stream; implemented by every tree representation.
+pub trait TreeSink {
+    fn start_node(&mut self, kind: SyntaxKind);
+    fn token(&mut self, kind: SyntaxKind, text: &str);
+    fn finish_node(&mut self);
+}
+
+pub struct Parse {
+    pub tokens: Vec<Token>,
+    pub events: Vec<Event>,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+impl Parse {
+    /// Replay the events into a tree, interleaving the trivia tokens (whitespace, newlines,
+    /// comments) so that the tree covers every byte of the source.
+    pub fn build<S: TreeSink>(&self, src: &str, sink: &mut S) {
+        let mut next = 0usize; // next token not yet emitted
+        for ev in &self.events {
+            match *ev {
+                Event::Start(k) => sink.start_node(k),
+                Event::Finish => sink.finish_node(),
+                Event::Token(i) => {
+                    let i = i as usize;
+                    while next < i {
+                        let t = &self.tokens[next];
+                        sink.token(t.kind, t.span.text(src));
+                        next += 1;
+                    }
+                    let t = &self.tokens[i];
+                    sink.token(t.kind, t.span.text(src));
+                    next = i + 1;
+                }
+            }
+        }
+        while next < self.tokens.len() {
+            let t = &self.tokens[next];
+            if t.kind != K::Eof {
+                sink.token(t.kind, t.span.text(src));
+            }
+            next += 1;
+        }
+    }
+}
+
+pub fn parse(src: &str) -> Parse {
+    let mut diagnostics = Vec::new();
+    let tokens = lex(src, &mut diagnostics);
+    let sig: Vec<u32> = tokens
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| !t.kind.is_trivia())
+        .map(|(i, _)| i as u32)
+        .collect();
+    let mut p = Parser {
+        src,
+        tokens: &tokens,
+        sig,
+        pos: 0,
+        events: Vec::with_capacity(tokens.len() * 2),
+        diags: diagnostics,
+        no_struct: false,
+        depth: 0,
+    };
+    p.root();
+    let (events, diagnostics) = (p.events, p.diags);
+    Parse {
+        tokens,
+        events,
+        diagnostics,
+    }
+}
+
+struct Parser<'a> {
+    src: &'a str,
+    tokens: &'a [Token],
+    sig: Vec<u32>,
+    pos: usize,
+    events: Vec<Event>,
+    diags: Vec<Diagnostic>,
+    /// Struct literals are not allowed (`if a < B { .. }`).
+    no_struct: bool,
+    depth: u32,
+}
+
+fn describe(k: SyntaxKind) -> &'static str {
+    match k {
+        K::Ident => "an identifier",
+        K::IntLit | K::FloatLit => "a number",
+        K::Eof => "the end of the file",
+        K::LParen => "`(`",
+        K::RParen => "`)`",
+        K::LBrace => "`{`",
+        K::RBrace => "`}`",
+        K::LBracket => "`[`",
+        K::RBracket => "`]`",
+        K::Comma => "`,`",
+        K::Colon => "`:`",
+        K::Semi => "`;`",
+        K::Dot => "`.`",
+        K::Arrow => "`->`",
+        K::Eq => "`=`",
+        K::FnKw => "`fn`",
+        K::LetKw => "`let`",
+        K::VarKw => "`var`",
+        K::IfKw => "`if`",
+        K::ElseKw => "`else`",
+        K::WhileKw => "`while`",
+        K::ReturnKw => "`return`",
+        K::StructKw => "`struct`",
+        K::ErrorToken => "an unknown character",
+        _ => "a symbol",
+    }
+}
+
+impl<'a> Parser<'a> {
+    // ---- token access -------------------------------------------------------------------
+
+    fn tok(&self, n: usize) -> Token {
+        let i = (self.pos + n).min(self.sig.len() - 1);
+        self.tokens[self.sig[i] as usize]
+    }
+    fn cur(&self) -> SyntaxKind {
+        self.tok(0).kind
+    }
+    fn nl_before(&self) -> bool {
+        self.tok(0).nl_before
+    }
+    fn at(&self, k: SyntaxKind) -> bool {
+        self.cur() == k
+    }
+    fn at_eof(&self) -> bool {
+        self.cur() == K::Eof
+    }
+    fn text(&self) -> &'a str {
+        self.tok(0).span.text(self.src)
+    }
+    fn bump(&mut self) {
+        if self.at_eof() {
+            return;
+        }
+        self.events.push(Event::Token(self.sig[self.pos]));
+        self.pos += 1;
+    }
+    fn eat(&mut self, k: SyntaxKind) -> bool {
+        if self.at(k) {
+            self.bump();
+            true
+        } else {
+            false
+        }
+    }
+    fn prev_end(&self) -> u32 {
+        if self.pos == 0 {
+            0
+        } else {
+            self.tokens[self.sig[self.pos - 1] as usize].span.end
+        }
+    }
+
+    // ---- events -------------------------------------------------------------------------
+
+    fn start(&mut self, k: SyntaxKind) {
+        self.events.push(Event::Start(k));
+    }
+    fn finish(&mut self) {
+        self.events.push(Event::Finish);
+    }
+    fn checkpoint(&self) -> usize {
+        self.events.len()
+    }
+    fn start_at(&mut self, cp: usize, k: SyntaxKind) {
+        self.events.insert(cp, Event::Start(k));
+    }
+
+    // ---- diagnostics --------------------------------------------------------------------
+
+    /// Span to blame for "expected X": the current token, or the spot right after the previous
+    /// token when the current one is on a new line (the thing is missing, not wrong).
+    fn expect_span(&self) -> Span {
+        let t = self.tok(0);
+        if t.nl_before || t.kind == K::Eof {
+            let e = self.prev_end();
+            Span::new(e, e + 1)
+        } else {
+            t.span
+        }
+    }
+    fn error_here(&mut self, code: &'static str, msg: String) {
+        let span = self.expect_span();
+        self.diags.push(Diagnostic::error(code, msg, span));
+    }
+    fn expect(&mut self, k: SyntaxKind, what: &str) -> bool {
+        if self.eat(k) {
+            return true;
+        }
+        let found = describe(self.cur());
+        let span = self.expect_span();
+        let mut d = Diagnostic::error("E0002", format!("expected {what}, found {found}"), span);
+        if matches!(k, K::RBrace | K::RParen | K::RBracket) {
+            d = d.with_help(format!("a {what} is missing; check the matching opener"));
+        }
+        self.diags.push(d);
+        false
+    }
+
+    fn enter(&mut self) -> bool {
+        self.depth += 1;
+        if self.depth > MAX_DEPTH {
+            let span = self.tok(0).span;
+            self.diags.push(
+                Diagnostic::error("E0010", "nesting is too deep", span).with_help(format!(
+                    "the limit is {MAX_DEPTH} nested blocks or expressions"
+                )),
+            );
+            false
+        } else {
+            true
+        }
+    }
+    fn leave(&mut self) {
+        self.depth -= 1;
+    }
+
+    // ---- items --------------------------------------------------------------------------
+
+    fn root(&mut self) {
+        self.start(K::Root);
+        while !self.at_eof() {
+            let before = self.pos;
+            match self.cur() {
+                K::FnKw => self.fn_def(),
+                K::StructKw => self.struct_def(),
+                _ => self.recover_item(),
+            }
+            if self.pos == before {
+                self.err_bump("unexpected token");
+            }
+        }
+        self.finish();
+    }
+
+    fn recover_item(&mut self) {
+        let found = describe(self.cur());
+        let span = self.tok(0).span;
+        self.diags.push(
+            Diagnostic::error(
+                "E0003",
+                format!("expected `fn` or `struct`, found {found}"),
+                span,
+            )
+            .with_help("only functions and structs can appear at the top level"),
+        );
+        self.start(K::ErrorNode);
+        self.bump();
+        while !self.at_eof() && !(matches!(self.cur(), K::FnKw | K::StructKw) && self.nl_before()) {
+            self.bump();
+        }
+        self.finish();
+    }
+
+    fn err_bump(&mut self, _why: &str) {
+        self.start(K::ErrorNode);
+        self.bump();
+        self.finish();
+    }
+
+    fn struct_def(&mut self) {
+        self.start(K::StructDef);
+        self.bump();
+        self.expect(K::Ident, "a struct name");
+        if self.expect(K::LBrace, "`{`") {
+            while !self.at(K::RBrace) && !self.at_eof() {
+                let before = self.pos;
+                if self.at(K::FnKw) || self.at(K::StructKw) {
+                    break; // an unclosed struct: let the item loop recover
+                }
+                self.field_def();
+                if self.pos == before {
+                    self.err_bump("unexpected token");
+                }
+            }
+            self.expect(K::RBrace, "`}` to close the struct");
+        }
+        self.finish();
+    }
+
+    fn field_def(&mut self) {
+        self.start(K::FieldDef);
+        if self.expect(K::Ident, "a field name") && self.expect(K::Colon, "`:` and a type") {
+            self.ty();
+        }
+        if !self.eat(K::Comma) && !self.at(K::RBrace) && !self.nl_before() {
+            self.error_here(
+                "E0004",
+                format!(
+                    "expected `,` or a newline after the field, found {}",
+                    describe(self.cur())
+                ),
+            );
+        }
+        self.finish();
+    }
+
+    fn fn_def(&mut self) {
+        self.start(K::FnDef);
+        self.bump();
+        self.expect(K::Ident, "a function name");
+        self.param_list();
+        if self.at(K::Arrow) {
+            self.start(K::RetType);
+            self.bump();
+            self.ty();
+            self.finish();
+        }
+        if self.at(K::LBrace) {
+            self.block();
+        } else {
+            self.error_here(
+                "E0002",
+                format!(
+                    "expected `{{` to start the function body, found {}",
+                    describe(self.cur())
+                ),
+            );
+        }
+        self.finish();
+    }
+
+    fn param_list(&mut self) {
+        self.start(K::ParamList);
+        if self.expect(K::LParen, "`(`") {
+            while !self.at(K::RParen) && !self.at_eof() && !self.at(K::LBrace) {
+                let before = self.pos;
+                self.param();
+                if !self.eat(K::Comma) {
+                    break;
+                }
+                if self.pos == before {
+                    break;
+                }
+            }
+            self.expect(K::RParen, "`)` to close the parameter list");
+        }
+        self.finish();
+    }
+
+    fn param(&mut self) {
+        self.start(K::Param);
+        self.eat(K::VarKw);
+        if self.expect(K::Ident, "a parameter name") && self.expect(K::Colon, "`:` and a type") {
+            self.ty();
+        }
+        self.finish();
+    }
+
+    fn ty(&mut self) {
+        match self.cur() {
+            K::Ident => {
+                self.start(K::TypeRef);
+                self.bump();
+                self.finish();
+            }
+            K::LParen => {
+                self.start(K::TypeRef);
+                self.bump();
+                self.expect(K::RParen, "`)` (the unit type is `()`)");
+                self.finish();
+            }
+            K::LBracket => {
+                self.start(K::ListType);
+                self.bump();
+                self.ty();
+                self.expect(K::RBracket, "`]`");
+                self.finish();
+            }
+            other => {
+                self.error_here(
+                    "E0005",
+                    format!("expected a type, found {}", describe(other)),
+                );
+            }
+        }
+    }
+
+    // ---- statements ---------------------------------------------------------------------
+
+    fn block(&mut self) {
+        self.start(K::Block);
+        self.bump(); // `{`
+        let saved = std::mem::replace(&mut self.no_struct, false);
+        if self.enter() {
+            while !self.at(K::RBrace) && !self.at_eof() {
+                if matches!(self.cur(), K::FnKw | K::StructKw) {
+                    break; // an unclosed block: let the item loop recover
+                }
+                let before = self.pos;
+                self.stmt();
+                if self.pos == before {
+                    self.err_bump("unexpected token");
+                }
+            }
+        } else {
+            // too deep: swallow to the matching brace without recursing
+            let mut open = 1;
+            while !self.at_eof() && open > 0 {
+                match self.cur() {
+                    K::LBrace => open += 1,
+                    K::RBrace => {
+                        open -= 1;
+                        if open == 0 {
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+                self.bump();
+            }
+        }
+        self.leave();
+        self.no_struct = saved;
+        self.expect(K::RBrace, "`}` to close the block");
+        self.finish();
+    }
+
+    fn stmt(&mut self) {
+        match self.cur() {
+            K::LetKw | K::VarKw => self.let_stmt(),
+            K::RParen | K::RBracket => {
+                let found = describe(self.cur());
+                let span = self.tok(0).span;
+                self.diags.push(Diagnostic::error(
+                    "E0006",
+                    format!("unexpected {found}"),
+                    span,
+                ));
+                self.err_bump("unexpected closer");
+            }
+            _ => {
+                self.start(K::ExprStmt);
+                self.assign_or_expr();
+                self.eat(K::Semi);
+                self.end_of_stmt();
+                self.finish();
+            }
+        }
+    }
+
+    fn let_stmt(&mut self) {
+        self.start(K::LetStmt);
+        self.bump();
+        if self.expect(K::Ident, "a variable name") {
+            if self.eat(K::Colon) {
+                self.ty();
+            }
+            if self.expect(K::Eq, "`=` and an initial value") {
+                self.expr(0);
+            }
+        }
+        self.eat(K::Semi);
+        self.end_of_stmt();
+        self.finish();
+    }
+
+    /// A statement must be followed by a newline, `;` (consumed by the caller), or a `}`.
+    fn end_of_stmt(&mut self) {
+        let semi_before =
+            self.pos > 0 && self.tokens[self.sig[self.pos - 1] as usize].kind == K::Semi;
+        if semi_before || self.at(K::RBrace) || self.at_eof() || self.nl_before() {
+            return;
+        }
+        let found = describe(self.cur());
+        let span = self.tok(0).span;
+        self.diags.push(
+            Diagnostic::error(
+                "E0004",
+                format!("expected a newline or `;` after the statement, found {found}"),
+                span,
+            )
+            .with_help(
+                "statements end at the end of the line; put the next statement on its own line",
+            ),
+        );
+    }
+
+    fn assign_or_expr(&mut self) {
+        let cp = self.checkpoint();
+        self.expr(0);
+        if !self.nl_before()
+            && matches!(
+                self.cur(),
+                K::Eq | K::PlusEq | K::MinusEq | K::StarEq | K::SlashEq
+            )
+        {
+            self.start_at(cp, K::AssignExpr);
+            self.bump();
+            self.expr(0);
+            self.finish();
+        }
+    }
+
+    // ---- expressions --------------------------------------------------------------------
+
+    fn expr(&mut self, min_bp: u8) {
+        if !self.enter() {
+            // too deep: consume one token so the caller makes progress, then unwind
+            if !self.at_eof() && !self.at(K::RBrace) {
+                self.err_bump("too deep");
+            }
+            self.leave();
+            return;
+        }
+        self.expr_inner(min_bp);
+        self.leave();
+    }
+
+    fn expr_inner(&mut self, min_bp: u8) {
+        let cp = self.checkpoint();
+        match self.cur() {
+            K::Minus | K::NotKw => {
+                let rbp = if self.at(K::Minus) { 11 } else { 4 };
+                self.start(K::UnaryExpr);
+                self.bump();
+                self.expr(rbp);
+                self.finish();
+            }
+            _ => self.atom(),
+        }
+        let mut chain = 0u32;
+        loop {
+            if self.nl_before() {
+                break;
+            }
+            let op = self.cur();
+            if matches!(op, K::LParen | K::Dot | K::LBracket | K::AsKw)
+                || infix_bp(op).is_some_and(|(l, _)| l >= min_bp)
+            {
+                chain += 1;
+                if chain > MAX_CHAIN {
+                    let span = self.tok(0).span;
+                    self.diags.push(
+                        Diagnostic::error("E0010", "expression chain is too long", span)
+                            .with_help(format!("the limit is {MAX_CHAIN} operators or calls in a row; split it with `let`")),
+                    );
+                    // swallow the rest of the line so the caller makes progress
+                    while !self.at_eof()
+                        && !self.nl_before()
+                        && !matches!(self.cur(), K::RBrace | K::RParen | K::RBracket)
+                    {
+                        self.bump();
+                    }
+                    break;
+                }
+            }
+            // postfix
+            match op {
+                K::LParen => {
+                    self.start_at(cp, K::CallExpr);
+                    self.arg_list();
+                    self.finish();
+                    continue;
+                }
+                K::Dot => {
+                    self.start_at(cp, K::FieldExpr);
+                    self.bump();
+                    self.expect(K::Ident, "a field or method name after `.`");
+                    self.finish();
+                    continue;
+                }
+                K::LBracket => {
+                    self.start_at(cp, K::IndexExpr);
+                    self.bump();
+                    let saved = std::mem::replace(&mut self.no_struct, false);
+                    self.expr(0);
+                    self.no_struct = saved;
+                    self.expect(K::RBracket, "`]`");
+                    self.finish();
+                    continue;
+                }
+                K::AsKw => {
+                    if 13 < min_bp {
+                        break;
+                    }
+                    self.start_at(cp, K::CastExpr);
+                    self.bump();
+                    self.ty();
+                    self.finish();
+                    continue;
+                }
+                _ => {}
+            }
+            let Some((lbp, rbp)) = infix_bp(op) else {
+                break;
+            };
+            if lbp < min_bp {
+                break;
+            }
+            self.start_at(cp, K::BinExpr);
+            self.bump();
+            self.expr(rbp);
+            self.finish();
+            // comparisons do not chain: `a < b < c` is an error
+            if (lbp == 5) && infix_bp(self.cur()).is_some_and(|(l, _)| l == 5) && !self.nl_before()
+            {
+                let span = self.tok(0).span;
+                self.diags.push(
+                    Diagnostic::error("E0007", "comparison operators cannot be chained", span)
+                        .with_help("use `and`: `a < b and b < c`"),
+                );
+            }
+        }
+    }
+
+    fn arg_list(&mut self) {
+        self.start(K::ArgList);
+        self.bump(); // `(`
+        let saved = std::mem::replace(&mut self.no_struct, false);
+        while !self.at(K::RParen) && !self.at_eof() {
+            let before = self.pos;
+            self.start(K::Arg);
+            self.eat(K::VarKw);
+            self.expr(0);
+            self.finish();
+            if !self.eat(K::Comma) {
+                break;
+            }
+            if self.pos == before {
+                break;
+            }
+        }
+        self.no_struct = saved;
+        self.expect(K::RParen, "`)` to close the argument list");
+        self.finish();
+    }
+
+    fn atom(&mut self) {
+        match self.cur() {
+            K::IntLit | K::FloatLit | K::TrueKw | K::FalseKw => {
+                self.start(K::LiteralExpr);
+                self.bump();
+                self.finish();
+            }
+            K::Ident => {
+                let upper = self.text().starts_with(|c: char| c.is_ascii_uppercase());
+                if upper
+                    && !self.no_struct
+                    && self.tok(1).kind == K::LBrace
+                    && !self.tok(1).nl_before
+                {
+                    self.struct_lit();
+                } else {
+                    self.start(K::PathExpr);
+                    self.bump();
+                    self.finish();
+                }
+            }
+            K::LParen => {
+                self.start(K::ParenExpr);
+                self.bump();
+                let saved = std::mem::replace(&mut self.no_struct, false);
+                self.expr(0);
+                self.no_struct = saved;
+                self.expect(K::RParen, "`)`");
+                self.finish();
+            }
+            K::LBracket => {
+                self.start(K::ListExpr);
+                self.bump();
+                let saved = std::mem::replace(&mut self.no_struct, false);
+                while !self.at(K::RBracket) && !self.at_eof() {
+                    let before = self.pos;
+                    self.expr(0);
+                    if !self.eat(K::Comma) || self.pos == before {
+                        break;
+                    }
+                }
+                self.no_struct = saved;
+                self.expect(K::RBracket, "`]`");
+                self.finish();
+            }
+            K::LBrace => self.block(),
+            K::IfKw => self.if_expr(),
+            K::WhileKw => {
+                self.start(K::WhileExpr);
+                self.bump();
+                self.condition();
+                self.block_or_error();
+                self.finish();
+            }
+            K::ReturnKw => {
+                self.start(K::ReturnExpr);
+                self.bump();
+                if !self.nl_before()
+                    && !matches!(
+                        self.cur(),
+                        K::RBrace | K::Semi | K::Eof | K::RParen | K::RBracket | K::Comma
+                    )
+                {
+                    self.expr(0);
+                }
+                self.finish();
+            }
+            other => {
+                let found = describe(other);
+                let span = self.expect_span();
+                let mut d = Diagnostic::error(
+                    "E0008",
+                    format!("expected an expression, found {found}"),
+                    span,
+                );
+                if matches!(other, K::ElseKw) {
+                    d = d.with_help("`else` needs a preceding `if` block");
+                }
+                self.diags.push(d);
+                // do not eat closers: they belong to an enclosing construct
+                if !matches!(
+                    other,
+                    K::RBrace | K::RParen | K::RBracket | K::Eof | K::Comma | K::Semi
+                ) && !self.nl_before()
+                {
+                    self.err_bump("bad expression");
+                } else {
+                    self.start(K::ErrorNode);
+                    self.finish();
+                }
+            }
+        }
+    }
+
+    fn struct_lit(&mut self) {
+        self.start(K::StructLit);
+        self.bump(); // name
+        self.bump(); // `{`
+        let saved = std::mem::replace(&mut self.no_struct, false);
+        while !self.at(K::RBrace) && !self.at_eof() {
+            let before = self.pos;
+            self.start(K::StructLitField);
+            if self.expect(K::Ident, "a field name") && self.expect(K::Colon, "`:` and a value") {
+                self.expr(0);
+            }
+            self.finish();
+            if !self.eat(K::Comma) && !self.nl_before() {
+                break;
+            }
+            if self.pos == before {
+                break;
+            }
+        }
+        self.no_struct = saved;
+        self.expect(K::RBrace, "`}` to close the struct literal");
+        self.finish();
+    }
+
+    fn condition(&mut self) {
+        let saved = std::mem::replace(&mut self.no_struct, true);
+        self.expr(0);
+        self.no_struct = saved;
+    }
+
+    fn block_or_error(&mut self) {
+        if self.at(K::LBrace) {
+            self.block();
+        } else {
+            self.error_here(
+                "E0002",
+                format!(
+                    "expected `{{` to start the block, found {}",
+                    describe(self.cur())
+                ),
+            );
+        }
+    }
+
+    fn if_expr(&mut self) {
+        self.start(K::IfExpr);
+        self.bump();
+        self.condition();
+        self.block_or_error();
+        if self.at(K::ElseKw) {
+            self.start(K::ElseBranch);
+            self.bump();
+            if self.at(K::IfKw) {
+                if self.enter() {
+                    self.if_expr();
+                }
+                self.leave();
+            } else {
+                self.block_or_error();
+            }
+            self.finish();
+        }
+        self.finish();
+    }
+}
+
+/// (left, right) binding power of a binary operator.
+fn infix_bp(k: SyntaxKind) -> Option<(u8, u8)> {
+    Some(match k {
+        K::OrKw => (1, 2),
+        K::AndKw => (3, 4),
+        K::EqEq | K::NotEq | K::Lt | K::Le | K::Gt | K::Ge => (5, 6),
+        K::Plus | K::Minus => (7, 8),
+        K::Star | K::Slash | K::Percent => (9, 10),
+        _ => return None,
+    })
+}

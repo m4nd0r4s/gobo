@@ -1,0 +1,12 @@
+[package]
+name = "gobo-syntax"
+description = "Gobo lexer, event-based parser, lossless syntax tree, AST and diagnostics (L0 spike)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

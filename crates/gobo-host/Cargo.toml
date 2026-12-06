@@ -1,0 +1,15 @@
+[package]
+name = "gobo-host"
+description = "The Rust embedding API: Engine, host modules, typed calls (L0 spike)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+gobo-core.workspace = true
+gobo-syntax.workspace = true
+gobo-host-macros.workspace = true
+
+[lints]
+workspace = true
