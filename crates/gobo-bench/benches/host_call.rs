@@ -142,6 +142,15 @@ fn main() {
             per(t_wind, t_base),
         );
         println!(
+            "{:<9} absolute per loop iteration: empty loop {:.2} ns | nop() {:.2} ns | add_scaled {:.2} ns | wind() {:.2} ns | float-add loop {:.2} ns",
+            format!("{d:?}"),
+            ns_per(t_base, n),
+            ns_per(t_nop, n),
+            ns_per(t_host, n),
+            ns_per(t_wind, n),
+            ns_per(t_empty, n)
+        );
+        println!(
             "{:<9} rust->gobo: id {:6.1} ns | add(f64,f64) {:6.1} ns | vadd(Vec3,Vec3) {:6.1} ns | raw id {:6.1} ns\n          gobo->rust: nop() {:5.1} ns | add_scaled(ctx,a,b) {:5.1} ns | wind()->Vec3 {:5.1} ns  (loop baseline subtracted)\n",
             row.0, row.1, row.2, row.3, row.4, row.5, row.6, row.7
         );

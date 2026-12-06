@@ -278,8 +278,15 @@ impl Vm {
     pub fn program(&self) -> &Arc<Program> {
         &self.prog
     }
+    /// Select the dispatcher. `Threaded` relies on tail-call optimization, which unoptimized
+    /// builds do not do (the native stack would grow with every op): in a build with
+    /// `debug_assertions` it silently falls back to `Match`.
     pub fn set_dispatch(&mut self, d: Dispatch) {
-        self.dispatch = d;
+        self.dispatch = if cfg!(debug_assertions) && d == Dispatch::Threaded {
+            Dispatch::Match
+        } else {
+            d
+        };
     }
     pub fn dispatch(&self) -> Dispatch {
         self.dispatch

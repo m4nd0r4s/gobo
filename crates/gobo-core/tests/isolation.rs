@@ -9,6 +9,13 @@ fn core_crates_do_not_depend_on_bevy_or_prism() {
         .current_dir(root)
         .output()
         .expect("bash is available");
-    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-    assert!(out.status.success(), "dependency isolation check failed:\n{text}");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        out.status.success(),
+        "dependency isolation check failed:\n{text}"
+    );
 }

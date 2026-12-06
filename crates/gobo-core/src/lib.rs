@@ -18,6 +18,15 @@ use ty::HostSig;
 
 /// The whole front end: parse, check, compile. Returns every diagnostic on failure.
 pub fn compile_source(src: &str, host: &[HostSig]) -> Result<bytecode::Program, Vec<Diagnostic>> {
+    compile_source_with(src, host, compile::Options::default())
+}
+
+/// As [`compile_source`], with compiler options (for the ablation benchmarks).
+pub fn compile_source_with(
+    src: &str,
+    host: &[HostSig],
+    opts: compile::Options,
+) -> Result<bytecode::Program, Vec<Diagnostic>> {
     let parsed = gobo_syntax::parse_module(src);
     if parsed
         .diagnostics
@@ -27,7 +36,7 @@ pub fn compile_source(src: &str, host: &[HostSig]) -> Result<bytecode::Program, 
         return Err(parsed.diagnostics);
     }
     let hir = check::check(&parsed.module, host)?;
-    compile::compile(&hir)
+    compile::compile_with(&hir, opts)
 }
 
 /// Render all diagnostics of a failed compile.

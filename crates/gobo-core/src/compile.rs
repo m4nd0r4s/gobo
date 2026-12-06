@@ -16,7 +16,26 @@ struct Meta {
     ret_rc: bool,
 }
 
+/// Knobs for the L0 ablation benchmarks; the default turns every optimization on.
+#[derive(Clone, Copy, Debug)]
+pub struct Options {
+    /// Emit fused compare-and-jump instructions (falls back per function when a jump is too far).
+    pub fuse_compare_jumps: bool,
+}
+
+impl Default for Options {
+    fn default() -> Options {
+        Options {
+            fuse_compare_jumps: true,
+        }
+    }
+}
+
 pub fn compile(hir: &Hir) -> Result<Program, Vec<Diagnostic>> {
+    compile_with(hir, Options::default())
+}
+
+pub fn compile_with(hir: &Hir, opts: Options) -> Result<Program, Vec<Diagnostic>> {
     let types = Types {
         structs: &hir.structs,
     };
@@ -45,7 +64,12 @@ pub fn compile(hir: &Hir) -> Result<Program, Vec<Diagnostic>> {
     let mut errors = Vec::new();
     for (i, f) in hir.fns.iter().enumerate() {
         let mut result = None;
-        for fused in [true, false] {
+        let modes: &[bool] = if opts.fuse_compare_jumps {
+            &[true, false]
+        } else {
+            &[false]
+        };
+        for &fused in modes {
             let mut c = FnCompiler::new(hir, f, &metas, fused);
             c.run();
             if let Some(e) = c.error {
