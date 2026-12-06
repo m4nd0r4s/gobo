@@ -16,6 +16,7 @@ publish = false
 gobo-syntax = { path = "crates/gobo-syntax" }
 gobo-core = { path = "crates/gobo-core" }
 gobo-host = { path = "crates/gobo-host" }
+gobo-cli = { path = "crates/gobo-cli" }
 gobo-host-macros = { path = "crates/gobo-host-macros" }
 
 [workspace.lints.rust]

@@ -63,6 +63,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "gobo-cli"
+version = "0.0.0"
+dependencies = [
+ "gobo-core",
+ "gobo-syntax",
+]
+
+[[package]]
 name = "gobo-core"
 version = "0.0.0"
 dependencies = [

@@ -288,6 +288,22 @@ impl Cx<'_> {
 }
 
 impl Vm {
+    /// Safe form of [`Vm::call_values`] for programs that import no host function (no context
+    /// pointer is needed): scripts run by the CLI, the REPL and validators.
+    pub fn call_values_hostless(
+        &mut self,
+        func: u32,
+        args: &[Value],
+    ) -> Result<Value, ScriptError> {
+        if !self.prog.host.is_empty() {
+            return Err(bad(
+                "the program imports host functions: use `call_values` with a context",
+            ));
+        }
+        // SAFETY: no host function can be called, so the context pointer is never read.
+        unsafe { self.call_values(std::ptr::null_mut(), func, args) }
+    }
+
     /// Call `func` with `args` as values and return its result as a value.
     ///
     /// Parameters and the result may be any type except `var` parameters; lists of multi-slot

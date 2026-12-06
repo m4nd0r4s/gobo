@@ -1,0 +1,18 @@
+[package]
+name = "gobo-cli"
+description = "The `gobo` command: check, schema, run, validate and repl"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "gobo"
+path = "src/main.rs"
+
+[dependencies]
+gobo-core.workspace = true
+gobo-syntax.workspace = true
+
+[lints]
+workspace = true

@@ -8,6 +8,7 @@ pub mod check;
 pub mod compile;
 pub mod disasm;
 pub mod hir;
+pub mod repl;
 pub mod schema;
 pub mod ty;
 pub mod verify;

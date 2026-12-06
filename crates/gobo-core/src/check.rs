@@ -610,6 +610,7 @@ impl Checker<'_> {
             body: hx(Ty::Unit, HKind::Unit, f.span),
             span: f.span,
             doc: f.doc.clone(),
+            attrs: self.fn_attrs(&f.attrs),
             validate_of,
         }
     }
@@ -668,6 +669,7 @@ impl Checker<'_> {
             body,
             span: f.span,
             doc: f.doc.clone(),
+            attrs: self.fn_attrs(&f.attrs),
             validate_of,
         }
     }
@@ -836,6 +838,44 @@ impl Checker<'_> {
                 attrs: Vec::new(),
                 doc: v.doc.clone(),
             });
+        }
+        out
+    }
+
+    fn fn_attrs(&mut self, attrs: &[ast::Attr]) -> FnAttrs {
+        let mut out = FnAttrs::default();
+        for a in attrs {
+            let name = a.name.name.as_str();
+            let one_string = match a.args.as_slice() {
+                [
+                    ast::Expr {
+                        kind: ExprKind::Str(s),
+                        ..
+                    },
+                ] => Some(s.clone()),
+                _ => None,
+            };
+            match (name, one_string) {
+                ("menu", Some(s)) => out.menu = Some(s),
+                ("shortcut", Some(s)) => out.shortcut = Some(s),
+                ("menu" | "shortcut", None) => self.err(Diagnostic::error(
+                    "E0163",
+                    format!("`@{name}` takes one string: `@{name}(\"..\")`"),
+                    a.span,
+                )),
+                ("test", _) if a.args.is_empty() => out.test = true,
+                _ => {
+                    let mut d = Diagnostic::error(
+                        "E0165",
+                        format!("`@{name}` is not an attribute of functions"),
+                        a.name.span,
+                    );
+                    d = d.with_help(
+                        "functions take `@menu(\"..\")`, `@shortcut(\"..\")` and `@test`",
+                    );
+                    self.err(d);
+                }
+            }
         }
         out
     }

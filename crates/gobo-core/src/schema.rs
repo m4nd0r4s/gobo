@@ -88,6 +88,8 @@ pub struct TypeDesc {
 pub struct FnDesc {
     pub name: String,
     pub doc: String,
+    /// Editor command metadata (`@menu`, `@shortcut`) and `@test`.
+    pub attrs: crate::hir::FnAttrs,
     pub params: Vec<(String, TypeRef)>,
     pub ret: TypeRef,
 }
@@ -146,6 +148,7 @@ impl TypeTable {
             .map(|f| FnDesc {
                 name: f.name.clone(),
                 doc: f.doc.clone(),
+                attrs: f.attrs.clone(),
                 params: f
                     .params
                     .iter()
@@ -573,9 +576,18 @@ impl TypeTable {
                 .collect();
             let _ = writeln!(
                 o,
-                "        ( name: {}, doc: {}, params: [{}], ret: {} ),",
+                "        ( name: {}, doc: {}, menu: {}, shortcut: {}, test: {}, params: [{}], ret: {} ),",
                 q(&f.name),
                 q(&f.doc),
+                f.attrs
+                    .menu
+                    .as_deref()
+                    .map_or("None".to_string(), |m| format!("Some({})", q(m))),
+                f.attrs
+                    .shortcut
+                    .as_deref()
+                    .map_or("None".to_string(), |m| format!("Some({})", q(m))),
+                f.attrs.test,
                 ps.join(", "),
                 f.ret.ron()
             );
@@ -628,9 +640,12 @@ impl TypeTable {
                     .map(|(n, t)| format!("{{\"name\":{},\"ty\":{}}}", q(n), ty_json(t)))
                     .collect();
                 format!(
-                    "{{\"name\":{},\"doc\":{},\"params\":[{}],\"ret\":{}}}",
+                    "{{\"name\":{},\"doc\":{},\"menu\":{},\"shortcut\":{},\"test\":{},\"params\":[{}],\"ret\":{}}}",
                     q(&f.name),
                     q(&f.doc),
+                    f.attrs.menu.as_deref().map_or("null".to_string(), q),
+                    f.attrs.shortcut.as_deref().map_or("null".to_string(), q),
+                    f.attrs.test,
                     ps.join(","),
                     ty_json(&f.ret)
                 )

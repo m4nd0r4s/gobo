@@ -92,6 +92,17 @@ pub struct HirParam {
     pub var: bool,
 }
 
+/// Attributes of a function: the first extension hooks (a command the editor can list and run).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FnAttrs {
+    /// `@menu("Edit/Drop to ground")`: a command for the editor's menu and palette.
+    pub menu: Option<String>,
+    /// `@shortcut("cmd+shift+g")`
+    pub shortcut: Option<String>,
+    /// `@test`: run by `gobo test`.
+    pub test: bool,
+}
+
 #[derive(Debug)]
 pub struct HirFn {
     pub name: String,
@@ -101,6 +112,7 @@ pub struct HirFn {
     pub body: HExpr,
     pub span: Span,
     pub doc: String,
+    pub attrs: FnAttrs,
     /// `validate T(self)`: the struct id `T`.
     pub validate_of: Option<u32>,
 }
