@@ -160,8 +160,14 @@ pub(super) unsafe fn run(vm: &mut Vm, ctx: *mut (), func: usize) -> Result<(), T
                     enter_call!(rt.add(fid), ins);
                 }
                 Op::CallHost => {
-                    let h = *host.add(bx_of(ins));
-                    if let Err(t) = h(ctx, p.add(a_of(ins))) {
+                    let i = bx_of(ins);
+                    let r = if (*vm.host_values.as_ptr().add(i)).is_some() {
+                        let out = r_base.add(rb + (*f).rc_locals as usize);
+                        vm.call_host_values(i, ctx, p.add(a_of(ins)), out)
+                    } else {
+                        (*host.add(i))(ctx, p.add(a_of(ins)))
+                    };
+                    if let Err(t) = r {
                         trap!(t);
                     }
                     pc = pc.add(1);

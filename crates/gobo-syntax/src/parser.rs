@@ -96,6 +96,12 @@ impl Parse {
 }
 
 pub fn parse(src: &str) -> Parse {
+    parse_with(src, false)
+}
+
+/// Parse a `.goboi` interface file (`interface`): functions may have no body (they are host
+/// functions) and a `module name` header is accepted.
+pub fn parse_with(src: &str, interface: bool) -> Parse {
     let mut diagnostics = Vec::new();
     let tokens = lex(src, &mut diagnostics);
     let sig: Vec<u32> = tokens
@@ -113,6 +119,7 @@ pub fn parse(src: &str) -> Parse {
         diags: diagnostics,
         no_struct: false,
         depth: 0,
+        interface,
     };
     p.root();
     let (events, diagnostics) = (p.events, p.diags);
@@ -133,6 +140,8 @@ struct Parser<'a> {
     /// Struct literals are not allowed (`if a < B { .. }`).
     no_struct: bool,
     depth: u32,
+    /// Parsing a `.goboi` file: body-less `fn`s and `module` headers are allowed.
+    interface: bool,
 }
 
 fn describe(k: SyntaxKind) -> &'static str {
@@ -299,7 +308,15 @@ impl<'a> Parser<'a> {
         match self.cur() {
             K::FnKw => {
                 self.start_at(cp, K::FnDef);
-                self.fn_def_inner();
+                self.fn_def_with(self.interface);
+                self.finish();
+            }
+            K::Ident
+                if self.interface && self.text() == "module" && self.tok(1).kind == K::Ident =>
+            {
+                self.start_at(cp, K::ModuleDecl);
+                self.bump();
+                self.bump();
                 self.finish();
             }
             K::StructKw => {
@@ -506,10 +523,6 @@ impl<'a> Parser<'a> {
                 ),
             );
         }
-    }
-
-    fn fn_def_inner(&mut self) {
-        self.fn_def_with(false);
     }
 
     /// `fn name<T: Bound>(params) -> ret { body }`; a trait method may end after the signature.

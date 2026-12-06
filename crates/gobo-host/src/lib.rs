@@ -10,22 +10,25 @@
 #![allow(unsafe_code)]
 
 use gobo_core::bytecode::Program;
-use gobo_core::ty::{HostSig, Ty};
-use gobo_core::vm::{Dispatch, HostFn, Limits, ScriptError, Vm, VmError};
+use gobo_core::ty::Ty;
+use gobo_core::vm::{Dispatch, HostEntry, HostFn, Limits, ScriptError, ValuesHostFn, Vm, VmError};
 use gobo_syntax::Diagnostic;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
 pub use gobo_core;
+pub use gobo_core::schema::Value;
 pub use gobo_core::vm::Trap;
 pub use gobo_host_macros::module;
 
 // the macro expands to `::gobo_host::...`, also inside this crate's own tests
 extern crate self as gobo_host;
 
-/// A Rust type that crosses the boundary as a run of prim slots (`value` mode).
+/// A Rust type that crosses the boundary as a run of prim slots (the fast, raw mode).
 pub trait GoboTy: Sized {
     const TY: Ty;
+    /// The Gobo spelling of the type, for the `.goboi` interface.
+    const GOBO: &'static str;
     const SLOTS: usize;
     /// # Safety
     /// `p` must point at `SLOTS` readable slots.
@@ -37,6 +40,7 @@ pub trait GoboTy: Sized {
 
 impl GoboTy for i64 {
     const TY: Ty = Ty::Int;
+    const GOBO: &'static str = "int";
     const SLOTS: usize = 1;
     #[inline(always)]
     unsafe fn read(p: *const u64) -> i64 {
@@ -49,6 +53,7 @@ impl GoboTy for i64 {
 }
 impl GoboTy for f64 {
     const TY: Ty = Ty::Float;
+    const GOBO: &'static str = "float";
     const SLOTS: usize = 1;
     #[inline(always)]
     unsafe fn read(p: *const u64) -> f64 {
@@ -61,6 +66,7 @@ impl GoboTy for f64 {
 }
 impl GoboTy for bool {
     const TY: Ty = Ty::Bool;
+    const GOBO: &'static str = "bool";
     const SLOTS: usize = 1;
     #[inline(always)]
     unsafe fn read(p: *const u64) -> bool {
@@ -73,6 +79,7 @@ impl GoboTy for bool {
 }
 impl GoboTy for () {
     const TY: Ty = Ty::Unit;
+    const GOBO: &'static str = "()";
     const SLOTS: usize = 0;
     #[inline(always)]
     unsafe fn read(_: *const u64) {}
@@ -94,6 +101,7 @@ impl Vec3 {
 }
 impl GoboTy for Vec3 {
     const TY: Ty = Ty::Vec3;
+    const GOBO: &'static str = "Vec3";
     const SLOTS: usize = 2;
     #[inline(always)]
     unsafe fn read(p: *const u64) -> Vec3 {
@@ -111,6 +119,136 @@ impl GoboTy for Vec3 {
         unsafe {
             *p = self.x.to_bits() as u64 | (self.y.to_bits() as u64) << 32;
             *p.add(1) = self.z.to_bits() as u64;
+        }
+    }
+}
+
+/// A Rust type that crosses the boundary as a [`Value`]: strings, lists, options, and the
+/// dynamic `Value` itself (a struct, `data` or enum whose Gobo type the interface declares).
+pub trait GoboValue: Sized {
+    /// The Gobo spelling of the type (`"any"` for [`Value`]: give the signature explicitly with
+    /// `#[gobo(sig = "(..) -> ..")]`).
+    fn gobo_name() -> String;
+    fn from_value(v: &Value) -> Result<Self, String>;
+    fn to_value(self) -> Value;
+}
+
+fn mismatch<T>(want: &str, got: &Value) -> Result<T, String> {
+    Err(format!("expected {want}, got {}", got.display()))
+}
+
+impl GoboValue for i64 {
+    fn gobo_name() -> String {
+        "int".to_string()
+    }
+    fn from_value(v: &Value) -> Result<i64, String> {
+        v.as_i64().map_or_else(|| mismatch("an int", v), Ok)
+    }
+    fn to_value(self) -> Value {
+        Value::Int(self)
+    }
+}
+impl GoboValue for f64 {
+    fn gobo_name() -> String {
+        "float".to_string()
+    }
+    fn from_value(v: &Value) -> Result<f64, String> {
+        v.as_f64().map_or_else(|| mismatch("a float", v), Ok)
+    }
+    fn to_value(self) -> Value {
+        Value::Float(self)
+    }
+}
+impl GoboValue for bool {
+    fn gobo_name() -> String {
+        "bool".to_string()
+    }
+    fn from_value(v: &Value) -> Result<bool, String> {
+        v.as_bool().map_or_else(|| mismatch("a bool", v), Ok)
+    }
+    fn to_value(self) -> Value {
+        Value::Bool(self)
+    }
+}
+impl GoboValue for () {
+    fn gobo_name() -> String {
+        "()".to_string()
+    }
+    fn from_value(_: &Value) -> Result<(), String> {
+        Ok(())
+    }
+    fn to_value(self) -> Value {
+        Value::Tuple(vec![])
+    }
+}
+impl GoboValue for String {
+    fn gobo_name() -> String {
+        "string".to_string()
+    }
+    fn from_value(v: &Value) -> Result<String, String> {
+        v.as_str()
+            .map(str::to_string)
+            .map_or_else(|| mismatch("a string", v), Ok)
+    }
+    fn to_value(self) -> Value {
+        Value::Str(self)
+    }
+}
+impl GoboValue for Vec3 {
+    fn gobo_name() -> String {
+        "Vec3".to_string()
+    }
+    fn from_value(v: &Value) -> Result<Vec3, String> {
+        match v {
+            Value::Vec(c) if c.len() == 3 => Ok(Vec3::new(c[0] as f32, c[1] as f32, c[2] as f32)),
+            other => mismatch("a Vec3", other),
+        }
+    }
+    fn to_value(self) -> Value {
+        Value::Vec(vec![self.x as f64, self.y as f64, self.z as f64])
+    }
+}
+impl GoboValue for Value {
+    fn gobo_name() -> String {
+        "any".to_string()
+    }
+    fn from_value(v: &Value) -> Result<Value, String> {
+        Ok(v.clone())
+    }
+    fn to_value(self) -> Value {
+        self
+    }
+}
+impl<T: GoboValue> GoboValue for Vec<T> {
+    // the list spelling is built by `gobo_list_type` where a name is needed
+    fn gobo_name() -> String {
+        format!("[{}]", T::gobo_name())
+    }
+    fn from_value(v: &Value) -> Result<Vec<T>, String> {
+        match v {
+            Value::List(xs) => xs.iter().map(T::from_value).collect(),
+            other => mismatch("a list", other),
+        }
+    }
+    fn to_value(self) -> Value {
+        Value::List(self.into_iter().map(T::to_value).collect())
+    }
+}
+impl<T: GoboValue> GoboValue for Option<T> {
+    fn gobo_name() -> String {
+        format!("{}?", T::gobo_name())
+    }
+    fn from_value(v: &Value) -> Result<Option<T>, String> {
+        match v {
+            Value::None => Ok(None),
+            Value::Some(x) => T::from_value(x).map(Some),
+            other => T::from_value(other).map(Some),
+        }
+    }
+    fn to_value(self) -> Value {
+        match self {
+            Some(x) => Value::Some(Box::new(x.to_value())),
+            None => Value::None,
         }
     }
 }
@@ -141,13 +279,32 @@ macro_rules! impl_args {
 }
 impl_args!((), (A a), (A a, B b), (A a, B b, C c), (A a, B b, C c, D d), (A a, B b, C c, D d, E e));
 
-/// One host function: its Gobo signature and the generated trampoline.
+/// One host function: its name, its Gobo signature in `.goboi` syntax and the trampoline.
 #[derive(Clone)]
 pub struct HostFnDesc {
     pub name: &'static str,
-    pub params: Vec<Ty>,
-    pub ret: Ty,
-    pub func: HostFn,
+    /// The `.goboi` declaration, without the `fn name`: `(a: float, b: string) -> bool`.
+    pub signature: String,
+    pub entry: HostEntry,
+}
+
+impl HostFnDesc {
+    /// A raw (fast, numeric) function.
+    pub fn raw(name: &'static str, signature: String, func: HostFn) -> HostFnDesc {
+        HostFnDesc {
+            name,
+            signature,
+            entry: HostEntry::Raw(func),
+        }
+    }
+    /// A value-mode function (strings, lists, structs, enums).
+    pub fn values(name: &'static str, signature: String, func: ValuesHostFn) -> HostFnDesc {
+        HostFnDesc {
+            name,
+            signature,
+            entry: HostEntry::Values(func),
+        }
+    }
 }
 
 /// A set of host functions for one context type `C`.
@@ -164,18 +321,31 @@ impl<C> Module<C> {
             _c: PhantomData,
         }
     }
+
+    /// The module's `.goboi` interface: what a host writes to a file for the editor (completion
+    /// and type errors for the host's API) and what the compiler reads at load.
+    pub fn goboi(&self) -> String {
+        let mut s = format!("module {}\n", self.name);
+        for f in &self.fns {
+            s.push_str(&format!("fn {}{}\n", f.name, f.signature));
+        }
+        s
+    }
 }
 
 #[derive(Debug)]
 pub enum LoadError {
     Compile(Vec<Diagnostic>),
     Vm(VmError),
+    /// The interface declares a host function the engine has no implementation for.
+    MissingHost(String),
 }
 impl LoadError {
     pub fn render(&self, file: &str, src: &str) -> String {
         match self {
             LoadError::Compile(d) => gobo_core::render_diagnostics(file, src, d),
             LoadError::Vm(e) => e.to_string(),
+            LoadError::MissingHost(n) => format!("no host function `{n}` is bound"),
         }
     }
 }
@@ -189,6 +359,7 @@ impl std::fmt::Display for LoadError {
                 d.first().map_or("", |d| &d.message)
             ),
             LoadError::Vm(e) => e.fmt(f),
+            LoadError::MissingHost(n) => write!(f, "no host function `{n}` is bound"),
         }
     }
 }
@@ -222,7 +393,10 @@ impl<A, R> ScriptFn<A, R> {
 
 /// Builds runtimes for context type `C`.
 pub struct Engine<C> {
-    fns: Vec<HostFnDesc>,
+    /// `(module, function)`
+    fns: Vec<(&'static str, HostFnDesc)>,
+    /// Extra `.goboi` text: types and enums shared with scripts, hand-written signatures.
+    interface: Vec<String>,
     limits: Limits,
     dispatch: Dispatch,
     _c: PhantomData<fn(&mut C)>,
@@ -238,14 +412,41 @@ impl<C> Engine<C> {
     pub fn new() -> Engine<C> {
         Engine {
             fns: Vec::new(),
+            interface: Vec::new(),
             limits: Limits::default(),
             dispatch: Dispatch::Match,
             _c: PhantomData,
         }
     }
     pub fn module(mut self, m: Module<C>) -> Engine<C> {
-        self.fns.extend(m.fns);
+        let name = m.name;
+        self.fns.extend(m.fns.into_iter().map(|f| (name, f)));
         self
+    }
+    /// Add `.goboi` text: `struct`, `data` and `enum` declarations the host's functions use, and
+    /// signatures written by hand.
+    pub fn interface(mut self, text: &str) -> Engine<C> {
+        self.interface.push(text.to_string());
+        self
+    }
+    /// The whole `.goboi` interface of this engine (what `load` compiles scripts against).
+    pub fn goboi(&self) -> String {
+        let mut s = String::new();
+        for t in &self.interface {
+            s.push_str(t);
+            if !t.ends_with('\n') {
+                s.push('\n');
+            }
+        }
+        let mut current = "";
+        for (m, f) in &self.fns {
+            if *m != current {
+                s.push_str(&format!("module {m}\n"));
+                current = m;
+            }
+            s.push_str(&format!("fn {}{}\n", f.name, f.signature));
+        }
+        s
     }
     pub fn limits(mut self, l: Limits) -> Engine<C> {
         self.limits = l;
@@ -258,22 +459,21 @@ impl<C> Engine<C> {
 
     /// Compile, verify and instantiate a VM for `src`.
     pub fn load(&self, src: &str) -> Result<Runtime<C>, LoadError> {
-        let sigs: Vec<HostSig> = self
-            .fns
-            .iter()
-            .map(|f| HostSig {
-                name: f.name.to_string(),
-                params: f.params.clone(),
-                ret: f.ret,
-            })
-            .collect();
-        let prog: Program = gobo_core::compile_source(src, &sigs).map_err(LoadError::Compile)?;
-        let mut vm = Vm::new(
-            Arc::new(prog),
-            self.fns.iter().map(|f| f.func).collect(),
-            self.limits,
-        )
-        .map_err(LoadError::Vm)?;
+        let iface = self.goboi();
+        let prog: Program =
+            gobo_core::compile_with_interface(src, &iface, &[]).map_err(LoadError::Compile)?;
+        // bind the host functions the program imports, by qualified name
+        let mut entries = Vec::new();
+        for sig in &prog.host {
+            let found = self.fns.iter().find(|(m, f)| {
+                format!("{m}::{}", f.name) == sig.name || (m.is_empty() && f.name == sig.name)
+            });
+            match found {
+                Some((_, f)) => entries.push(f.entry),
+                None => return Err(LoadError::MissingHost(sig.name.clone())),
+            }
+        }
+        let mut vm = Vm::with_host(Arc::new(prog), entries, self.limits).map_err(LoadError::Vm)?;
         vm.set_dispatch(self.dispatch);
         Ok(Runtime {
             vm,
@@ -341,6 +541,17 @@ impl<C> Runtime<C> {
             )?;
             Ok(R::read(ret.as_ptr()))
         }
+    }
+
+    /// Call a script function with [`Value`] arguments and read its result as a [`Value`]:
+    /// strings, lists, structs and enums can cross. `ctx` is borrowed for the call.
+    pub fn call_values(
+        &mut self,
+        ctx: &mut C,
+        func: u32,
+        args: &[Value],
+    ) -> Result<Value, ScriptError> {
+        unsafe { self.vm.call_values(ctx as *mut C as *mut (), func, args) }
     }
 
     /// Run `f` for every `stride`-slot instance in `data` in one VM entry (see [`Vm::call_batch`]).

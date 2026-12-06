@@ -22,6 +22,8 @@ pub enum Item {
     Impl(ImplDecl),
     Use(UseDecl),
     Test(TestDecl),
+    /// `module game` (an interface file): the host functions that follow live in `game`.
+    Module(Ident),
 }
 
 /// `enum Mood { Idle, Chasing(target: Entity), Searching { last_seen: Vec3 } }`

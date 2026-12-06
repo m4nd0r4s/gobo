@@ -178,9 +178,31 @@ pub fn compile_source_with(
     compile::compile_with(&hir, opts)
 }
 
+/// Compile `src` against a host's `.goboi` interface text (see [`compile_with_interface`]'s
+/// module docs in `docs/language-l1b.md`): the interface's body-less functions are host
+/// functions, called as `module::name` (or by bare name when unambiguous or imported with `use`).
+pub fn compile_with_interface(
+    src: &str,
+    interface: &str,
+    host: &[HostSig],
+) -> Result<bytecode::Program, Vec<Diagnostic>> {
+    let hir = check_source_with(src, Some(interface), host, true)?;
+    compile::compile_with(&hir, compile::Options::default())
+}
+
 /// Parse and type-check (no code generation).
 pub fn check_source(
     src: &str,
+    host: &[HostSig],
+    bodies: bool,
+) -> Result<hir::Hir, Vec<Diagnostic>> {
+    check_source_with(src, None, host, bodies)
+}
+
+/// As [`check_source`], with a `.goboi` interface.
+pub fn check_source_with(
+    src: &str,
+    interface: Option<&str>,
     host: &[HostSig],
     bodies: bool,
 ) -> Result<hir::Hir, Vec<Diagnostic>> {
@@ -188,12 +210,24 @@ pub fn check_source(
     if parse_errors(&parsed) {
         return Err(parsed.diagnostics);
     }
-    let (module, prelude_items) = with_prelude(&parsed.module);
+    let (mut module, prelude_items) = with_prelude(&parsed.module);
+    let mut interface_items = 0;
+    if let Some(i) = interface {
+        let ip = gobo_syntax::parse_interface(i);
+        if parse_errors(&ip) {
+            return Err(ip.diagnostics);
+        }
+        interface_items = ip.module.items.len();
+        let user: Vec<_> = module.items.split_off(prelude_items);
+        module.items.extend(ip.module.items);
+        module.items.extend(user);
+    }
     check::check_with(
         &module,
         host,
         check::CheckOpts {
             prelude_items,
+            interface_items,
             bodies,
         },
     )

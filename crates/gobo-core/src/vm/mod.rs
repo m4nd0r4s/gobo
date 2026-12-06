@@ -21,6 +21,7 @@ mod rc_ops;
 mod values;
 
 use crate::bytecode::Program;
+use crate::schema::Value;
 use crate::verify::{VerifyError, verify};
 use std::sync::Arc;
 
@@ -85,6 +86,19 @@ impl std::fmt::Display for Trap {
 /// function's parameters and result (the verifier proves this for bytecode).
 pub type HostFn = unsafe fn(ctx: *mut (), args: *mut u64) -> Result<(), Trap>;
 
+/// A host function that works on whole [`Value`]s (strings, lists, structs, enums, `data`):
+/// the VM decodes the arguments by the program's types and encodes the result. `Err(message)`
+/// traps the script with that message. Slower than a [`HostFn`] (it allocates), so the fast
+/// raw form stays the choice for numeric functions.
+pub type ValuesHostFn = unsafe fn(ctx: *mut (), args: &[Value]) -> Result<Value, String>;
+
+/// How a host function is bound.
+#[derive(Clone, Copy)]
+pub enum HostEntry {
+    Raw(HostFn),
+    Values(ValuesHostFn),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dispatch {
     /// `loop { match op { .. } }`
@@ -141,6 +155,10 @@ pub struct Vm {
     pub(crate) rt: Vec<FuncRt>,
     str_pool: Vec<usize>,
     pub(crate) host: Vec<HostFn>,
+    /// The value-mode host functions, by host index (`None` for a raw one).
+    pub(crate) host_values: Vec<Option<ValuesHostFn>>,
+    /// The message of the last failed host function (read when the trap is reported).
+    pub(crate) host_error: Option<String>,
     // The stacks grow on demand (doubling, up to the limits). `p_ptr`/`r_ptr` always point at the
     // current buffers; code that caches them must refresh after a call (see `grow`).
     p: Vec<u64>,
@@ -212,6 +230,8 @@ pub struct ScriptError {
     pub kind: ErrorKind,
     /// Innermost frame first.
     pub frames: Vec<TrapFrame>,
+    /// The message a failed host function gave (`Trap::Host`).
+    pub message: Option<String>,
 }
 
 impl ScriptError {
@@ -226,7 +246,14 @@ impl ScriptError {
         let mut s = String::new();
         match &self.kind {
             ErrorKind::Trap(t) => {
-                let _ = writeln!(s, "trap: {t}");
+                match &self.message {
+                    Some(m) => {
+                        let _ = writeln!(s, "trap: {t}: {m}");
+                    }
+                    None => {
+                        let _ = writeln!(s, "trap: {t}");
+                    }
+                };
             }
             ErrorKind::BadCall(m) => {
                 let _ = writeln!(s, "bad call: {m}");
@@ -243,7 +270,12 @@ impl ScriptError {
 impl std::fmt::Display for ScriptError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match &self.kind {
-            ErrorKind::Trap(t) => write!(f, "trap: {t}")?,
+            ErrorKind::Trap(t) => {
+                write!(f, "trap: {t}")?;
+                if let Some(m) = &self.message {
+                    write!(f, ": {m}")?;
+                }
+            }
             ErrorKind::BadCall(m) => write!(f, "bad call: {m}")?,
         }
         if let Some(fr) = self.frames.first() {
@@ -256,7 +288,33 @@ impl std::error::Error for ScriptError {}
 
 impl Vm {
     pub fn new(prog: Arc<Program>, host: Vec<HostFn>, limits: Limits) -> Result<Vm, VmError> {
+        Vm::with_host(prog, host.into_iter().map(HostEntry::Raw).collect(), limits)
+    }
+
+    /// As [`Vm::new`], binding raw and value-mode host functions.
+    pub fn with_host(
+        prog: Arc<Program>,
+        entries: Vec<HostEntry>,
+        limits: Limits,
+    ) -> Result<Vm, VmError> {
         verify(&prog).map_err(VmError::Verify)?;
+        let host_values: Vec<Option<ValuesHostFn>> = entries
+            .iter()
+            .map(|e| match e {
+                HostEntry::Values(f) => Some(*f),
+                HostEntry::Raw(_) => None,
+            })
+            .collect();
+        fn unbound(_: *mut (), _: *mut u64) -> Result<(), Trap> {
+            Err(Trap::Host)
+        }
+        let host: Vec<HostFn> = entries
+            .iter()
+            .map(|e| match e {
+                HostEntry::Raw(f) => *f,
+                HostEntry::Values(_) => unbound as HostFn,
+            })
+            .collect();
         if host.len() != prog.host.len() {
             return Err(VmError::HostCount {
                 expected: prog.host.len(),
@@ -290,6 +348,8 @@ impl Vm {
             rt,
             str_pool,
             host,
+            host_values,
+            host_error: None,
             p_cap: p.len(),
             r_cap: r.len(),
             p,
@@ -339,6 +399,7 @@ impl Vm {
         let bad = |m: String| ScriptError {
             kind: ErrorKind::BadCall(m),
             frames: vec![],
+            message: None,
         };
         let Some(f) = self.prog.funcs.get(func as usize) else {
             return Err(bad(format!("no function #{func}")));
@@ -427,6 +488,7 @@ impl Vm {
             Err(ScriptError {
                 kind: ErrorKind::Trap(Trap::StackOverflow),
                 frames: vec![],
+                message: None,
             })
         }
     }
@@ -505,6 +567,11 @@ impl Vm {
             ScriptError {
                 kind: ErrorKind::Trap(trap),
                 frames,
+                message: if trap == Trap::Host {
+                    self.host_error.take()
+                } else {
+                    None
+                },
             }
         }
     }

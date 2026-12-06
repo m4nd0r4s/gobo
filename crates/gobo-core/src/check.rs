@@ -17,6 +17,9 @@ mod pat;
 pub struct CheckOpts {
     /// The first `prelude_items` items of the module come from the prelude.
     pub prelude_items: usize,
+    /// The `interface_items` items after the prelude come from a `.goboi` interface: its
+    /// body-less functions are host functions, its types are shared with the host.
+    pub interface_items: usize,
     /// Check function bodies. Off: only declarations (types, defaults, attributes, signatures),
     /// which is what the type table needs while the script is mid-edit.
     pub bodies: bool,
@@ -28,6 +31,7 @@ pub fn check(module: &ast::Module, host: &[HostSig]) -> Result<Hir, Vec<Diagnost
         host,
         CheckOpts {
             prelude_items: 0,
+            interface_items: 0,
             bodies: true,
         },
     )
@@ -47,6 +51,9 @@ pub fn check_with(
         prelude_fns: 0,
         prelude_fn_items: 0,
         host,
+        host_extra: Vec::new(),
+        host_bare: HashMap::new(),
+        imports: HashMap::new(),
         structs: Vec::new(),
         tab: TyTable::default(),
         strings: Vec::new(),
@@ -84,7 +91,11 @@ pub fn check_with(
             prelude_structs: cx.prelude_structs,
             prelude_fns: cx.prelude_fns,
             fns,
-            host: host.to_vec(),
+            host: host
+                .iter()
+                .cloned()
+                .chain(cx.host_extra.iter().cloned())
+                .collect(),
         })
     } else {
         Err(cx.diags)
@@ -113,6 +124,11 @@ struct Checker<'h> {
     /// How many `fn` items (generic or not) the prelude contributes.
     prelude_fn_items: usize,
     host: &'h [HostSig],
+    /// Host functions declared by a `.goboi` interface (after the legacy ones in `host`),
+    /// by qualified name, with the bare names that can reach them and the `use` imports.
+    host_extra: Vec<HostSig>,
+    host_bare: HashMap<String, Vec<usize>>,
+    imports: HashMap<String, String>,
     structs: Vec<StructInfo>,
     tab: TyTable,
     strings: Vec<String>,
@@ -197,6 +213,41 @@ fn suggest<'a>(name: &str, cands: impl Iterator<Item = &'a str>) -> Option<Strin
 }
 
 impl Checker<'_> {
+    /// The host function a name refers to: a legacy bare name, a qualified `module::name`, a name
+    /// imported with `use`, or a bare name that is unique across the interface's modules.
+    fn find_host(&self, name: &str) -> Option<usize> {
+        if let Some(i) = self.host.iter().position(|h| h.name == name) {
+            return Some(i);
+        }
+        let n = self.host.len();
+        let pos = |q: &str| {
+            self.host_extra
+                .iter()
+                .position(|h| h.name == q)
+                .map(|k| n + k)
+        };
+        if let Some(i) = pos(name) {
+            return Some(i);
+        }
+        if let Some(q) = self.imports.get(name)
+            && let Some(i) = pos(q)
+        {
+            return Some(i);
+        }
+        match self.host_bare.get(name) {
+            Some(v) if v.len() == 1 => Some(v[0]),
+            _ => None,
+        }
+    }
+
+    fn host_sig(&self, i: usize) -> &HostSig {
+        if i < self.host.len() {
+            &self.host[i]
+        } else {
+            &self.host_extra[i - self.host.len()]
+        }
+    }
+
     fn tys(&self) -> Types<'_> {
         Types {
             structs: &self.structs,
@@ -423,11 +474,80 @@ impl Checker<'_> {
         }
         self.layout_done = true;
         // 4. function signatures
+        // host functions: the body-less `fn`s of a `.goboi` interface, under their `module`
+        let (lo, hi) = (
+            self.opts.prelude_items,
+            self.opts.prelude_items + self.opts.interface_items,
+        );
+        let mut host_decls: Vec<(String, &ast::FnDecl)> = Vec::new();
+        let mut cur_mod = String::new();
+        for (ix, it) in m.items.iter().enumerate() {
+            let in_iface = (lo..hi).contains(&ix);
+            match it {
+                ast::Item::Module(n) if in_iface => cur_mod = n.name.clone(),
+                ast::Item::Fn(f) if !f.has_body => {
+                    if in_iface {
+                        host_decls.push((cur_mod.clone(), f));
+                    } else {
+                        self.err(
+                            Diagnostic::error(
+                                "E0210",
+                                format!("function `{}` has no body", f.name.name),
+                                f.name.span,
+                            )
+                            .with_help("only a `.goboi` interface declares functions without a body (host functions)"),
+                        );
+                    }
+                }
+                ast::Item::Use(u) => {
+                    let prefix = u
+                        .path
+                        .iter()
+                        .map(|p| p.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join("::");
+                    for n in &u.names {
+                        self.imports
+                            .insert(n.name.clone(), format!("{prefix}::{}", n.name));
+                    }
+                }
+                _ => {}
+            }
+        }
+        for (module, f) in &host_decls {
+            let params: Vec<Ty> = f.params.iter().map(|p| self.resolve_type(&p.ty)).collect();
+            let ret = f.ret.as_ref().map_or(Ty::Unit, |t| self.resolve_type(t));
+            let qualified = if module.is_empty() {
+                f.name.name.clone()
+            } else {
+                format!("{module}::{}", f.name.name)
+            };
+            if self.host_extra.iter().any(|h| h.name == qualified) {
+                self.err(Diagnostic::error(
+                    "E0120",
+                    format!("host function `{qualified}` is declared twice"),
+                    f.name.span,
+                ));
+                continue;
+            }
+            let idx = self.host.len() + self.host_extra.len();
+            self.host_bare
+                .entry(f.name.name.clone())
+                .or_default()
+                .push(idx);
+            self.host_extra.push(HostSig {
+                name: qualified,
+                params,
+                ret,
+            });
+        }
         let mut fn_decls: Vec<&ast::FnDecl> = m
             .items
             .iter()
             .filter_map(|i| {
-                if let ast::Item::Fn(f) = i {
+                if let ast::Item::Fn(f) = i
+                    && f.has_body
+                {
                     Some(f)
                 } else {
                     None
@@ -531,7 +651,7 @@ impl Checker<'_> {
                 sig_of_decl.push(None);
                 continue;
             }
-            if self.host.iter().any(|h| h.name == f.name.name) {
+            if self.find_host(&f.name.name).is_some() {
                 self.err(Diagnostic::error(
                     "E0124",
                     format!(
@@ -1961,7 +2081,7 @@ impl Checker<'_> {
                     _ => hx(Ty::NoneLit, HKind::None, span),
                 },
                 None => {
-                    if self.fn_ids.contains_key(name) || self.host.iter().any(|h| h.name == *name) {
+                    if self.fn_ids.contains_key(name) || self.find_host(name).is_some() {
                         self.err(
                             Diagnostic::error(
                                 "E0101",
@@ -3240,8 +3360,8 @@ impl Checker<'_> {
             return self.call_generic(&decl, args, expect, span);
         }
         // host function
-        if let Some(hid) = self.host.iter().position(|h| h.name == name) {
-            let sig = self.host[hid].clone();
+        if let Some(hid) = self.find_host(name) {
+            let sig = self.host_sig(hid).clone();
             if args.len() != sig.params.len() {
                 self.arity_error(name, sig.params.len(), args.len(), span, None);
                 for a in args {
@@ -3298,11 +3418,39 @@ impl Checker<'_> {
             "dot" => (&[Ty::Vec3, Ty::Vec3], Ty::Float, Intrinsic::Dot),
             "length" => (&[Ty::Vec3], Ty::Float, Intrinsic::Length),
             _ => {
+                if let Some(v) = self.host_bare.get(name)
+                    && v.len() > 1
+                {
+                    let opts: Vec<String> = v
+                        .iter()
+                        .map(|i| format!("`{}`", self.host_sig(*i).name))
+                        .collect();
+                    self.err(
+                        Diagnostic::error(
+                            "E0211",
+                            format!("`{name}` is ambiguous: it is a function of more than one host module"),
+                            name_span,
+                        )
+                        .with_help(format!(
+                            "write it qualified ({}) or import one with `use`",
+                            opts.join(" or ")
+                        )),
+                    );
+                    for a in args {
+                        self.expr(&a.expr, None);
+                    }
+                    return hx(Ty::Error, HKind::Error, span);
+                }
                 let cands: Vec<String> = self
                     .fn_ids
                     .keys()
                     .cloned()
                     .chain(self.host.iter().map(|h| h.name.clone()))
+                    .chain(
+                        self.host_extra
+                            .iter()
+                            .map(|h| h.name.rsplit("::").next().unwrap_or(&h.name).to_string()),
+                    )
                     .chain(["sqrt", "abs", "min", "max", "dot", "length", "Vec3"].map(String::from))
                     .collect();
                 let mut d = Diagnostic::error(

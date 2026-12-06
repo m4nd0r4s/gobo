@@ -245,8 +245,15 @@ unsafe fn h_callclosure(
 unsafe fn h_callhost(vm: &mut Vm, pc: *const u32, p: *mut u64, fuel: i64, ctx: *mut ()) -> Res {
     unsafe {
         let ins = *pc;
-        let h = *vm.host.as_ptr().add(bx_of(ins));
-        if let Err(t) = h(ctx, p.add(a_of(ins))) {
+        let i = bx_of(ins);
+        let r = if (*vm.host_values.as_ptr().add(i)).is_some() {
+            let f = vm.cur;
+            let out = vm.r_ptr.add(vm.rb + (*f).rc_locals as usize);
+            vm.call_host_values(i, ctx, p.add(a_of(ins)), out)
+        } else {
+            (*vm.host.as_ptr().add(i))(ctx, p.add(a_of(ins)))
+        };
+        if let Err(t) = r {
             fail!(vm, pc, fuel, t);
         }
         dispatch!(vm, pc.add(1), p, fuel, ctx)

@@ -23,6 +23,11 @@ pub use span::Span;
 /// The largest source file the front end accepts (also keeps tree indices within 24 bits).
 pub const MAX_SOURCE_LEN: usize = 4 << 20;
 
+/// Like [`parse_module`] for a `.goboi` interface file: body-less functions are host functions.
+pub fn parse_interface(src: &str) -> Parsed {
+    parse_module_with(src, true)
+}
+
 /// Result of the whole front end for one source file.
 pub struct Parsed {
     pub tree: green::SyntaxTree,
@@ -33,6 +38,10 @@ pub struct Parsed {
 
 /// Lex, parse, build the lossless tree and lower it to an AST.
 pub fn parse_module(src: &str) -> Parsed {
+    parse_module_with(src, false)
+}
+
+fn parse_module_with(src: &str, interface: bool) -> Parsed {
     if src.len() > MAX_SOURCE_LEN {
         // compiler-DoS limit (proposal §9): refuse instead of building a huge tree
         let mut p = parse_module("");
@@ -48,7 +57,7 @@ pub fn parse_module(src: &str) -> Parsed {
         );
         return p;
     }
-    let parse = parser::parse(src);
+    let parse = parser::parse_with(src, interface);
     let mut builder = green::GreenBuilder::new(src);
     parse.build(src, &mut builder);
     let tree = builder.finish();

@@ -122,6 +122,7 @@ kinds!(
     Attr,
     DefaultValue,
     EnumDef,
+    ModuleDecl,
     VariantDef,
     TraitDef,
     ImplDef,

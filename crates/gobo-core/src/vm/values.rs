@@ -17,6 +17,7 @@ fn bad(m: impl Into<String>) -> ScriptError {
     ScriptError {
         kind: ErrorKind::BadCall(m.into()),
         frames: vec![],
+        message: None,
     }
 }
 
@@ -618,6 +619,92 @@ impl Cx<'_> {
 }
 
 impl Vm {
+    /// Run the value-mode host function `idx`: decode its arguments (prim slots at `args`, rc
+    /// arguments in the outgoing area `out`), call it, and encode the result (prim slots at
+    /// `args`, an rc result in `out[0]`).
+    ///
+    /// # Safety
+    /// `args` and `out` are the call's argument areas, as laid out by the compiler.
+    pub(crate) unsafe fn call_host_values(
+        &mut self,
+        idx: usize,
+        ctx: *mut (),
+        args: *mut u64,
+        out: *mut usize,
+    ) -> Result<(), super::Trap> {
+        use super::Trap;
+        unsafe {
+            let Some(f) = self.host_values.get(idx).copied().flatten() else {
+                return Err(Trap::BadObject);
+            };
+            let prog = self.prog.clone();
+            let sig = &prog.host[idx];
+            let cx = Cx {
+                tys: Types {
+                    structs: &prog.structs,
+                    tab: &prog.tab,
+                },
+            };
+            let mut vals: Vec<Value> = Vec::with_capacity(sig.params.len());
+            let (mut pslot, mut rslot) = (0usize, 0usize);
+            for &t in &sig.params {
+                if cx.tys.is_rc(t) {
+                    vals.push(cx.decode_obj(*out.add(rslot), t));
+                    rslot += 1;
+                } else {
+                    let w = cx.tys.width(t) as usize;
+                    let ws: Vec<u64> = (0..w).map(|k| *args.add(pslot + k)).collect();
+                    vals.push(cx.decode_flat(t, &ws));
+                    pslot += w;
+                }
+            }
+            // the callee owns the rc arguments: release them
+            for k in 0..rslot {
+                let p = *out.add(k);
+                *out.add(k) = 0;
+                release(p);
+            }
+            match f(ctx, &vals) {
+                Ok(v) => {
+                    if cx.tys.is_rc(sig.ret) {
+                        match cx.obj(&v, sig.ret) {
+                            Ok(p) => {
+                                let old = *out;
+                                *out = p;
+                                release(old);
+                                Ok(())
+                            }
+                            Err(e) => {
+                                self.host_error = Some(format!("bad host result: {e}"));
+                                Err(Trap::Host)
+                            }
+                        }
+                    } else if cx.tys.width(sig.ret) > 0 {
+                        let mut w = Vec::new();
+                        match cx.flat(&v, sig.ret, &mut w) {
+                            Ok(()) => {
+                                for (k, x) in w.iter().enumerate() {
+                                    *args.add(k) = *x;
+                                }
+                                Ok(())
+                            }
+                            Err(e) => {
+                                self.host_error = Some(format!("bad host result: {e}"));
+                                Err(Trap::Host)
+                            }
+                        }
+                    } else {
+                        Ok(())
+                    }
+                }
+                Err(msg) => {
+                    self.host_error = Some(msg);
+                    Err(Trap::Host)
+                }
+            }
+        }
+    }
+
     /// Safe form of [`Vm::call_values`] for programs that import no host function (no context
     /// pointer is needed): scripts run by the CLI, the REPL and validators.
     pub fn call_values_hostless(

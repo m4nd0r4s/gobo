@@ -277,6 +277,10 @@ pub fn verify(p: &Program) -> Result<(), VerifyError> {
                     };
                     let pw: u16 = h.params.iter().map(|t| types.width(*t)).sum();
                     prim(a, pw.max(types.width(h.ret)) as usize)?;
+                    let rc_args = h.params.iter().filter(|t| types.is_rc(**t)).count();
+                    if rc_args > RC_OUT as usize {
+                        return Err(fail(pc, "CallHost: too many rc arguments".into()));
+                    }
                 }
                 Op::Ret => {
                     prim(a, b)?;

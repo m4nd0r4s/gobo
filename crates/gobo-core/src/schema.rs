@@ -92,6 +92,68 @@ pub enum Value {
     Gradient(Vec<(f64, [f64; 4])>),
 }
 
+impl Value {
+    /// The field `name` of a struct, `data` or named enum-variant value.
+    pub fn field(&self, name: &str) -> Option<&Value> {
+        match self {
+            Value::Struct(fs) | Value::Enum { fields: fs, .. } => {
+                fs.iter().find(|(n, _)| n == name).map(|(_, v)| v)
+            }
+            _ => None,
+        }
+    }
+    /// The variant name of an enum value.
+    pub fn variant(&self) -> Option<&str> {
+        match self {
+            Value::Enum { variant, .. } => Some(variant),
+            _ => None,
+        }
+    }
+    pub fn as_i64(&self) -> Option<i64> {
+        match self {
+            Value::Int(i) => Some(*i),
+            _ => None,
+        }
+    }
+    /// An `int` or a `float` as a float.
+    pub fn as_f64(&self) -> Option<f64> {
+        match self {
+            Value::Float(f) => Some(*f),
+            Value::Int(i) => Some(*i as f64),
+            _ => None,
+        }
+    }
+    pub fn as_bool(&self) -> Option<bool> {
+        match self {
+            Value::Bool(b) => Some(*b),
+            _ => None,
+        }
+    }
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            Value::Str(s) | Value::Ref(s) => Some(s),
+            _ => None,
+        }
+    }
+    /// A struct value from `(field, value)` pairs.
+    pub fn strukt(fields: &[(&str, Value)]) -> Value {
+        Value::Struct(
+            fields
+                .iter()
+                .map(|(n, v)| (n.to_string(), v.clone()))
+                .collect(),
+        )
+    }
+    /// A payload-free enum value.
+    pub fn unit_variant(name: &str) -> Value {
+        Value::Enum {
+            variant: name.into(),
+            fields: vec![],
+            named: false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct FieldDesc {
     pub name: String,

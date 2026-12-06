@@ -50,6 +50,20 @@ pub fn lower(tree: &SyntaxTree, diags: &mut Vec<Diagnostic>) -> Module {
                     span: trimmed(n),
                 }));
             }
+            K::ModuleDecl => {
+                let name = n
+                    .child_tokens()
+                    .filter(|t| t.kind() == K::Ident)
+                    .nth(1)
+                    .map_or_else(
+                        || ident(n),
+                        |t| Ident {
+                            name: t.text().to_string(),
+                            span: t.span(),
+                        },
+                    );
+                items.push(Item::Module(name));
+            }
             K::UseDecl => {
                 let toks: Vec<_> = n.child_tokens().collect();
                 let mut path = Vec::new();
