@@ -346,7 +346,7 @@ fn rand_func(rng: &mut Rng, name: &str, nfuncs: usize) -> Function {
                     | Op::MapValues
                     | Op::CallClosure
                     | Op::Panic => {
-                        let mut pick = |rng: &mut Rng| {
+                        let pick = |rng: &mut Rng| {
                             if rng.chance(50) {
                                 r(rng)
                             } else {
@@ -491,10 +491,7 @@ fn programs_nested_up_to_the_limit_compile_on_a_tiny_stack() {
                     ),
                     1,
                 ),
-                (
-                    format!("fn f() -> int {{ let c = {}1; c() }}", "|| ".repeat(1)),
-                    1,
-                ),
+                ("fn f() -> int { let c = || 1; c() }".to_string(), 1),
                 (
                     format!(
                         "fn f() -> int {{ {}1{}.0 }}",
