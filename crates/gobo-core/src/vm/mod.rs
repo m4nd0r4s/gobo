@@ -559,6 +559,7 @@ impl Vm {
     ///
     /// # Safety
     /// As [`Vm::call`].
+    #[allow(clippy::too_many_arguments)]
     pub unsafe fn call_batch_isolated(
         &mut self,
         ctx: *mut (),

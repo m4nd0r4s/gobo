@@ -779,7 +779,9 @@ impl Vm {
                         release(l as usize);
                         return Err(t);
                     }
-                    if list.data.len() % stride != 0 || list.data.len() > max_words(stride) {
+                    if !list.data.len().is_multiple_of(stride)
+                        || list.data.len() > max_words(stride)
+                    {
                         release(l as usize);
                         self.host_error = Some("the host built a malformed list of rows".into());
                         return Err(Trap::Host);
