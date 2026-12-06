@@ -304,7 +304,7 @@ impl<'a> FnCompiler<'a> {
             let off = target as i64 - (at as i64 + 1);
             let ins = self.code[at];
             match Op::from_u8(op_of(ins)).unwrap() {
-                Op::Jmp | Op::JmpT | Op::JmpF => {
+                Op::Jmp | Op::JmpT | Op::JmpF | Op::JmpNull | Op::JmpNotNull => {
                     if off < i16::MIN as i64 || off > i16::MAX as i64 {
                         self.fail(
                             "E0202",

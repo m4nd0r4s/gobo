@@ -1,0 +1,273 @@
+//! L1 heap objects: structs with rc fields, `T?`, strings, lists of anything, copy-on-write,
+//! leak accounting and the iterative drop of very long chains.
+use gobo_core::compile_source;
+use gobo_core::vm::{Dispatch, Limits, Trap, Vm, live_objects};
+use std::sync::Arc;
+
+fn dispatchers() -> Vec<Dispatch> {
+    if cfg!(debug_assertions) {
+        vec![Dispatch::Match]
+    } else {
+        vec![Dispatch::Match, Dispatch::Threaded]
+    }
+}
+
+fn vm_for(src: &str, limits: Limits) -> Vm {
+    let prog = match compile_source(src, &[]) {
+        Ok(p) => p,
+        Err(d) => panic!("{}", gobo_core::render_diagnostics("t.gobo", src, &d)),
+    };
+    Vm::new(Arc::new(prog), vec![], limits).unwrap()
+}
+
+/// Run `name(args)` under every dispatcher, assert that no object leaks, return the slots.
+fn run(src: &str, name: &str, args: &[u64], nret: usize) -> Vec<u64> {
+    let mut all = Vec::new();
+    for d in dispatchers() {
+        let before = live_objects();
+        {
+            let mut vm = vm_for(src, Limits::default());
+            vm.set_dispatch(d);
+            let id = vm.program().func_index(name).unwrap();
+            let mut ret = vec![0u64; nret];
+            unsafe { vm.call(std::ptr::null_mut(), id, args, &mut ret).unwrap() };
+            all.push(ret);
+        }
+        assert_eq!(live_objects(), before, "objects leaked under {d:?}");
+    }
+    for r in &all[1..] {
+        assert_eq!(r, &all[0], "dispatchers disagree");
+    }
+    all.remove(0)
+}
+
+fn trap(src: &str, name: &str, args: &[u64]) -> Trap {
+    let mut traps = Vec::new();
+    for d in dispatchers() {
+        let before = live_objects();
+        {
+            let mut vm = vm_for(src, Limits::default());
+            vm.set_dispatch(d);
+            let id = vm.program().func_index(name).unwrap();
+            let e = unsafe { vm.call(std::ptr::null_mut(), id, args, &mut [0u64; 1]) }
+                .expect_err("expected a trap");
+            traps.push(e.trap().unwrap());
+        }
+        assert_eq!(live_objects(), before, "objects leaked after a trap under {d:?}");
+    }
+    assert!(traps.windows(2).all(|w| w[0] == w[1]));
+    traps[0]
+}
+
+const TREES: &str = r#"
+struct Node { left: Node?, right: Node? }
+
+fn bottom_up(depth: int) -> Node {
+    if depth > 0 {
+        Node { left: Some(bottom_up(depth - 1)), right: Some(bottom_up(depth - 1)) }
+    } else {
+        Node { left: none, right: none }
+    }
+}
+
+fn check(t: Node) -> int {
+    if let Some(l) = t.left {
+        1 + check(l) + check(t.right.unwrap())
+    } else {
+        1
+    }
+}
+
+fn count(depth: int) -> int { check(bottom_up(depth)) }
+"#;
+
+#[test]
+fn binary_tree_builds_checks_and_frees() {
+    // a complete tree of depth d has 2^(d+1) - 1 nodes
+    assert_eq!(run(TREES, "count", &[0], 1), vec![1]);
+    assert_eq!(run(TREES, "count", &[4], 1), vec![31]);
+    assert_eq!(run(TREES, "count", &[12], 1), vec![8191]);
+}
+
+#[test]
+fn a_million_node_chain_is_dropped_without_recursion() {
+    // a linked list of 1,000,000 nodes: dropping it recursively would overflow the native stack
+    let src = r#"
+struct Link { next: Link?, v: int }
+
+fn build(n: int) -> Link? {
+    var head: Link? = none
+    var i = 0
+    while i < n {
+        head = Some(Link { next: head, v: i })
+        i += 1
+    }
+    head
+}
+
+fn len(h: Link?) -> int {
+    var n = 0
+    var cur = h
+    while cur.is_some() { n += 1; cur = cur.unwrap().next }
+    n
+}
+
+fn main(n: int) -> int {
+    let chain = build(n)
+    len(chain)
+}
+"#;
+    let big = std::thread::Builder::new()
+        // a small native stack on purpose: a recursive drop of 1M nodes needs ~100 MB
+        .stack_size(512 * 1024)
+        .spawn(move || run(src, "main", &[1_000_000], 1))
+        .unwrap()
+        .join()
+        .unwrap();
+    assert_eq!(big, vec![1_000_000]);
+}
+
+#[test]
+fn heap_struct_fields_strings_and_copy_on_write() {
+    let src = r#"
+struct Player { name: string, hp: int, tags: [string] }
+
+fn make() -> Player { Player { name: "ada", hp: 10, tags: ["a", "b"] } }
+
+fn cow() -> int {
+    let a = make()
+    var b = a                  // shares the object
+    b.hp = 99                  // copy-on-write: a keeps its value
+    b.name = b.name + "!"
+    b.tags.push("c")
+    if a.hp == 10 and b.hp == 99 and a.tags.len() == 2 and b.tags.len() == 3 and a.name != b.name {
+        a.name.len() * 100 + b.name.len()
+    } else {
+        -1
+    }
+}
+"#;
+    assert_eq!(run(src, "cow", &[], 1), vec![(3 * 100 + 4) as u64]);
+}
+
+#[test]
+fn strings_interpolation_and_equality() {
+    let src = r#"
+fn f(n: int) -> int {
+    let s = "hp: {n}, ok: {n > 3}, half: {n as float / 2.0}"
+    if s == "hp: 7, ok: true, half: 3.5" { s.len() } else { -1 }
+}
+"#;
+    assert_eq!(run(src, "f", &[7], 1), vec![26]);
+}
+
+#[test]
+fn lists_of_strings_structs_and_lists_with_nested_assignment() {
+    let src = r#"
+struct Cell { n: int, label: string }
+struct Grid { cells: [Cell], names: [string] }
+
+fn f() -> int {
+    var g = Grid { cells: [Cell { n: 1, label: "a" }, Cell { n: 2, label: "b" }], names: ["x"] }
+    let snapshot = g
+    g.cells[1].n = 40
+    g.cells[0].label = "zz"
+    g.names.push("y")
+    var total = 0
+    for c in g.cells { total += c.n }
+    for c in snapshot.cells { total += c.n * 1000 }
+    total + g.names.len() * 100000 + g.cells[0].label.len() * 10000000
+}
+"#;
+    // g.cells: 1 + 40 = 41; snapshot untouched: (1 + 2) * 1000 = 3000; names 2 * 100000; "zz" 2 * 1e7
+    assert_eq!(run(src, "f", &[], 1), vec![41 + 3000 + 200_000 + 20_000_000]);
+}
+
+#[test]
+fn nested_lists_and_list_of_options() {
+    let src = r#"
+fn f() -> int {
+    var rows: [[int]] = []
+    var i = 0
+    while i < 3 {
+        var row: [int] = []
+        var j = 0
+        while j <= i { row.push(i * 10 + j); j += 1 }
+        rows.push(row)
+        i += 1
+    }
+    rows[2].push(99)
+    rows[0][0] = 5
+    var sum = 0
+    for r in rows { for x in r { sum += x } }
+    sum
+}
+"#;
+    // rows: [5], [10, 11], [20, 21, 22, 99] -> 5 + 21 + 162 = 188
+    assert_eq!(run(src, "f", &[], 1), vec![188]);
+}
+
+#[test]
+fn option_forms() {
+    let src = r#"
+struct Box { v: int }
+fn pick(flag: bool) -> Box? { if flag { Some(Box { v: 7 }) } else { none } }
+fn f() -> int {
+    let a = pick(true)
+    let b = pick(false)
+    let p: int? = Some(5)
+    let q: int? = none
+    var r = 0
+    if a != none { r += 1 }
+    if b == none { r += 10 }
+    if let Some(x) = a { r += x.v * 100 }
+    r += (p ?? 0) * 1000 + (q ?? 0 - 1) * 10000
+    if q.is_none() and p.is_some() { r += 100000 }
+    r
+}
+fn unwrap_none() -> int { let b = pick(false); b.unwrap().v }
+"#;
+    assert_eq!(
+        run(src, "f", &[], 1),
+        vec![(1 + 10 + 700 + 5000 - 10000 + 100000) as i64 as u64]
+    );
+    assert_eq!(trap(src, "unwrap_none", &[]), Trap::NoneUnwrap);
+}
+
+#[test]
+fn shared_structure_survives_mutation_of_one_owner() {
+    let src = r#"
+struct Inner { xs: [int] }
+struct Outer { inner: Inner, tag: int }
+fn f() -> int {
+    var a = Outer { inner: Inner { xs: [1, 2, 3] }, tag: 0 }
+    var b = a
+    a.inner.xs[0] = 100
+    b.inner.xs.push(4)
+    b.tag = 7
+    a.inner.xs[0] + a.inner.xs.len() * 10 + b.inner.xs[0] * 1000 + b.inner.xs.len() * 100000 + b.tag * 10000000 + a.tag
+}
+"#;
+    // a.xs = [100, 2, 3]; b.xs = [1, 2, 3, 4]
+    assert_eq!(run(src, "f", &[], 1), vec![100 + 30 + 1000 + 400_000 + 70_000_000]);
+}
+
+#[test]
+fn traps_release_heap_values() {
+    let src = r#"
+struct Holder { items: [string] }
+fn boom(n: int) -> int {
+    var h = Holder { items: ["a", "b"] }
+    h.items.push("c")
+    h.items[n].len()
+}
+"#;
+    assert_eq!(trap(src, "boom", &[7]), Trap::IndexOutOfBounds);
+}
+
+#[test]
+fn recursive_structs_without_an_option_are_infinite() {
+    let src = "struct A { a: A }\nfn f() -> int { 0 }";
+    let d = compile_source(src, &[]).unwrap_err();
+    assert!(d.iter().any(|d| d.code == "E0123"), "{d:?}");
+}
