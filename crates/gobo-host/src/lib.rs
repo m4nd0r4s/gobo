@@ -11,7 +11,10 @@
 
 use gobo_core::bytecode::Program;
 use gobo_core::ty::Ty;
-use gobo_core::vm::{Dispatch, HostEntry, HostFn, Limits, ScriptError, ValuesHostFn, Vm, VmError};
+use gobo_core::vm::{
+    Dispatch, HostEntry, HostFn, Limits, RowsInFn, RowsOutFn, ScriptError, ValuesHostFn, Vm,
+    VmError,
+};
 use gobo_syntax::Diagnostic;
 use std::marker::PhantomData;
 use std::sync::Arc;
@@ -19,7 +22,7 @@ use std::sync::Arc;
 pub use gobo_core;
 pub use gobo_core::schema::Value;
 pub use gobo_core::vm::Trap;
-pub use gobo_host_macros::module;
+pub use gobo_host_macros::{GoboData, module};
 
 // the macro expands to `::gobo_host::...`, also inside this crate's own tests
 extern crate self as gobo_host;
@@ -87,6 +90,23 @@ impl GoboTy for () {
     unsafe fn write(self, _: *mut u64) {}
 }
 
+/// A host entity handle (Bevy's `Entity` as its 64-bit value): one prim slot, `Entity` in Gobo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub struct EntityId(pub u64);
+impl GoboTy for EntityId {
+    const TY: Ty = Ty::Entity;
+    const GOBO: &'static str = "Entity";
+    const SLOTS: usize = 1;
+    #[inline(always)]
+    unsafe fn read(p: *const u64) -> EntityId {
+        unsafe { EntityId(*p) }
+    }
+    #[inline(always)]
+    unsafe fn write(self, p: *mut u64) {
+        unsafe { *p = self.0 }
+    }
+}
+
 /// `Vec3`: `f32` x, y, z in two slots, exactly the VM's layout.
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub struct Vec3 {
@@ -120,6 +140,56 @@ impl GoboTy for Vec3 {
             *p = self.x.to_bits() as u64 | (self.y.to_bits() as u64) << 32;
             *p.add(1) = self.z.to_bits() as u64;
         }
+    }
+}
+
+/// A Rust struct that crosses into Gobo as a run of VM slots, written by
+/// `#[derive(GoboData)]`: the fast path for hot components (`to_words` and `from_words` are a few
+/// nanoseconds, no reflection) and the source of the type's `.goboi` declaration.
+pub trait GoboData {
+    /// The Gobo name of the type.
+    const NAME: &'static str;
+    /// The number of VM slots the value takes.
+    const SLOTS: usize;
+    /// The `.goboi` declaration of this type (types it holds come first).
+    fn goboi() -> String;
+    /// Write the value as `SLOTS` words.
+    fn to_words(&self, out: &mut [u64]);
+    /// Read the value from `SLOTS` words.
+    fn from_words(&mut self, w: &[u64]);
+}
+
+/// Word-level helpers the `GoboData` derive calls for math types.
+pub mod codec {
+    /// `Vec3` in the VM's layout: `x | y << 32`, then `z` (all `f32`).
+    #[inline(always)]
+    pub fn write_vec3(v: [f32; 3], out: &mut [u64]) {
+        out[0] = v[0].to_bits() as u64 | (v[1].to_bits() as u64) << 32;
+        out[1] = v[2].to_bits() as u64;
+    }
+    #[inline(always)]
+    pub fn read_vec3(w: &[u64]) -> [f32; 3] {
+        [
+            f32::from_bits(w[0] as u32),
+            f32::from_bits((w[0] >> 32) as u32),
+            f32::from_bits(w[1] as u32),
+        ]
+    }
+    /// `Quat` (a prelude struct of four floats): four `f64` words, x y z w.
+    #[inline(always)]
+    pub fn write_quat(q: [f32; 4], out: &mut [u64]) {
+        for (o, c) in out.iter_mut().zip(q) {
+            *o = (c as f64).to_bits();
+        }
+    }
+    #[inline(always)]
+    pub fn read_quat(w: &[u64]) -> [f32; 4] {
+        [
+            f64::from_bits(w[0]) as f32,
+            f64::from_bits(w[1]) as f32,
+            f64::from_bits(w[2]) as f32,
+            f64::from_bits(w[3]) as f32,
+        ]
     }
 }
 
@@ -399,6 +469,8 @@ pub struct Engine<C> {
     interface: Vec<String>,
     limits: Limits,
     dispatch: Dispatch,
+    /// The functions that fetch and write back the rows of script queries (`ecs$q::*`).
+    rows: Option<(RowsOutFn, RowsInFn)>,
     _c: PhantomData<fn(&mut C)>,
 }
 
@@ -415,8 +487,16 @@ impl<C> Engine<C> {
             interface: Vec::new(),
             limits: Limits::default(),
             dispatch: Dispatch::Match,
+            rows: None,
             _c: PhantomData,
         }
+    }
+    /// Bind the host functions of script queries: `fetch` fills the rows of `query<..>` (and the
+    /// entities of `removed<..>()`), `commit` receives the rows back. Both get the query's id as
+    /// their first argument and decide from the program's `EcsInfo` what to do.
+    pub fn query_rows(mut self, fetch: RowsOutFn, commit: RowsInFn) -> Engine<C> {
+        self.rows = Some((fetch, commit));
+        self
     }
     pub fn module(mut self, m: Module<C>) -> Engine<C> {
         let name = m.name;
@@ -465,6 +545,17 @@ impl<C> Engine<C> {
         // bind the host functions the program imports, by qualified name
         let mut entries = Vec::new();
         for sig in &prog.host {
+            if let Some(local) = sig.name.strip_prefix("ecs$q::") {
+                let Some((fetch, commit)) = self.rows else {
+                    return Err(LoadError::MissingHost(sig.name.clone()));
+                };
+                entries.push(if local.starts_with("commit_") {
+                    HostEntry::RowsIn(commit)
+                } else {
+                    HostEntry::RowsOut(fetch)
+                });
+                continue;
+            }
             let found = self.fns.iter().find(|(m, f)| {
                 format!("{m}::{}", f.name) == sig.name || (m.is_empty() && f.name == sig.name)
             });
@@ -552,6 +643,33 @@ impl<C> Runtime<C> {
         args: &[Value],
     ) -> Result<Value, ScriptError> {
         unsafe { self.vm.call_values(ctx as *mut C as *mut (), func, args) }
+    }
+
+    /// As [`Runtime::call_batch`], but a trap in one instance does not stop the others (see
+    /// [`Vm::call_batch_isolated`]): `on_trap(index, error)` is told, the instance keeps its
+    /// state from before the hook, and `skip[i]` leaves instance `i` alone.
+    #[allow(clippy::too_many_arguments)]
+    pub fn call_batch_isolated(
+        &mut self,
+        ctx: &mut C,
+        func: u32,
+        data: &mut [u64],
+        stride: usize,
+        extra: &[u64],
+        skip: &[bool],
+        on_trap: &mut dyn FnMut(usize, ScriptError),
+    ) -> Result<usize, ScriptError> {
+        unsafe {
+            self.vm.call_batch_isolated(
+                ctx as *mut C as *mut (),
+                func,
+                data,
+                stride,
+                extra,
+                skip,
+                on_trap,
+            )
+        }
     }
 
     /// Run `f` for every `stride`-slot instance in `data` in one VM entry (see [`Vm::call_batch`]).

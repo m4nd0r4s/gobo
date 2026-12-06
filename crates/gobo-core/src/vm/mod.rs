@@ -95,11 +95,37 @@ pub type HostFn = unsafe fn(ctx: *mut (), args: *mut u64) -> Result<(), Trap>;
 /// raw form stays the choice for numeric functions.
 pub type ValuesHostFn = unsafe fn(ctx: *mut (), args: &[Value]) -> Result<Value, String>;
 
+/// A host function `fn(id: int) -> [Row]` that fills a list of flat rows (a struct of prim
+/// slots per element, or one slot for `[Entity]`): the VM allocates the list, the host pushes
+/// the words. This is how a query fetches its rows with one call.
+///
+/// # Safety
+/// `args` points at the call's prim argument slots.
+pub type RowsOutFn =
+    unsafe fn(ctx: *mut (), args: *const u64, out: &mut Vec<u64>) -> Result<(), Trap>;
+
+/// A host function `fn(id: int, rows: [Row])` that reads a list of flat rows (a query writing
+/// its changed cells back).
+///
+/// # Safety
+/// `args` points at the call's prim argument slots.
+pub type RowsInFn = unsafe fn(ctx: *mut (), args: *const u64, rows: &[u64]) -> Result<(), Trap>;
+
+#[derive(Clone, Copy)]
+pub(crate) enum RowsKind {
+    Out(RowsOutFn),
+    In(RowsInFn),
+}
+
 /// How a host function is bound.
 #[derive(Clone, Copy)]
 pub enum HostEntry {
     Raw(HostFn),
     Values(ValuesHostFn),
+    /// Fills a list of rows (see [`RowsOutFn`]).
+    RowsOut(RowsOutFn),
+    /// Reads a list of rows (see [`RowsInFn`]).
+    RowsIn(RowsInFn),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -165,6 +191,9 @@ pub struct Vm {
     pub(crate) host: Vec<HostFn>,
     /// The value-mode host functions, by host index (`None` for a raw one).
     pub(crate) host_values: Vec<Option<ValuesHostFn>>,
+    /// The row-mode host functions, by host index (they also have a `host_values` marker so the
+    /// call takes the slow path, where this table is read).
+    pub(crate) host_rows: Vec<Option<RowsKind>>,
     /// The message of the last failed host function (read when the trap is reported).
     pub(crate) host_error: Option<String>,
     /// Bytes calls of this VM left alive (leaked reference cycles): charged against the budget.
@@ -308,11 +337,23 @@ impl Vm {
         limits: Limits,
     ) -> Result<Vm, VmError> {
         verify(&prog).map_err(VmError::Verify)?;
+        unsafe fn rows_marker(_: *mut (), _: &[Value]) -> Result<Value, String> {
+            Err("a row-mode host function was called as a value-mode one".into())
+        }
         let host_values: Vec<Option<ValuesHostFn>> = entries
             .iter()
             .map(|e| match e {
                 HostEntry::Values(f) => Some(*f),
+                HostEntry::RowsOut(_) | HostEntry::RowsIn(_) => Some(rows_marker as ValuesHostFn),
                 HostEntry::Raw(_) => None,
+            })
+            .collect();
+        let host_rows: Vec<Option<RowsKind>> = entries
+            .iter()
+            .map(|e| match e {
+                HostEntry::RowsOut(f) => Some(RowsKind::Out(*f)),
+                HostEntry::RowsIn(f) => Some(RowsKind::In(*f)),
+                _ => None,
             })
             .collect();
         fn unbound(_: *mut (), _: *mut u64) -> Result<(), Trap> {
@@ -322,7 +363,7 @@ impl Vm {
             .iter()
             .map(|e| match e {
                 HostEntry::Raw(f) => *f,
-                HostEntry::Values(_) => unbound as HostFn,
+                _ => unbound as HostFn,
             })
             .collect();
         if host.len() != prog.host.len() {
@@ -359,6 +400,7 @@ impl Vm {
             str_pool,
             host,
             host_values,
+            host_rows,
             host_error: None,
             leaked_bytes: 0,
             p_cap: p.len(),
@@ -507,6 +549,51 @@ impl Vm {
                 std::ptr::copy_nonoverlapping(p, inst.as_mut_ptr(), stride);
             }
             Ok(())
+        })
+    }
+
+    /// As [`Vm::call_batch`], but a trap in one instance does not stop the others: the
+    /// instance is **not** copied back (it keeps the state it had before the hook, so a failed
+    /// hook leaves no half-written state) and `on_trap(index, error)` is told. `skip[i]` (when
+    /// `skip` is not empty) leaves instance `i` alone. Returns how many instances ran.
+    ///
+    /// # Safety
+    /// As [`Vm::call`].
+    pub unsafe fn call_batch_isolated(
+        &mut self,
+        ctx: *mut (),
+        func: u32,
+        data: &mut [u64],
+        stride: usize,
+        extra: &[u64],
+        skip: &[bool],
+        on_trap: &mut dyn FnMut(usize, ScriptError),
+    ) -> Result<usize, ScriptError> {
+        self.check_entry(func, stride + extra.len(), 0)?;
+        assert!(
+            stride > 0 && data.len().is_multiple_of(stride),
+            "data must be a whole number of instances"
+        );
+        self.reserve_entry(func)?;
+        let mut ran = 0;
+        self.guarded(|vm| unsafe {
+            for (i, inst) in data.chunks_exact_mut(stride).enumerate() {
+                if skip.get(i).copied().unwrap_or(false) {
+                    continue;
+                }
+                // the stacks may have moved (a deeper call grew them)
+                let p = vm.p_ptr;
+                std::ptr::copy_nonoverlapping(extra.as_ptr(), p.add(stride), extra.len());
+                std::ptr::copy_nonoverlapping(inst.as_ptr(), p, stride);
+                match vm.enter(ctx, func) {
+                    Ok(()) => {
+                        std::ptr::copy_nonoverlapping(vm.p_ptr, inst.as_mut_ptr(), stride);
+                        ran += 1;
+                    }
+                    Err(e) => on_trap(i, e),
+                }
+            }
+            Ok(ran)
         })
     }
 

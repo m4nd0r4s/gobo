@@ -27,7 +27,7 @@ fn is_raw_ty(t: &Type) -> bool {
         Type::Path(p) => p.path.segments.last().is_some_and(|s| {
             matches!(
                 s.ident.to_string().as_str(),
-                "i64" | "f64" | "bool" | "Vec3"
+                "i64" | "f64" | "bool" | "Vec3" | "EntityId"
             )
         }),
         _ => false,
@@ -242,4 +242,195 @@ pub fn module(attr: TokenStream, item: TokenStream) -> TokenStream {
         }
     }
     .into()
+}
+
+// ---- #[derive(GoboData)] -----------------------------------------------------------------------
+
+/// `#[derive(GoboData)]` on a struct of plain numbers, booleans and a few math types: the struct
+/// crosses into Gobo as a run of VM slots (`to_words` / `from_words`, a few nanoseconds, no
+/// reflection) and describes itself in `.goboi` (`goboi()`), so a Rust component works in scripts
+/// with typed fields and completion.
+///
+/// Field types: `f32` and `f64` (`float`), the integer types (`int`), `bool`. Attributes:
+/// `#[gobo(vec3)]` (a type with `Into<[f32; 3]>` and `From<[f32; 3]>`, such as glam's `Vec3`),
+/// `#[gobo(quat)]` (`[f32; 4]`), `#[gobo(entity)]` (a type with `to_bits()` and `from_bits(u64)`),
+/// `#[gobo(nested)]` (another `GoboData`), `#[gobo(skip)]`. On the struct:
+/// `#[gobo(component)]` (and `event`, `message`, `resource`) marks the role for the ECS layer, and
+/// `#[gobo(name = "Other")]` renames the Gobo type.
+#[proc_macro_derive(GoboData, attributes(gobo))]
+pub fn derive_gobo_data(input: TokenStream) -> TokenStream {
+    let item = parse_macro_input!(input as syn::DeriveInput);
+    match gobo_data(&item) {
+        Ok(t) => t.into(),
+        Err(e) => e.to_compile_error().into(),
+    }
+}
+
+fn gobo_attrs(attrs: &[syn::Attribute]) -> syn::Result<Vec<(String, Option<String>)>> {
+    let mut out = Vec::new();
+    for a in attrs.iter().filter(|a| a.path().is_ident("gobo")) {
+        a.parse_nested_meta(|m| {
+            let key = m
+                .path
+                .get_ident()
+                .map(|i| i.to_string())
+                .ok_or_else(|| m.error("expected a name"))?;
+            let val = if m.input.peek(syn::Token![=]) {
+                let v: Lit = m.value()?.parse()?;
+                match v {
+                    Lit::Str(s) => Some(s.value()),
+                    _ => return Err(m.error("expected a string")),
+                }
+            } else {
+                None
+            };
+            out.push((key, val));
+            Ok(())
+        })?;
+    }
+    Ok(out)
+}
+
+fn gobo_data(item: &syn::DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
+    let syn::Data::Struct(st) = &item.data else {
+        return Err(syn::Error::new_spanned(
+            item,
+            "GoboData can only be derived for a struct",
+        ));
+    };
+    let syn::Fields::Named(fields) = &st.fields else {
+        return Err(syn::Error::new_spanned(
+            item,
+            "GoboData needs a struct with named fields",
+        ));
+    };
+    let ident = &item.ident;
+    let sattrs = gobo_attrs(&item.attrs)?;
+    let name = sattrs
+        .iter()
+        .find(|(k, _)| k == "name")
+        .and_then(|(_, v)| v.clone())
+        .unwrap_or_else(|| ident.to_string());
+    let role: String = sattrs
+        .iter()
+        .find(|(k, _)| matches!(k.as_str(), "component" | "event" | "message" | "resource"))
+        .map(|(k, _)| format!("@{k} "))
+        .unwrap_or_default();
+    let mut slot_terms = Vec::new();
+    let mut decls = Vec::new(); // (gobo name, type expression for the slot count / text)
+    let mut writes = Vec::new();
+    let mut reads = Vec::new();
+    let mut nested_decls = Vec::new();
+    for f in &fields.named {
+        let fa = gobo_attrs(&f.attrs)?;
+        if fa.iter().any(|(k, _)| k == "skip") {
+            continue;
+        }
+        let fid = f.ident.as_ref().unwrap();
+        let fname = fid.to_string();
+        let fty = &f.ty;
+        let has = |k: &str| fa.iter().any(|(x, _)| x == k);
+        let (gobo_ty, slots, w, r): (
+            proc_macro2::TokenStream,
+            proc_macro2::TokenStream,
+            proc_macro2::TokenStream,
+            proc_macro2::TokenStream,
+        ) = if has("vec3") {
+            (
+                quote! { "Vec3".to_string() },
+                quote! { 2usize },
+                quote! { ::gobo_host::codec::write_vec3(<[f32; 3]>::from(::core::clone::Clone::clone(&self.#fid)), &mut out[__at..]); },
+                quote! { self.#fid = <#fty as ::core::convert::From<[f32; 3]>>::from(::gobo_host::codec::read_vec3(&w[__at..])); },
+            )
+        } else if has("quat") {
+            (
+                quote! { "Quat".to_string() },
+                quote! { 4usize },
+                quote! { ::gobo_host::codec::write_quat(<[f32; 4]>::from(::core::clone::Clone::clone(&self.#fid)), &mut out[__at..]); },
+                quote! { self.#fid = <#fty as ::core::convert::From<[f32; 4]>>::from(::gobo_host::codec::read_quat(&w[__at..])); },
+            )
+        } else if has("entity") {
+            (
+                quote! { "Entity".to_string() },
+                quote! { 1usize },
+                quote! { out[__at] = self.#fid.to_bits(); },
+                quote! { self.#fid = <#fty>::from_bits(w[__at]); },
+            )
+        } else if has("nested") {
+            nested_decls.push(quote! { <#fty as ::gobo_host::GoboData>::goboi() });
+            (
+                quote! { <#fty as ::gobo_host::GoboData>::NAME.to_string() },
+                quote! { <#fty as ::gobo_host::GoboData>::SLOTS },
+                quote! { ::gobo_host::GoboData::to_words(&self.#fid, &mut out[__at..]); },
+                quote! { ::gobo_host::GoboData::from_words(&mut self.#fid, &w[__at..]); },
+            )
+        } else {
+            let tn = match fty {
+                Type::Path(p) => p
+                    .path
+                    .segments
+                    .last()
+                    .map(|s| s.ident.to_string())
+                    .unwrap_or_default(),
+                _ => String::new(),
+            };
+            match tn.as_str() {
+                "f32" | "f64" => (
+                    quote! { "float".to_string() },
+                    quote! { 1usize },
+                    quote! { out[__at] = (self.#fid as f64).to_bits(); },
+                    quote! { self.#fid = f64::from_bits(w[__at]) as #fty; },
+                ),
+                "bool" => (
+                    quote! { "bool".to_string() },
+                    quote! { 1usize },
+                    quote! { out[__at] = self.#fid as u64; },
+                    quote! { self.#fid = w[__at] != 0; },
+                ),
+                "i8" | "i16" | "i32" | "i64" | "isize" | "u8" | "u16" | "u32" | "u64" | "usize" => {
+                    (
+                        quote! { "int".to_string() },
+                        quote! { 1usize },
+                        quote! { out[__at] = (self.#fid as i64) as u64; },
+                        quote! { self.#fid = (w[__at] as i64) as #fty; },
+                    )
+                }
+                _ => {
+                    return Err(syn::Error::new_spanned(
+                        fty,
+                        "unsupported field type: use f32, f64, an integer, bool, or #[gobo(vec3 | quat | entity | nested | skip)]",
+                    ));
+                }
+            }
+        };
+        slot_terms.push(slots.clone());
+        decls.push(quote! { format!("    {}: {},\n", #fname, #gobo_ty) });
+        writes.push(quote! { { let __at = __off; #w __off += #slots; } });
+        reads.push(quote! { { let __at = __off; #r __off += #slots; } });
+    }
+    let header = format!("{role}struct {name} {{\n");
+    Ok(quote! {
+        impl ::gobo_host::GoboData for #ident {
+            const NAME: &'static str = #name;
+            const SLOTS: usize = 0 #(+ #slot_terms)*;
+            fn goboi() -> String {
+                let mut s = String::new();
+                #( s.push_str(&#nested_decls); )*
+                s.push_str(#header);
+                #( s.push_str(&#decls); )*
+                s.push_str("}\n");
+                s
+            }
+            #[allow(unused_assignments, unused_mut)]
+            fn to_words(&self, out: &mut [u64]) {
+                let mut __off = 0usize;
+                #(#writes)*
+            }
+            #[allow(unused_assignments, unused_mut)]
+            fn from_words(&mut self, w: &[u64]) {
+                let mut __off = 0usize;
+                #(#reads)*
+            }
+        }
+    })
 }

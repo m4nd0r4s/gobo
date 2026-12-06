@@ -624,6 +624,41 @@ impl Cx<'_> {
     }
 }
 
+impl crate::bytecode::Program {
+    /// The VM words of a **flat** value of type `ty` (every field prim-shaped): what a host writes
+    /// into an instance arena. `Entity` values are the integer `Value::Int(bits)`.
+    pub fn encode_flat(&self, ty: Ty, v: &Value) -> Result<Vec<u64>, String> {
+        let cx = Cx {
+            tys: Types {
+                structs: &self.structs,
+                tab: &self.tab,
+            },
+        };
+        let mut out = Vec::new();
+        cx.flat(v, ty, &mut out)?;
+        Ok(out)
+    }
+
+    /// The [`Value`] of the VM words of a flat value of type `ty`.
+    pub fn decode_flat(&self, ty: Ty, words: &[u64]) -> Value {
+        let cx = Cx {
+            tys: Types {
+                structs: &self.structs,
+                tab: &self.tab,
+            },
+        };
+        cx.decode_flat(ty, words)
+    }
+
+    /// The type of the struct `name` (a behaviour, component, event, ..), if it exists.
+    pub fn struct_ty(&self, name: &str) -> Option<Ty> {
+        self.structs
+            .iter()
+            .position(|s| s.name == name)
+            .map(|i| Ty::Struct(i as u32))
+    }
+}
+
 impl Vm {
     /// Run the value-mode host function `idx`: decode its arguments (prim slots at `args`, rc
     /// arguments in the outgoing area `out`), call it, and encode the result (prim slots at
@@ -640,6 +675,9 @@ impl Vm {
     ) -> Result<(), super::Trap> {
         use super::Trap;
         unsafe {
+            if let Some(k) = self.host_rows.get(idx).copied().flatten() {
+                return self.call_host_rows(idx, k, ctx, args, out);
+            }
             let Some(f) = self.host_values.get(idx).copied().flatten() else {
                 return Err(Trap::BadObject);
             };
@@ -706,6 +744,66 @@ impl Vm {
                 Err(msg) => {
                     self.host_error = Some(msg);
                     Err(Trap::Host)
+                }
+            }
+        }
+    }
+
+    /// Run a row-mode host function: a list of flat rows is filled by the host (`Out`) or read
+    /// by it (`In`).
+    unsafe fn call_host_rows(
+        &mut self,
+        idx: usize,
+        kind: super::RowsKind,
+        ctx: *mut (),
+        args: *mut u64,
+        out: *mut usize,
+    ) -> Result<(), super::Trap> {
+        use super::{RowsKind, Trap};
+        unsafe {
+            let prog = self.prog.clone();
+            let sig = &prog.host[idx];
+            let tys = Types {
+                structs: &prog.structs,
+                tab: &prog.tab,
+            };
+            match kind {
+                RowsKind::Out(f) => {
+                    let Ty::List(li) = sig.ret else {
+                        return Err(Trap::BadObject);
+                    };
+                    let stride = (tys.width(prog.tab.elem(li)) as usize).clamp(1, 255);
+                    let l = new_list_stride(KIND_LIST_P, stride, 0);
+                    let list = &mut *(l as *mut ListObj);
+                    if let Err(t) = f(ctx, args, &mut list.data) {
+                        release(l as usize);
+                        return Err(t);
+                    }
+                    if list.data.len() % stride != 0 || list.data.len() > max_words(stride) {
+                        release(l as usize);
+                        self.host_error = Some("the host built a malformed list of rows".into());
+                        return Err(Trap::Host);
+                    }
+                    charge(list.data.len() * 8);
+                    if over_budget() {
+                        release(l as usize);
+                        return Err(Trap::OutOfMemory);
+                    }
+                    let old = *out;
+                    *out = l as usize;
+                    release(old);
+                    Ok(())
+                }
+                RowsKind::In(f) => {
+                    let p = *out;
+                    let r = match expect(p, KIND_LIST_P) {
+                        Ok(o) => f(ctx, args, &(*(o as *mut ListObj)).data),
+                        Err(t) => Err(t),
+                    };
+                    // the callee owns the rc argument: release it
+                    *out = 0;
+                    release(p);
+                    r
                 }
             }
         }
