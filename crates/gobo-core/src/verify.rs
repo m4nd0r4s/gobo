@@ -1,0 +1,296 @@
+//! The bytecode verifier: a structural check run at load, so the interpreter can index frames
+//! without bounds checks. It proves, per instruction: the opcode exists, every register operand
+//! (prim or rc, never mixed) lies inside the frame, constants and callees exist, jump targets
+//! are inside the function, call frames fit, and the last instruction cannot fall through.
+use crate::bytecode::*;
+use crate::ty::Types;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifyError {
+    pub func: String,
+    pub pc: usize,
+    pub msg: String,
+}
+
+impl std::fmt::Display for VerifyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "bytecode verification failed in `{}` at {}: {}",
+            self.func, self.pc, self.msg
+        )
+    }
+}
+impl std::error::Error for VerifyError {}
+
+/// Number of outgoing rc argument slots every frame reserves.
+pub const RC_OUT: u16 = 4;
+
+pub fn verify(p: &Program) -> Result<(), VerifyError> {
+    let types = Types {
+        structs: &p.structs,
+    };
+    for f in &p.funcs {
+        let fail = |pc: usize, msg: String| VerifyError {
+            func: f.name.clone(),
+            pc,
+            msg,
+        };
+        if f.code.is_empty() || f.code.len() != f.spans.len() {
+            return Err(fail(0, "empty code or span table mismatch".into()));
+        }
+        if f.code.len() > u32::MAX as usize / 2 {
+            return Err(fail(0, "function too large".into()));
+        }
+        if f.prim_regs > 256 || f.rc_regs > 255 || f.rc_regs < f.rc_locals + RC_OUT {
+            return Err(fail(0, "frame size out of range".into()));
+        }
+        if f.param_slots > f.prim_regs || f.ret_slots > f.prim_regs || f.rc_params > f.rc_locals {
+            return Err(fail(0, "parameters or result do not fit the frame".into()));
+        }
+        let len = f.code.len() as i64;
+        let (pr, rl) = (f.prim_regs as usize, f.rc_locals as usize);
+        for (pc, &ins) in f.code.iter().enumerate() {
+            let Some(op) = Op::from_u8(op_of(ins)) else {
+                return Err(fail(pc, format!("unknown opcode {}", op_of(ins))));
+            };
+            let (a, b, c) = (a_of(ins), b_of(ins), c_of(ins));
+            let prim = |r: usize, w: usize| -> Result<(), VerifyError> {
+                if r + w <= pr {
+                    Ok(())
+                } else {
+                    Err(fail(
+                        pc,
+                        format!(
+                            "{}: prim register {r}+{w} outside the frame ({pr})",
+                            op.name()
+                        ),
+                    ))
+                }
+            };
+            let rc = |r: usize| -> Result<(), VerifyError> {
+                if r < rl {
+                    Ok(())
+                } else {
+                    Err(fail(
+                        pc,
+                        format!("{}: rc register {r} outside the frame ({rl})", op.name()),
+                    ))
+                }
+            };
+            let target = |off: i32| -> Result<(), VerifyError> {
+                let t = pc as i64 + 1 + off as i64;
+                if (0..len).contains(&t) {
+                    Ok(())
+                } else {
+                    Err(fail(
+                        pc,
+                        format!("{}: jump target {t} outside the function", op.name()),
+                    ))
+                }
+            };
+            match op {
+                Op::Nop | Op::Unreachable => {}
+                Op::LoadI => prim(a, 1)?,
+                Op::LoadK => {
+                    prim(a, 1)?;
+                    if bx_of(ins) >= f.consts.len() {
+                        return Err(fail(pc, "LoadK: constant index out of range".into()));
+                    }
+                }
+                Op::Move => {
+                    prim(a, 1)?;
+                    prim(b, 1)?;
+                }
+                Op::Move2 => {
+                    prim(a, 2)?;
+                    prim(b, 2)?;
+                }
+                Op::MoveN => {
+                    if c == 0 {
+                        return Err(fail(pc, "MoveN: zero width".into()));
+                    }
+                    prim(a, c)?;
+                    prim(b, c)?;
+                }
+                Op::AddI
+                | Op::SubI
+                | Op::MulI
+                | Op::DivI
+                | Op::RemI
+                | Op::AddF
+                | Op::SubF
+                | Op::MulF
+                | Op::DivF
+                | Op::MinF
+                | Op::MaxF
+                | Op::EqI
+                | Op::NeI
+                | Op::LtI
+                | Op::LeI
+                | Op::EqF
+                | Op::NeF
+                | Op::LtF
+                | Op::LeF => {
+                    prim(a, 1)?;
+                    prim(b, 1)?;
+                    prim(c, 1)?;
+                }
+                Op::NegI
+                | Op::NegF
+                | Op::SqrtF
+                | Op::AbsF
+                | Op::I2F
+                | Op::F2I
+                | Op::Not
+                | Op::AddImm => {
+                    prim(a, 1)?;
+                    prim(b, 1)?;
+                }
+                Op::Jmp => target(sbx_of(ins))?,
+                Op::JmpT | Op::JmpF => {
+                    prim(a, 1)?;
+                    target(sbx_of(ins))?;
+                }
+                Op::JltI
+                | Op::JleI
+                | Op::JeqI
+                | Op::JneI
+                | Op::JltF
+                | Op::JleF
+                | Op::JnltF
+                | Op::JnleF
+                | Op::JeqF
+                | Op::JneF => {
+                    prim(a, 1)?;
+                    prim(b, 1)?;
+                    target(sc_of(ins))?;
+                }
+                Op::JltImm | Op::JleImm | Op::JgtImm | Op::JgeImm | Op::JeqImm | Op::JneImm => {
+                    prim(a, 1)?;
+                    target(sc_of(ins))?;
+                }
+                Op::Call => {
+                    let Some(callee) = p.funcs.get(bx_of(ins)) else {
+                        return Err(fail(pc, "Call: callee index out of range".into()));
+                    };
+                    prim(a, callee.param_slots.max(callee.ret_slots) as usize)?;
+                    if callee.rc_params > RC_OUT {
+                        return Err(fail(pc, "Call: too many rc parameters".into()));
+                    }
+                }
+                Op::CallHost => {
+                    let Some(h) = p.host.get(bx_of(ins)) else {
+                        return Err(fail(
+                            pc,
+                            "CallHost: host function index out of range".into(),
+                        ));
+                    };
+                    let pw: u16 = h.params.iter().map(|t| types.width(*t)).sum();
+                    prim(a, pw.max(types.width(h.ret)) as usize)?;
+                }
+                Op::Ret => {
+                    prim(a, b)?;
+                    if b != f.ret_slots as usize || f.ret_ty.is_rc() {
+                        return Err(fail(
+                            pc,
+                            "Ret: width does not match the function's result".into(),
+                        ));
+                    }
+                }
+                Op::RetRc => {
+                    rc(a)?;
+                    if !f.ret_ty.is_rc() {
+                        return Err(fail(
+                            pc,
+                            "RetRc in a function that does not return a list".into(),
+                        ));
+                    }
+                }
+                Op::V3New => {
+                    prim(a, 2)?;
+                    prim(b, 3)?;
+                }
+                Op::V3Add | Op::V3Sub => {
+                    prim(a, 2)?;
+                    prim(b, 2)?;
+                    prim(c, 2)?;
+                }
+                Op::V3MulS | Op::V3DivS => {
+                    prim(a, 2)?;
+                    prim(b, 2)?;
+                    prim(c, 1)?;
+                }
+                Op::V3Neg => {
+                    prim(a, 2)?;
+                    prim(b, 2)?;
+                }
+                Op::V3Dot => {
+                    prim(a, 1)?;
+                    prim(b, 2)?;
+                    prim(c, 2)?;
+                }
+                Op::V3Len => {
+                    prim(a, 1)?;
+                    prim(b, 2)?;
+                }
+                Op::V3Get => {
+                    prim(a, 1)?;
+                    prim(b, 2)?;
+                    if c > 2 {
+                        return Err(fail(pc, "V3Get: component out of range".into()));
+                    }
+                }
+                Op::V3Set => {
+                    prim(a, 2)?;
+                    prim(b, 1)?;
+                    if c > 2 {
+                        return Err(fail(pc, "V3Set: component out of range".into()));
+                    }
+                }
+                Op::ListNew | Op::RcClear => rc(a)?,
+                Op::ListPush => {
+                    rc(a)?;
+                    prim(b, 1)?;
+                }
+                Op::ListGet => {
+                    prim(a, 1)?;
+                    rc(b)?;
+                    prim(c, 1)?;
+                }
+                Op::ListSet => {
+                    rc(a)?;
+                    prim(b, 1)?;
+                    prim(c, 1)?;
+                }
+                Op::ListLen => {
+                    prim(a, 1)?;
+                    rc(b)?;
+                }
+                Op::RcCopy => {
+                    rc(a)?;
+                    rc(b)?;
+                }
+                Op::RcArg => {
+                    if a >= RC_OUT as usize {
+                        return Err(fail(pc, "RcArg: outgoing slot out of range".into()));
+                    }
+                    rc(b)?;
+                }
+                Op::RcRet => rc(a)?,
+            }
+        }
+        let last = *f.code.last().unwrap();
+        let ok_end = matches!(
+            Op::from_u8(op_of(last)),
+            Some(Op::Ret | Op::RetRc | Op::Unreachable | Op::Jmp)
+        );
+        if !ok_end {
+            return Err(fail(
+                f.code.len() - 1,
+                "the last instruction can fall off the end".into(),
+            ));
+        }
+    }
+    Ok(())
+}

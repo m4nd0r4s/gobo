@@ -1,0 +1,131 @@
+//! 32-bit instructions: `op:8 a:8 b:8 c:8` or `op:8 a:8 bx:16`.
+//!
+//! Registers are `u8` indices into the current frame. Prim registers address the primitive
+//! stack, rc registers the rc stack (only the `List*` and `Rc*` instructions take rc registers).
+//! Jump offsets count instructions from the **next** instruction.
+use crate::ty::{HostSig, StructInfo, Ty};
+
+macro_rules! ops {
+    ($($name:ident),* $(,)?) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        #[repr(u8)]
+        pub enum Op { $($name),* }
+        impl Op {
+            pub const COUNT: usize = [$(Op::$name),*].len();
+            pub const ALL: [Op; Op::COUNT] = [$(Op::$name),*];
+            pub fn from_u8(b: u8) -> Option<Op> { Op::ALL.get(b as usize).copied() }
+            pub fn name(self) -> &'static str { match self { $(Op::$name => stringify!($name)),* } }
+        }
+    };
+}
+
+ops! {
+    Nop,
+    // loads and moves
+    LoadI, LoadK, Move, Move2, MoveN,
+    // int arithmetic (checked: overflow and division by zero trap)
+    AddI, SubI, MulI, DivI, RemI, NegI, AddImm,
+    // float arithmetic
+    AddF, SubF, MulF, DivF, NegF, SqrtF, AbsF, MinF, MaxF,
+    I2F, F2I,
+    // comparisons into a bool register
+    EqI, NeI, LtI, LeI, EqF, NeF, LtF, LeF, Not,
+    // jumps
+    Jmp, JmpT, JmpF,
+    // fused compare-and-jump (c = signed 8-bit offset)
+    JltI, JleI, JeqI, JneI,
+    JltF, JleF, JnltF, JnleF, JeqF, JneF,
+    // fused compare-with-immediate-and-jump (b = i8 immediate, c = signed 8-bit offset)
+    JltImm, JleImm, JgtImm, JgeImm, JeqImm, JneImm,
+    // calls
+    Call, CallHost, Ret, RetRc, Unreachable,
+    // Vec3 (two slots: x | y << 32, then z, all f32)
+    V3New, V3Add, V3Sub, V3MulS, V3DivS, V3Neg, V3Dot, V3Len, V3Get, V3Set,
+    // lists and refcounts (rc registers)
+    ListNew, ListPush, ListGet, ListSet, ListLen, RcCopy, RcClear, RcArg, RcRet,
+}
+
+#[inline(always)]
+pub const fn abc(op: Op, a: u8, b: u8, c: u8) -> u32 {
+    op as u32 | (a as u32) << 8 | (b as u32) << 16 | (c as u32) << 24
+}
+#[inline(always)]
+pub const fn abx(op: Op, a: u8, bx: u16) -> u32 {
+    op as u32 | (a as u32) << 8 | (bx as u32) << 16
+}
+#[inline(always)]
+pub const fn op_of(i: u32) -> u8 {
+    i as u8
+}
+#[inline(always)]
+pub const fn a_of(i: u32) -> usize {
+    ((i >> 8) & 0xff) as usize
+}
+#[inline(always)]
+pub const fn b_of(i: u32) -> usize {
+    ((i >> 16) & 0xff) as usize
+}
+#[inline(always)]
+pub const fn c_of(i: u32) -> usize {
+    (i >> 24) as usize
+}
+#[inline(always)]
+pub const fn bx_of(i: u32) -> usize {
+    (i >> 16) as usize
+}
+#[inline(always)]
+pub const fn sbx_of(i: u32) -> i32 {
+    ((i >> 16) as u16 as i16) as i32
+}
+#[inline(always)]
+pub const fn sb_of(i: u32) -> i64 {
+    ((i >> 16) as u8 as i8) as i64
+}
+#[inline(always)]
+pub const fn sc_of(i: u32) -> i32 {
+    ((i >> 24) as u8 as i8) as i32
+}
+
+#[derive(Clone, Debug)]
+pub struct Function {
+    pub name: String,
+    pub code: Vec<u32>,
+    pub consts: Vec<u64>,
+    /// Source byte offset of every instruction (for trap locations).
+    pub spans: Vec<u32>,
+    pub param_tys: Vec<Ty>,
+    pub ret_ty: Ty,
+    /// Slots taken by the parameters (prim) and by the result.
+    pub param_slots: u16,
+    pub ret_slots: u16,
+    /// Prim frame size.
+    pub prim_regs: u16,
+    /// Leading rc registers that hold rc parameters.
+    pub rc_params: u16,
+    /// First rc register of the outgoing area: the callee's rc frame starts here.
+    pub rc_locals: u16,
+    /// Total rc frame size (locals plus the outgoing area).
+    pub rc_regs: u16,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Program {
+    pub funcs: Vec<Function>,
+    pub host: Vec<HostSig>,
+    pub structs: Vec<StructInfo>,
+}
+
+impl Program {
+    pub fn func_index(&self, name: &str) -> Option<u32> {
+        self.funcs
+            .iter()
+            .position(|f| f.name == name)
+            .map(|i| i as u32)
+    }
+    pub fn code_bytes(&self) -> usize {
+        self.funcs
+            .iter()
+            .map(|f| f.code.len() * 4 + f.consts.len() * 8)
+            .sum()
+    }
+}

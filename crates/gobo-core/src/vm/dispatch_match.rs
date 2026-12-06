@@ -1,0 +1,155 @@
+//! `loop { match op }` dispatch. The machine state lives in locals (registers).
+use super::ops::*;
+use super::{Frame, Trap, Vm};
+use crate::bytecode::*;
+
+pub(super) unsafe fn run(vm: &mut Vm, ctx: *mut (), func: usize) -> Result<(), Trap> {
+    unsafe {
+        let rt = vm.rt.as_ptr();
+        let host = vm.host.as_ptr();
+        let r_base = vm.r_ptr;
+        let (p_cap, r_cap, max_depth) = (vm.p_cap, vm.r_cap, vm.max_depth);
+        let mut f = rt.add(func);
+        let mut pc = (*f).code;
+        let mut p = vm.p_ptr;
+        let mut pbase = 0usize;
+        let mut rb = 0usize;
+        let mut fuel = vm.fuel;
+
+        macro_rules! trap {
+            ($t:expr) => {{
+                vm.fail_pc = pc;
+                vm.fail_f = f;
+                vm.fuel = fuel;
+                return Err($t);
+            }};
+        }
+        macro_rules! jump {
+            ($off:expr) => {{
+                let off: i32 = $off;
+                pc = pc.offset(1 + off as isize);
+                if off < 0 {
+                    fuel -= 1;
+                    if fuel < 0 {
+                        trap!(Trap::OutOfFuel);
+                    }
+                }
+            }};
+        }
+        macro_rules! pop_frame {
+            () => {{
+                let len = vm.frames.len();
+                if len == 0 {
+                    vm.fuel = fuel;
+                    return Ok(());
+                }
+                let fr: Frame = *vm.frames.as_ptr().add(len - 1);
+                vm.frames.set_len(len - 1);
+                pc = fr.ret_pc;
+                f = fr.func;
+                pbase = fr.pbase as usize;
+                rb = fr.rbase as usize;
+                p = vm.p_ptr.add(pbase);
+            }};
+        }
+
+        loop {
+            let ins = *pc;
+            let op: Op = std::mem::transmute::<u8, Op>(op_of(ins));
+            match op {
+                Op::LoadK => {
+                    *p.add(a_of(ins)) = *(*f).consts.add(bx_of(ins));
+                    pc = pc.add(1);
+                }
+                Op::Jmp => jump!(sbx_of(ins)),
+                Op::JmpT => {
+                    if *p.add(a_of(ins)) != 0 {
+                        jump!(sbx_of(ins));
+                    } else {
+                        pc = pc.add(1);
+                    }
+                }
+                Op::JmpF => {
+                    if *p.add(a_of(ins)) == 0 {
+                        jump!(sbx_of(ins));
+                    } else {
+                        pc = pc.add(1);
+                    }
+                }
+                cond_pat!() => {
+                    if exec_cond(op, p, ins) {
+                        jump!(sc_of(ins));
+                    } else {
+                        pc = pc.add(1);
+                    }
+                }
+                Op::Call => {
+                    fuel -= 1;
+                    if fuel < 0 {
+                        trap!(Trap::OutOfFuel);
+                    }
+                    let cf = rt.add(bx_of(ins));
+                    let a = a_of(ins);
+                    let npb = pbase + a;
+                    let nrb = rb + (*f).rc_locals as usize;
+                    if vm.frames.len() >= max_depth
+                        || npb + (*cf).prim_regs as usize > p_cap
+                        || nrb + (*cf).rc_regs as usize > r_cap
+                    {
+                        trap!(Trap::StackOverflow);
+                    }
+                    vm.frames.push(Frame {
+                        ret_pc: pc.add(1),
+                        func: f,
+                        pbase: pbase as u32,
+                        rbase: rb as u32,
+                    });
+                    pbase = npb;
+                    p = p.add(a);
+                    rb = nrb;
+                    f = cf;
+                    pc = (*cf).code;
+                }
+                Op::CallHost => {
+                    let h = *host.add(bx_of(ins));
+                    if let Err(t) = h(ctx, p.add(a_of(ins))) {
+                        trap!(t);
+                    }
+                    pc = pc.add(1);
+                }
+                Op::Ret => {
+                    let (a, n) = (a_of(ins), b_of(ins));
+                    if n != 0 && a != 0 {
+                        std::ptr::copy(p.add(a), p, n);
+                    }
+                    if (*f).rc_locals != 0 {
+                        sweep(r_base.add(rb), (*f).rc_locals as usize);
+                    }
+                    pop_frame!();
+                }
+                Op::RetRc => {
+                    let rcb = r_base.add(rb);
+                    let v = *rcb.add(a_of(ins));
+                    *rcb.add(a_of(ins)) = 0;
+                    sweep(rcb, (*f).rc_locals as usize);
+                    *rcb = v;
+                    pop_frame!();
+                }
+                Op::Unreachable => trap!(Trap::Unreachable),
+                rc_pat!() => {
+                    let rcb = r_base.add(rb);
+                    if let Err(t) = exec_rc(op, p, rcb, rcb.add((*f).rc_locals as usize), ins) {
+                        trap!(t);
+                    }
+                    pc = pc.add(1);
+                }
+                _ => {
+                    if let Err(t) = exec_simple(op, p, ins) {
+                        trap!(t);
+                    }
+                    pc = pc.add(1);
+                }
+            }
+        }
+    }
+}

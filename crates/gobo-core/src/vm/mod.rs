@@ -1,0 +1,441 @@
+//! The split-slot register VM.
+//!
+//! * Two parallel stacks: **prim** (`Vec<u64>`, plain bits) and **rc** (refcounted list
+//!   pointers). A frame owns a range of each; rc slots are all zero outside live frames, so a
+//!   call needs no zeroing and a return only sweeps the callee's rc range (empty for numeric
+//!   functions such as `fib`).
+//! * Arguments are built in place at the top of the caller's prim frame; the callee's frame
+//!   starts there. Results land in the callee's registers `0..n`, i.e. where the caller put the
+//!   arguments.
+//! * Two interchangeable dispatchers (`Dispatch::Match`, `Dispatch::Threaded`) over the same
+//!   op semantics, so the dispatch strategy can be measured in isolation.
+//! * Fuel: one unit per call and per backward jump. Traps never panic: they unwind and return a
+//!   [`ScriptError`] with a backtrace.
+#![allow(unsafe_code)]
+
+mod dispatch_match;
+mod dispatch_threaded;
+pub mod ops;
+
+use crate::bytecode::Program;
+use crate::verify::{VerifyError, verify};
+use std::sync::Arc;
+
+pub use ops::{ListObj, live_lists};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Trap {
+    IntOverflow,
+    DivByZero,
+    OutOfFuel,
+    StackOverflow,
+    IndexOutOfBounds,
+    FloatToIntRange,
+    Unreachable,
+    OutOfMemory,
+    /// A host function reported failure.
+    Host,
+}
+
+impl std::fmt::Display for Trap {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Trap::IntOverflow => "integer overflow",
+            Trap::DivByZero => "division by zero",
+            Trap::OutOfFuel => "out of fuel (the script ran too long)",
+            Trap::StackOverflow => "stack overflow",
+            Trap::IndexOutOfBounds => "list index out of bounds",
+            Trap::FloatToIntRange => "float is not representable as `int`",
+            Trap::Unreachable => "reached unreachable code",
+            Trap::OutOfMemory => "out of memory (list too long)",
+            Trap::Host => "host function failed",
+        })
+    }
+}
+
+/// A host function: `ctx` is the embedder's context pointer, `args` points at the first argument
+/// slot; results are written back starting at `args[0]`.
+///
+/// # Safety
+/// Only call with the context type the function was written for; `args` must have room for the
+/// function's parameters and result (the verifier proves this for bytecode).
+pub type HostFn = unsafe fn(ctx: *mut (), args: *mut u64) -> Result<(), Trap>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dispatch {
+    /// `loop { match op { .. } }`
+    Match,
+    /// Function-pointer table with tail calls (sibling-call optimized; release builds only).
+    Threaded,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    /// Fuel for one entry (`call`, or one instance of a batch).
+    pub fuel: i64,
+    pub max_depth: usize,
+    /// Capacity in slots of the prim and rc stacks (allocated zeroed and lazily committed).
+    pub prim_slots: usize,
+    pub rc_slots: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Limits {
+        Limits {
+            fuel: 1_000_000_000,
+            max_depth: 4096,
+            prim_slots: 1 << 20,
+            rc_slots: 1 << 14,
+        }
+    }
+}
+
+#[repr(C)]
+pub(crate) struct FuncRt {
+    pub code: *const u32,
+    pub consts: *const u64,
+    pub prim_regs: u32,
+    pub rc_locals: u32,
+    pub rc_regs: u32,
+}
+
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub(crate) struct Frame {
+    pub ret_pc: *const u32,
+    pub func: *const FuncRt,
+    pub pbase: u32,
+    pub rbase: u32,
+}
+
+pub struct Vm {
+    pub(crate) prog: Arc<Program>,
+    pub(crate) rt: Vec<FuncRt>,
+    pub(crate) host: Vec<HostFn>,
+    // the stacks; the Vecs own the memory, the raw pointers never change
+    _p: Vec<u64>,
+    _r: Vec<usize>,
+    pub(crate) p_ptr: *mut u64,
+    pub(crate) r_ptr: *mut usize,
+    pub(crate) p_cap: usize,
+    pub(crate) r_cap: usize,
+    pub(crate) frames: Vec<Frame>,
+    pub(crate) max_depth: usize,
+    limits: Limits,
+    pub(crate) fuel: i64,
+    pub(crate) fail_pc: *const u32,
+    pub(crate) fail_f: *const FuncRt,
+    // machine state of the threaded dispatcher
+    pub(crate) cur: *const FuncRt,
+    pub(crate) pbase: usize,
+    pub(crate) rb: usize,
+    dispatch: Dispatch,
+}
+
+// SAFETY: the raw pointers point into memory the Vm owns (or into the Arc<Program> it holds);
+// the rc objects on the rc stack are only reachable through the Vm, so moving a Vm between
+// threads is sound. No `&self` method touches them, so sharing `&Vm` is sound too.
+unsafe impl Send for Vm {}
+unsafe impl Sync for Vm {}
+
+#[derive(Debug)]
+pub enum VmError {
+    Verify(VerifyError),
+    HostCount { expected: usize, got: usize },
+}
+
+impl std::fmt::Display for VmError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            VmError::Verify(e) => e.fmt(f),
+            VmError::HostCount { expected, got } => {
+                write!(
+                    f,
+                    "the program imports {expected} host functions but {got} were bound"
+                )
+            }
+        }
+    }
+}
+impl std::error::Error for VmError {}
+
+#[derive(Clone, Debug)]
+pub struct TrapFrame {
+    pub func: String,
+    pub pc: usize,
+    /// Byte offset in the source of the instruction.
+    pub offset: u32,
+}
+
+#[derive(Clone, Debug)]
+pub enum ErrorKind {
+    Trap(Trap),
+    /// The call itself was malformed (wrong function, wrong argument count).
+    BadCall(String),
+}
+
+#[derive(Clone, Debug)]
+pub struct ScriptError {
+    pub kind: ErrorKind,
+    /// Innermost frame first.
+    pub frames: Vec<TrapFrame>,
+}
+
+impl ScriptError {
+    pub fn trap(&self) -> Option<Trap> {
+        match self.kind {
+            ErrorKind::Trap(t) => Some(t),
+            ErrorKind::BadCall(_) => None,
+        }
+    }
+    pub fn render(&self, file: &str, src: &str) -> String {
+        use std::fmt::Write;
+        let mut s = String::new();
+        match &self.kind {
+            ErrorKind::Trap(t) => {
+                let _ = writeln!(s, "trap: {t}");
+            }
+            ErrorKind::BadCall(m) => {
+                let _ = writeln!(s, "bad call: {m}");
+            }
+        }
+        for fr in &self.frames {
+            let (l, c) = gobo_syntax::diag::line_col(src, fr.offset);
+            let _ = writeln!(s, "  at {} ({file}:{l}:{c})", fr.func);
+        }
+        s
+    }
+}
+
+impl std::fmt::Display for ScriptError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.kind {
+            ErrorKind::Trap(t) => write!(f, "trap: {t}")?,
+            ErrorKind::BadCall(m) => write!(f, "bad call: {m}")?,
+        }
+        if let Some(fr) = self.frames.first() {
+            write!(f, " in `{}`", fr.func)?;
+        }
+        Ok(())
+    }
+}
+impl std::error::Error for ScriptError {}
+
+impl Vm {
+    pub fn new(prog: Arc<Program>, host: Vec<HostFn>, limits: Limits) -> Result<Vm, VmError> {
+        verify(&prog).map_err(VmError::Verify)?;
+        if host.len() != prog.host.len() {
+            return Err(VmError::HostCount {
+                expected: prog.host.len(),
+                got: host.len(),
+            });
+        }
+        let rt = prog
+            .funcs
+            .iter()
+            .map(|f| FuncRt {
+                code: f.code.as_ptr(),
+                consts: f.consts.as_ptr(),
+                prim_regs: f.prim_regs as u32,
+                rc_locals: f.rc_locals as u32,
+                rc_regs: f.rc_regs as u32,
+            })
+            .collect();
+        // `vec![0; n]` is a calloc: the pages are committed lazily, so an idle VM stays small
+        let mut p = vec![0u64; limits.prim_slots];
+        let mut r = vec![0usize; limits.rc_slots];
+        let (p_ptr, r_ptr) = (p.as_mut_ptr(), r.as_mut_ptr());
+        Ok(Vm {
+            prog,
+            rt,
+            host,
+            _p: p,
+            _r: r,
+            p_ptr,
+            r_ptr,
+            p_cap: limits.prim_slots,
+            r_cap: limits.rc_slots,
+            frames: Vec::with_capacity(limits.max_depth),
+            max_depth: limits.max_depth,
+            limits,
+            fuel: 0,
+            fail_pc: std::ptr::null(),
+            fail_f: std::ptr::null(),
+            cur: std::ptr::null(),
+            pbase: 0,
+            rb: 0,
+            dispatch: Dispatch::Match,
+        })
+    }
+
+    pub fn program(&self) -> &Arc<Program> {
+        &self.prog
+    }
+    pub fn set_dispatch(&mut self, d: Dispatch) {
+        self.dispatch = d;
+    }
+    pub fn dispatch(&self) -> Dispatch {
+        self.dispatch
+    }
+    pub fn set_fuel(&mut self, fuel: i64) {
+        self.limits.fuel = fuel;
+    }
+    pub fn limits(&self) -> Limits {
+        self.limits
+    }
+
+    /// Check that `func` can be entered with `nargs` prim slots and returns `nret` slots.
+    pub fn check_entry(&self, func: u32, nargs: usize, nret: usize) -> Result<(), ScriptError> {
+        let bad = |m: String| ScriptError {
+            kind: ErrorKind::BadCall(m),
+            frames: vec![],
+        };
+        let Some(f) = self.prog.funcs.get(func as usize) else {
+            return Err(bad(format!("no function #{func}")));
+        };
+        if f.rc_params != 0 || f.ret_ty.is_rc() {
+            return Err(bad(format!(
+                "`{}` takes or returns a list; call it from a script",
+                f.name
+            )));
+        }
+        if nargs != f.param_slots as usize {
+            return Err(bad(format!(
+                "`{}` takes {} argument slots, got {nargs}",
+                f.name, f.param_slots
+            )));
+        }
+        if nret != f.ret_slots as usize {
+            return Err(bad(format!(
+                "`{}` returns {} slots, expected {nret}",
+                f.name, f.ret_slots
+            )));
+        }
+        Ok(())
+    }
+
+    /// Call `func` with `args` (prim slots) and read its result into `ret`.
+    ///
+    /// # Safety
+    /// `ctx` must point to the context type the bound host functions expect (or be null if the
+    /// program calls no host function), and stay valid for the call.
+    pub unsafe fn call(
+        &mut self,
+        ctx: *mut (),
+        func: u32,
+        args: &[u64],
+        ret: &mut [u64],
+    ) -> Result<(), ScriptError> {
+        self.check_entry(func, args.len(), ret.len())?;
+        unsafe {
+            std::ptr::copy_nonoverlapping(args.as_ptr(), self.p_ptr, args.len());
+            self.enter(ctx, func)?;
+            std::ptr::copy_nonoverlapping(self.p_ptr, ret.as_mut_ptr(), ret.len());
+        }
+        Ok(())
+    }
+
+    /// Run `func` once per `stride`-slot instance in `data`, in one VM entry. The instance is the
+    /// function's first parameter (`var self`): it is copied in, run, and copied back. `extra`
+    /// arguments (a `dt`, say) follow the instance. Fuel is per instance.
+    ///
+    /// # Safety
+    /// As [`Vm::call`].
+    pub unsafe fn call_batch(
+        &mut self,
+        ctx: *mut (),
+        func: u32,
+        data: &mut [u64],
+        stride: usize,
+        extra: &[u64],
+    ) -> Result<(), ScriptError> {
+        self.check_entry(func, stride + extra.len(), 0)?;
+        assert!(
+            stride > 0 && data.len().is_multiple_of(stride),
+            "data must be a whole number of instances"
+        );
+        unsafe {
+            let p = self.p_ptr;
+            std::ptr::copy_nonoverlapping(extra.as_ptr(), p.add(stride), extra.len());
+            for inst in data.chunks_exact_mut(stride) {
+                std::ptr::copy_nonoverlapping(inst.as_ptr(), p, stride);
+                self.enter(ctx, func)?;
+                std::ptr::copy_nonoverlapping(p, inst.as_mut_ptr(), stride);
+            }
+        }
+        Ok(())
+    }
+
+    /// Enter `func` with its arguments already in the prim stack.
+    #[inline]
+    unsafe fn enter(&mut self, ctx: *mut (), func: u32) -> Result<(), ScriptError> {
+        unsafe {
+            let f = self.rt.as_ptr().add(func as usize);
+            if (*f).prim_regs as usize > self.p_cap || (*f).rc_regs as usize > self.r_cap {
+                return Err(self.error(Trap::StackOverflow, f, (*f).code));
+            }
+            self.frames.set_len(0);
+            self.fuel = self.limits.fuel;
+            self.cur = f;
+            self.pbase = 0;
+            self.rb = 0;
+            let r = match self.dispatch {
+                Dispatch::Match => dispatch_match::run(self, ctx, func as usize),
+                Dispatch::Threaded => dispatch_threaded::run(self, ctx, func as usize),
+            };
+            match r {
+                Ok(()) => Ok(()),
+                Err(t) => {
+                    let (f, pc) = (self.fail_f, self.fail_pc);
+                    Err(self.error(t, f, pc))
+                }
+            }
+        }
+    }
+
+    #[cold]
+    unsafe fn error(&mut self, trap: Trap, f: *const FuncRt, pc: *const u32) -> ScriptError {
+        unsafe {
+            let base = self.rt.as_ptr();
+            let describe = |f: *const FuncRt, pc: *const u32| -> TrapFrame {
+                let idx = f.offset_from(base) as usize;
+                let func = &self.prog.funcs[idx];
+                let at = pc.offset_from(func.code.as_ptr()).max(0) as usize;
+                TrapFrame {
+                    func: func.name.clone(),
+                    pc: at,
+                    offset: func.spans.get(at).copied().unwrap_or(0),
+                }
+            };
+            let mut frames = vec![describe(f, pc)];
+            for fr in self.frames.iter().rev() {
+                // the saved pc is the instruction after the call
+                frames.push(describe(fr.func, fr.ret_pc.sub(1)));
+            }
+            // unwind: release every list still referenced from a frame
+            ops::sweep(self.r_ptr, self.r_cap);
+            self.frames.set_len(0);
+            ScriptError {
+                kind: ErrorKind::Trap(trap),
+                frames,
+            }
+        }
+    }
+
+    /// Bytes the VM holds resident-or-reserved besides the stacks' lazily committed pages.
+    pub fn fixed_bytes(&self) -> usize {
+        self.rt.len() * std::mem::size_of::<FuncRt>()
+            + self.frames.capacity() * std::mem::size_of::<Frame>()
+    }
+    /// Bytes reserved (virtual) for the two stacks.
+    pub fn reserved_stack_bytes(&self) -> usize {
+        self.p_cap * 8 + self.r_cap * 8
+    }
+}
+
+impl Drop for Vm {
+    fn drop(&mut self) {
+        unsafe { ops::sweep(self.r_ptr, self.r_cap) };
+    }
+}
