@@ -103,7 +103,7 @@ fn the_type_table_describes_fields_attributes_and_defaults_without_running_code(
     let json = t.to_json();
     assert!(json.contains("\"range\":[1.0,500.0,null]"), "{json}");
     assert!(json.contains("{\"asset\":\"Vfx\"}"), "{json}");
-    assert!(json.starts_with("{\"version\":1,"), "{json}");
+    assert!(json.starts_with("{\"version\":2,"), "{json}");
 }
 
 #[test]

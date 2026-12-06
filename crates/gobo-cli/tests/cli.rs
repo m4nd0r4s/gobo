@@ -43,7 +43,7 @@ fn check_schema_run_and_validate() {
     assert!(ron.contains("menu: Some(\"Edit/Double\")"), "{ron}");
     assert!(ron.contains("shortcut: Some(\"cmd+d\")"), "{ron}");
     let o = bin().args(["schema", &f, "--json"]).output().unwrap();
-    assert!(String::from_utf8_lossy(&o.stdout).starts_with("{\"version\":1"));
+    assert!(String::from_utf8_lossy(&o.stdout).starts_with("{\"version\":2"));
 
     let o = bin().args(["run", &f, "double", "21"]).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "42");

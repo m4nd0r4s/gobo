@@ -7,6 +7,8 @@ use gobo_syntax::ast::{self, BinOp, ExprKind, UnOp};
 use gobo_syntax::{Diagnostic, Span};
 use std::collections::HashMap;
 
+mod pat;
+
 /// Options of the checker.
 #[derive(Clone, Copy, Debug)]
 pub struct CheckOpts {
@@ -46,8 +48,14 @@ pub fn check_with(
         strings: Vec::new(),
         str_ix: HashMap::new(),
         struct_ids: HashMap::new(),
+        enum_ids: HashMap::new(),
+        tuple_ix: HashMap::new(),
+        result_ix: HashMap::new(),
+        layout_done: false,
+        pending_ftys: Vec::new(),
         fn_sigs: Vec::new(),
         fn_ids: HashMap::new(),
+        tparams: Vec::new(),
         diags: Vec::new(),
         locals: Vec::new(),
         decl_spans: Vec::new(),
@@ -71,6 +79,9 @@ pub fn check_with(
     }
 }
 
+/// `(name, type, span)` of the fields of one struct, before layout.
+type FieldTys = Vec<(String, Ty, Span)>;
+
 struct FnSig {
     params: Vec<(Ty, bool)>,
     ret: Ty,
@@ -90,8 +101,18 @@ struct Checker<'h> {
     strings: Vec<String>,
     str_ix: HashMap<String, u32>,
     struct_ids: HashMap<String, u32>,
+    enum_ids: HashMap<String, u32>,
+    /// Interned tuples (as anonymous structs) and `Result` instances.
+    tuple_ix: HashMap<Vec<Ty>, u32>,
+    result_ix: HashMap<(Ty, Ty), Ty>,
+    /// Struct layout is final: new tuples and enum instances are laid out when created.
+    layout_done: bool,
+    /// Field types of structs created while the declared ones are still being laid out.
+    pending_ftys: Vec<(usize, FieldTys)>,
     fn_sigs: Vec<FnSig>,
     fn_ids: HashMap<String, u32>,
+    /// Type parameters of the generic function being instantiated: name -> concrete type.
+    tparams: Vec<(String, Ty)>,
     diags: Vec<Diagnostic>,
     // current function
     locals: Vec<Local>,
@@ -158,7 +179,7 @@ impl Checker<'_> {
             match it {
                 ast::Item::Struct(_) => self.prelude_structs += 1,
                 ast::Item::Fn(_) => self.prelude_fns += 1,
-                ast::Item::Validate(_) => {}
+                _ => {}
             }
         }
         // 1. struct names
@@ -193,8 +214,59 @@ impl Checker<'_> {
                 heap: false,
                 nrc: 0,
                 nprim: 0,
+                tuple: false,
             });
             decl_ids.push(Some(id));
+        }
+        // 1b. enum names (the payload flag is known from the declaration, so shapes are too)
+        let enum_decls: Vec<&ast::EnumDecl> = m
+            .items
+            .iter()
+            .filter_map(|i| {
+                if let ast::Item::Enum(e) = i {
+                    Some(e)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let mut enum_of_decl: Vec<Option<u32>> = Vec::new();
+        for e in &enum_decls {
+            if self.struct_ids.contains_key(&e.name.name)
+                || self.enum_ids.contains_key(&e.name.name)
+            {
+                self.err(Diagnostic::error(
+                    "E0120",
+                    format!("type `{}` is defined twice", e.name.name),
+                    e.name.span,
+                ));
+                enum_of_decl.push(None);
+                continue;
+            }
+            if e.variants.is_empty() {
+                self.err(Diagnostic::error(
+                    "E0183",
+                    format!("enum `{}` has no variants", e.name.name),
+                    e.name.span,
+                ));
+            }
+            if e.variants.len() > 255 {
+                self.err(Diagnostic::error(
+                    "E0183",
+                    format!("enum `{}` has more than 255 variants", e.name.name),
+                    e.name.span,
+                ));
+            }
+            let id = self.tab.enums.len() as u32;
+            self.enum_ids.insert(e.name.name.clone(), id);
+            self.tab.enums.push(EnumInfo {
+                name: e.name.name.clone(),
+                doc: e.doc.clone(),
+                variants: Vec::new(),
+                payload: e.variants.iter().any(|v| !v.fields.is_empty()),
+                result: None,
+            });
+            enum_of_decl.push(Some(id));
         }
         // 2. field types
         let mut field_tys: Vec<Vec<(String, Ty, Span)>> = vec![Vec::new(); self.structs.len()];
@@ -216,8 +288,88 @@ impl Checker<'_> {
                 field_tys[id as usize].push((f.name.name.clone(), t, f.name.span));
             }
         }
+        // 2b. variant payload types
+        for (e, id) in enum_decls.iter().zip(&enum_of_decl) {
+            let Some(id) = *id else { continue };
+            let mut variants: Vec<VariantInfo> = Vec::new();
+            for v in &e.variants {
+                if variants.iter().any(|x| x.name == v.name.name) {
+                    self.err(Diagnostic::error(
+                        "E0184",
+                        format!("variant `{}` is defined twice", v.name.name),
+                        v.name.span,
+                    ));
+                    continue;
+                }
+                let mut fields: Vec<FieldInfo> = Vec::new();
+                for (fname, fty) in &v.fields {
+                    let t = self.resolve_type(fty);
+                    if fields.iter().any(|f| f.name == fname.name) {
+                        self.err(Diagnostic::error(
+                            "E0125",
+                            format!("field `{}` is defined twice", fname.name),
+                            fname.span,
+                        ));
+                        continue;
+                    }
+                    fields.push(FieldInfo {
+                        name: fname.name.clone(),
+                        ty: t,
+                        offset: 0,
+                    });
+                }
+                let mut was = None;
+                for a in &v.attrs {
+                    match (a.name.name.as_str(), a.args.as_slice()) {
+                        (
+                            "was",
+                            [
+                                ast::Expr {
+                                    kind: ExprKind::Str(s),
+                                    ..
+                                },
+                            ],
+                        ) => was = Some(s.clone()),
+                        _ => self.err(
+                            Diagnostic::error(
+                                "E0165",
+                                format!("`@{}` is not an attribute of enum variants", a.name.name),
+                                a.name.span,
+                            )
+                            .with_help("variants take `@was(\"OldName\")`"),
+                        ),
+                    }
+                }
+                variants.push(VariantInfo {
+                    name: v.name.name.clone(),
+                    fields,
+                    named: v.named,
+                    nrc: 0,
+                    nprim: 1,
+                    doc: v.doc.clone(),
+                    was,
+                });
+            }
+            self.tab.enums[id as usize].variants = variants;
+            for a in &e.attrs {
+                self.err(Diagnostic::error(
+                    "E0165",
+                    "attributes on enums are not supported yet",
+                    a.span,
+                ));
+            }
+        }
+        // tuples met while resolving field types are laid out with the declared structs
+        field_tys.resize(self.structs.len(), Vec::new());
+        for (id, f) in std::mem::take(&mut self.pending_ftys) {
+            field_tys[id] = f;
+        }
         // 3. layout: infinite-size detection, heap or flat, slot offsets
         self.layout_all(&field_tys);
+        for en in 0..self.tab.enums.len() {
+            self.layout_variants(en);
+        }
+        self.layout_done = true;
         // 4. function signatures
         let mut fn_decls: Vec<&ast::FnDecl> = m
             .items
@@ -425,6 +577,125 @@ impl Checker<'_> {
         }
     }
 
+    /// Assign payload offsets to the variants of enum `en`: rc fields index the object's rc
+    /// words, prim fields its prim words after the tag.
+    fn layout_variants(&mut self, en: usize) {
+        for vi in 0..self.tab.enums[en].variants.len() {
+            let (mut nrc, mut nprim) = (0u16, 1u16);
+            let tys: Vec<Ty> = self.tab.enums[en].variants[vi]
+                .fields
+                .iter()
+                .map(|f| f.ty)
+                .collect();
+            let mut offs = Vec::new();
+            for t in tys {
+                let (is_rc, w) = {
+                    let tt = self.tys();
+                    (tt.is_rc(t), tt.width(t))
+                };
+                if is_rc {
+                    offs.push(nrc);
+                    nrc += 1;
+                } else {
+                    offs.push(nprim);
+                    nprim += w;
+                }
+            }
+            let v = &mut self.tab.enums[en].variants[vi];
+            for (f, o) in v.fields.iter_mut().zip(offs) {
+                f.offset = o;
+            }
+            v.nrc = nrc;
+            v.nprim = nprim;
+            if nrc > 255 || nprim > 255 {
+                let nm = format!(
+                    "{}::{}",
+                    self.tab.enums[en].name, self.tab.enums[en].variants[vi].name
+                );
+                self.err(Diagnostic::error(
+                    "E0121",
+                    format!("variant `{nm}` is too large (more than 255 slots)"),
+                    Span::new(0, 0),
+                ));
+            }
+        }
+    }
+
+    /// The anonymous struct that stands for the tuple `(A, B, ..)`.
+    fn intern_tuple(&mut self, elems: Vec<Ty>) -> Ty {
+        if let Some(&id) = self.tuple_ix.get(&elems) {
+            return Ty::Struct(id);
+        }
+        let id = self.structs.len();
+        let name = {
+            let t = self.tys();
+            let parts: Vec<String> = elems.iter().map(|e| t.name(*e)).collect();
+            format!("({})", parts.join(", "))
+        };
+        self.structs.push(StructInfo {
+            name,
+            fields: Vec::new(),
+            width: 0,
+            heap: false,
+            nrc: 0,
+            nprim: 0,
+            tuple: true,
+        });
+        self.defaults.push(Vec::new());
+        self.tuple_ix.insert(elems.clone(), id as u32);
+        let ftys: Vec<(String, Ty, Span)> = elems
+            .iter()
+            .enumerate()
+            .map(|(i, t)| (i.to_string(), *t, Span::new(0, 0)))
+            .collect();
+        if self.layout_done {
+            let heap = ftys.iter().any(|(_, t, _)| self.tys().is_rc(*t));
+            self.structs[id].heap = heap;
+            self.assign_offsets(id, &ftys);
+        } else {
+            self.pending_ftys.push((id, ftys));
+        }
+        Ty::Struct(id as u32)
+    }
+
+    /// The built-in `Result<T, E>` for these types (variants `Ok` and `Err`).
+    fn result_ty(&mut self, t: Ty, e: Ty) -> Ty {
+        if let Some(&r) = self.result_ix.get(&(t, e)) {
+            return r;
+        }
+        let id = self.tab.enums.len();
+        let name = {
+            let tt = self.tys();
+            format!("Result<{}, {}>", tt.name(t), tt.name(e))
+        };
+        let variant = |n: &str, ty: Ty| VariantInfo {
+            name: n.into(),
+            fields: vec![FieldInfo {
+                name: "0".into(),
+                ty,
+                offset: 0,
+            }],
+            named: false,
+            nrc: 0,
+            nprim: 1,
+            doc: String::new(),
+            was: None,
+        };
+        self.tab.enums.push(EnumInfo {
+            name,
+            doc: String::new(),
+            variants: vec![variant("Ok", t), variant("Err", e)],
+            payload: true,
+            result: Some((t, e)),
+        });
+        let ty = Ty::Enum(id as u32);
+        self.result_ix.insert((t, e), ty);
+        if self.layout_done {
+            self.layout_variants(id);
+        }
+        ty
+    }
+
     fn layout_one(
         &mut self,
         i: usize,
@@ -453,10 +724,15 @@ impl Checker<'_> {
                 }
             }
         }
+        self.assign_offsets(i, &ftys[i]);
+    }
+
+    /// Slot offsets of the fields of struct `i` (its `heap` flag is already decided).
+    fn assign_offsets(&mut self, i: usize, ftys: &[(String, Ty, Span)]) {
         let heap = self.structs[i].heap;
         let (mut off, mut nrc, mut nprim) = (0u16, 0u16, 0u16);
         let mut fields = Vec::new();
-        for (name, ty, _) in &ftys[i] {
+        for (name, ty, _) in ftys {
             let tys = self.tys();
             let (is_rc, w) = (tys.is_rc(*ty), tys.width(*ty));
             let offset = if heap && is_rc {
@@ -542,42 +818,100 @@ impl Checker<'_> {
                 {
                     return self.tab.asset(kind);
                 }
+                if n == "Result" && args.len() == 2 {
+                    let (a, b) = (self.resolve_type(&args[0]), self.resolve_type(&args[1]));
+                    if a == Ty::Error || b == Ty::Error {
+                        return Ty::Error;
+                    }
+                    if matches!(a, Ty::Never) || matches!(b, Ty::Never | Ty::Unit) {
+                        self.err(Diagnostic::error(
+                            "E0128",
+                            "the error type of a `Result` cannot be `()`",
+                            t.span,
+                        ));
+                        return Ty::Error;
+                    }
+                    return self.result_ty(a, b);
+                }
                 self.err(
                     Diagnostic::error(
                         "E0122",
                         format!("cannot find type `{n}` with these type arguments"),
                         t.span,
                     )
-                    .with_help("the only generic type is `Asset<Kind>`"),
+                    .with_help("the generic types are `Asset<Kind>`, `Result<T, E>`, `Map<K, V>` and `Set<T>`"),
                 );
                 Ty::Error
             }
-            ast::TypeKind::Named(n) => match n.as_str() {
-                "int" => Ty::Int,
-                "float" => Ty::Float,
-                "bool" => Ty::Bool,
-                "Vec3" => Ty::Vec3,
-                "string" => Ty::Str,
-                _ => {
-                    if let Some(&id) = self.struct_ids.get(n) {
-                        Ty::Struct(id)
-                    } else {
-                        let cands = ["int", "float", "bool", "Vec3", "string"]
-                            .into_iter()
-                            .chain(self.struct_ids.keys().map(String::as_str));
-                        let mut d = Diagnostic::error(
-                            "E0122",
-                            format!("cannot find type `{n}` in this scope"),
-                            t.span,
-                        );
-                        if let Some(s) = suggest(n, cands) {
-                            d = d.with_help(format!("a type with a similar name exists: `{s}`"));
+            ast::TypeKind::Tuple(parts) => {
+                let tys: Vec<Ty> = parts.iter().map(|p| self.resolve_type(p)).collect();
+                if tys.contains(&Ty::Error) {
+                    return Ty::Error;
+                }
+                if tys.len() < 2 || tys.iter().any(|t| matches!(t, Ty::Unit | Ty::Never)) {
+                    self.err(Diagnostic::error(
+                        "E0128",
+                        "a tuple needs at least two elements, none of them `()`",
+                        t.span,
+                    ));
+                    return Ty::Error;
+                }
+                self.intern_tuple(tys)
+            }
+            ast::TypeKind::Fn(params, ret) => {
+                let ps: Vec<Ty> = params.iter().map(|p| self.resolve_type(p)).collect();
+                let r = self.resolve_type(ret);
+                if ps.contains(&Ty::Error) || r == Ty::Error {
+                    return Ty::Error;
+                }
+                self.tab.fn_ty(ps, r)
+            }
+            ast::TypeKind::Infer => {
+                self.err(Diagnostic::error(
+                    "E0122",
+                    "`self` can only be used in a method",
+                    t.span,
+                ));
+                Ty::Error
+            }
+            ast::TypeKind::Named(n) => {
+                if let Some((_, ty)) = self.tparams.iter().rev().find(|(p, _)| p == n) {
+                    return *ty;
+                }
+                // `module::Type`: the module part only qualifies the name
+                let n = n.rsplit("::").next().unwrap_or(n);
+                match n {
+                    "int" => Ty::Int,
+                    "float" => Ty::Float,
+                    "bool" => Ty::Bool,
+                    "Vec3" => Ty::Vec3,
+                    "string" => Ty::Str,
+                    "Entity" => Ty::Entity,
+                    _ => {
+                        if let Some(&id) = self.struct_ids.get(n) {
+                            Ty::Struct(id)
+                        } else if let Some(&id) = self.enum_ids.get(n) {
+                            Ty::Enum(id)
+                        } else {
+                            let cands = ["int", "float", "bool", "Vec3", "string"]
+                                .into_iter()
+                                .chain(self.struct_ids.keys().map(String::as_str))
+                                .chain(self.enum_ids.keys().map(String::as_str));
+                            let mut d = Diagnostic::error(
+                                "E0122",
+                                format!("cannot find type `{n}` in this scope"),
+                                t.span,
+                            );
+                            if let Some(s) = suggest(n, cands) {
+                                d = d
+                                    .with_help(format!("a type with a similar name exists: `{s}`"));
+                            }
+                            self.err(d);
+                            Ty::Error
                         }
-                        self.err(d);
-                        Ty::Error
                     }
                 }
-            },
+            }
         }
     }
 
@@ -693,6 +1027,11 @@ impl Checker<'_> {
             }
             let mut fields = Vec::new();
             let mut defaults: Vec<Option<HExpr>> = Vec::new();
+            let sibs: Vec<(String, Ty)> = self.structs[sid as usize]
+                .fields
+                .iter()
+                .map(|f| (f.name.clone(), f.ty))
+                .collect();
             for f in &s.fields {
                 let Some(info) = self.structs[sid as usize]
                     .fields
@@ -727,7 +1066,7 @@ impl Checker<'_> {
                     h
                 });
                 defaults.push(default.clone());
-                let attrs = self.field_attrs(&f.attrs, info.ty, f.export);
+                let attrs = self.field_attrs(&f.attrs, info.ty, f.export, &sibs);
                 fields.push(FieldMeta {
                     name: f.name.name.clone(),
                     ty: info.ty,
@@ -767,6 +1106,8 @@ impl Checker<'_> {
     fn is_const(e: &HExpr) -> bool {
         match &e.kind {
             HKind::Int(_) | HKind::Float(_) | HKind::Bool(_) | HKind::Str(_) | HKind::None => true,
+            HKind::Unit => true,
+            HKind::EnumNew { fields, .. } => fields.iter().all(|(_, v)| Self::is_const(v)),
             HKind::Unary(UnOp::Neg, x) | HKind::Some(x) | HKind::Cast(x) => Self::is_const(x),
             HKind::List(xs) => xs.iter().all(Self::is_const),
             HKind::StructLit(_, fs) => fs.iter().all(|(_, v)| Self::is_const(v)),
@@ -824,6 +1165,8 @@ impl Checker<'_> {
                     name,
                     span: v.target.span,
                 },
+                generics: Vec::new(),
+                has_body: true,
                 params: vec![ast::Param {
                     var: false,
                     name: v.param.clone(),
@@ -889,7 +1232,13 @@ impl Checker<'_> {
         }
     }
 
-    fn field_attrs(&mut self, attrs: &[ast::Attr], ty: Ty, export: bool) -> FieldAttrs {
+    fn field_attrs(
+        &mut self,
+        attrs: &[ast::Attr],
+        ty: Ty,
+        export: bool,
+        sibs: &[(String, Ty)],
+    ) -> FieldAttrs {
         const VOCAB: &[&str] = &[
             "range",
             "unit",
@@ -1054,9 +1403,95 @@ impl Checker<'_> {
                 "hidden" => out.hidden = no_args(self),
                 "advanced" => out.advanced = no_args(self),
                 "sealed" => out.sealed = no_args(self),
-                "visible_if" | "enabled_if" | "on_edit" | "enum_names" => {
-                    out.raw.push((name.to_string(), a.text.clone()));
+                "visible_if" | "enabled_if" => {
+                    if let [e] = a.args.as_slice() {
+                        if let Some((cond, cty)) = self.cond_expr(e, sibs) {
+                            if cty != Ty::Bool {
+                                self.err(Diagnostic::error(
+                                    "E0167",
+                                    format!("`@{name}` needs a `bool` condition"),
+                                    e.span,
+                                ));
+                            } else if name == "visible_if" {
+                                out.visible_if = Some(cond);
+                            } else {
+                                out.enabled_if = Some(cond);
+                            }
+                        }
+                    } else {
+                        self.err(Diagnostic::error(
+                            "E0163",
+                            format!("`@{name}` takes one condition: `@{name}(other_field == 3)`"),
+                            a.span,
+                        ));
+                    }
                 }
+                "enum_names" => {
+                    let names: Option<Vec<String>> = a
+                        .args
+                        .iter()
+                        .map(|x| match &x.kind {
+                            ExprKind::Str(s) => Some(s.clone()),
+                            _ => None,
+                        })
+                        .collect();
+                    match names {
+                        Some(n) if !n.is_empty() => {
+                            if !matches!(inner, Ty::Int | Ty::Str) {
+                                let tn = self.ty_name(ty);
+                                self.err(Diagnostic::error(
+                                    "E0164",
+                                    format!("`@enum_names` applies to `int` and `string` fields, not `{tn}`"),
+                                    a.span,
+                                ));
+                            } else {
+                                out.enum_names = Some(n);
+                            }
+                        }
+                        _ => self.err(Diagnostic::error(
+                            "E0163",
+                            "`@enum_names` takes strings: `@enum_names(\"Low\", \"High\")`",
+                            a.span,
+                        )),
+                    }
+                }
+                "on_edit" => match a.args.as_slice() {
+                    [
+                        ast::Expr {
+                            kind: ExprKind::Path(f),
+                            span,
+                        },
+                    ] => match self.fn_ids.get(f.as_str()).copied() {
+                        Some(fid) => {
+                            let s = &self.fn_sigs[fid as usize];
+                            let ok =
+                                s.params.len() == 1 && s.params[0] == (ty, false) && s.ret == ty;
+                            if ok {
+                                out.on_edit = Some(f.clone());
+                            } else {
+                                let tn = self.ty_name(ty);
+                                self.err(
+                                    Diagnostic::error(
+                                        "E0168",
+                                        format!("`{f}` must have the signature `fn({tn}) -> {tn}` to be an `@on_edit` hook"),
+                                        *span,
+                                    )
+                                    .with_help("the editor calls it to normalize an edited value (a clamp, a snap)"),
+                                );
+                            }
+                        }
+                        None => self.err(Diagnostic::error(
+                            "E0168",
+                            format!("`@on_edit` names `{f}`, which is not a function"),
+                            *span,
+                        )),
+                    },
+                    _ => self.err(Diagnostic::error(
+                        "E0163",
+                        "`@on_edit` takes a function name: `@on_edit(snap)`",
+                        a.span,
+                    )),
+                },
                 _ => {
                     let mut d = Diagnostic::error(
                         "E0162",
@@ -1073,6 +1508,134 @@ impl Checker<'_> {
             }
         }
         out
+    }
+
+    /// Check a condition expression and turn it into a [`Cond`] tree; the type is what it yields.
+    fn cond_expr(&mut self, e: &ast::Expr, sibs: &[(String, Ty)]) -> Option<(Cond, Ty)> {
+        let bad = |this: &mut Self, msg: &str| {
+            this.err(
+                Diagnostic::error("E0167", msg.to_string(), e.span).with_help(
+                    "conditions use other fields of the same type, literals, `Enum::Variant`, comparisons, `and`, `or`, `not` and `.is_some()`",
+                ),
+            );
+            None
+        };
+        match &e.kind {
+            ExprKind::Bool(b) => Some((Cond::Bool(*b), Ty::Bool)),
+            ExprKind::Int(v) => Some((Cond::Int(*v), Ty::Int)),
+            ExprKind::Float(v) => Some((Cond::Float(*v), Ty::Float)),
+            ExprKind::Str(s) => Some((Cond::Str(s.clone()), Ty::Str)),
+            ExprKind::Unary(UnOp::Neg, i) => match &i.kind {
+                ExprKind::Int(v) => Some((Cond::Int(-v), Ty::Int)),
+                ExprKind::Float(v) => Some((Cond::Float(-v), Ty::Float)),
+                _ => bad(self, "only a number can be negated in a condition"),
+            },
+            ExprKind::Unary(UnOp::Not, i) => {
+                let (c, t) = self.cond_expr(i, sibs)?;
+                if t != Ty::Bool {
+                    return bad(self, "`not` needs a `bool` in a condition");
+                }
+                Some((Cond::Not(Box::new(c)), Ty::Bool))
+            }
+            ExprKind::Path(p) if p == "none" => Some((Cond::None, Ty::NoneLit)),
+            ExprKind::Path(p) if p.contains("::") => match self.split_variant(p, e.span) {
+                Ok(Some((en, vi))) => {
+                    let info = &self.tab.enums[en as usize];
+                    Some((
+                        Cond::Variant {
+                            en: info.name.clone(),
+                            variant: info.variants[vi].name.clone(),
+                        },
+                        Ty::Enum(en),
+                    ))
+                }
+                Ok(None) => bad(self, "this path is not an enum variant"),
+                Err(()) => None,
+            },
+            ExprKind::Path(p) => match sibs.iter().find(|(n, _)| n == p) {
+                Some((n, t)) => Some((Cond::Field(n.clone()), *t)),
+                None => {
+                    let mut d = Diagnostic::error(
+                        "E0167",
+                        format!("`{p}` is not a field of this type"),
+                        e.span,
+                    )
+                    .with_help("a condition may only refer to other fields of the same type");
+                    if let Some(s) = suggest(p, sibs.iter().map(|(n, _)| n.as_str())) {
+                        d = d.with_help(format!("a field with a similar name exists: `{s}`"));
+                    }
+                    self.err(d);
+                    None
+                }
+            },
+            ExprKind::Binary(op, l, r) => {
+                let (lc, lt) = self.cond_expr(l, sibs)?;
+                let (rc, rt) = self.cond_expr(r, sibs)?;
+                match op {
+                    BinOp::And | BinOp::Or => {
+                        if lt != Ty::Bool || rt != Ty::Bool {
+                            return bad(self, "`and` and `or` need `bool` operands in a condition");
+                        }
+                        let (a, b) = (Box::new(lc), Box::new(rc));
+                        Some((
+                            if *op == BinOp::And {
+                                Cond::And(a, b)
+                            } else {
+                                Cond::Or(a, b)
+                            },
+                            Ty::Bool,
+                        ))
+                    }
+                    BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                        let none_cmp = matches!(
+                            (lt, rt),
+                            (Ty::Opt(_), Ty::NoneLit) | (Ty::NoneLit, Ty::Opt(_))
+                        );
+                        let numeric_mix = lt.is_numeric() && rt.is_numeric();
+                        if lt != rt && !none_cmp && !numeric_mix {
+                            let (a, b) = (self.ty_name(lt), self.ty_name(rt));
+                            return bad(
+                                self,
+                                &format!("cannot compare `{a}` with `{b}` in a condition"),
+                            );
+                        }
+                        let ordered = matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge);
+                        if ordered && !(lt.is_numeric() && rt.is_numeric()) {
+                            return bad(self, "only numbers can be ordered in a condition");
+                        }
+                        let cmp = match op {
+                            BinOp::Eq => CmpOp::Eq,
+                            BinOp::Ne => CmpOp::Ne,
+                            BinOp::Lt => CmpOp::Lt,
+                            BinOp::Le => CmpOp::Le,
+                            BinOp::Gt => CmpOp::Gt,
+                            _ => CmpOp::Ge,
+                        };
+                        Some((Cond::Cmp(cmp, Box::new(lc), Box::new(rc)), Ty::Bool))
+                    }
+                    _ => bad(self, "arithmetic is not allowed in a condition"),
+                }
+            }
+            ExprKind::Call { callee, args } if args.is_empty() => match &callee.kind {
+                ExprKind::Field(b, m) if m.name == "is_some" || m.name == "is_none" => {
+                    let (c, t) = self.cond_expr(b, sibs)?;
+                    if !matches!(t, Ty::Opt(_)) {
+                        return bad(self, "`is_some` needs an optional field");
+                    }
+                    let some = Cond::IsSome(Box::new(c));
+                    Some((
+                        if m.name == "is_some" {
+                            some
+                        } else {
+                            Cond::Not(Box::new(some))
+                        },
+                        Ty::Bool,
+                    ))
+                }
+                _ => bad(self, "this call is not allowed in a condition"),
+            },
+            _ => bad(self, "this expression is not allowed in a condition"),
+        }
     }
 
     // ---- scopes -------------------------------------------------------------------------
@@ -1193,6 +1756,29 @@ impl Checker<'_> {
             }
             ExprKind::Float(v) => hx(Ty::Float, HKind::Float(*v), span),
             ExprKind::Bool(v) => hx(Ty::Bool, HKind::Bool(*v), span),
+            ExprKind::Path(name) if name.contains("::") => match self.path_value(name, span) {
+                Some(h) => h,
+                None => {
+                    self.err(Diagnostic::error(
+                        "E0101",
+                        format!("cannot find `{name}` in this scope"),
+                        span,
+                    ));
+                    hx(Ty::Error, HKind::Error, span)
+                }
+            },
+            ExprKind::Unit => hx(Ty::Unit, HKind::Unit, span),
+            ExprKind::Tuple(items) => self.tuple_expr(items, expect, span),
+            ExprKind::Try(inner) => self.try_expr(inner, span),
+            ExprKind::Match { scrut, arms } => self.match_expr(scrut, arms, expect, span),
+            ExprKind::Closure { .. } => {
+                self.err(Diagnostic::error(
+                    "E0190",
+                    "closures are not supported here yet",
+                    span,
+                ));
+                hx(Ty::Error, HKind::Error, span)
+            }
             ExprKind::Path(name) => match self.lookup(name) {
                 Some(id) => hx(self.locals[id as usize].ty, HKind::Local(id), span),
                 None if name == "none" => match expect {
@@ -1262,7 +1848,8 @@ impl Checker<'_> {
                         | (Ty::Int, Ty::Int)
                         | (Ty::Float, Ty::Float)
                         | (Ty::Bool, Ty::Int)
-                );
+                ) || matches!((v.ty, to), (Ty::Enum(e), Ty::Int)
+                    if !self.tab.enums[e as usize].payload);
                 if !ok && v.ty != Ty::Error && to != Ty::Error {
                     let (a, b) = (self.ty_name(v.ty), self.ty_name(to));
                     self.err(
@@ -1410,70 +1997,11 @@ impl Checker<'_> {
             }
             ExprKind::Interp(parts) => self.interp(parts, span),
             ExprKind::IfLet {
-                name,
+                pat,
                 scrut,
                 then,
                 els,
-            } => {
-                let want = expect.and_then(|t| self.tys().opt_inner(t));
-                let _ = want;
-                let s = self.expr(scrut, None);
-                let inner = match s.ty {
-                    Ty::Opt(k) => Some(self.tab.inner(k)),
-                    Ty::Error => None,
-                    other => {
-                        let n = self.ty_name(other);
-                        self.err(
-                            Diagnostic::error(
-                                "E0150",
-                                format!("`if let Some(..)` needs an option, found `{n}`"),
-                                s.span,
-                            )
-                            .with_help("the value must have a type like `T?`"),
-                        );
-                        None
-                    }
-                };
-                let mark = self.scope.len();
-                let local = self.declare(&name.name, inner.unwrap_or(Ty::Error), false, name.span);
-                let t = self.block(then, expect);
-                self.scope.truncate(mark);
-                match els {
-                    None => {
-                        if !matches!(t.ty, Ty::Unit | Ty::Never | Ty::Error) {
-                            let n = self.ty_name(t.ty);
-                            self.err(
-                                Diagnostic::error("E0109", format!("`if let` without `else` must have type `()`, found `{n}`"), t.span)
-                                    .with_help("add an `else` branch, or end the block with `;` to discard the value"),
-                            );
-                        }
-                        hx(
-                            Ty::Unit,
-                            HKind::IfLet {
-                                local,
-                                scrut: Box::new(s),
-                                then: Box::new(t),
-                                els: None,
-                            },
-                            span,
-                        )
-                    }
-                    Some(el) => {
-                        let ex = self.expr(el, expect);
-                        let ty = self.join(t.ty, ex.ty, t.span, ex.span, "`if let` and `else`");
-                        hx(
-                            ty,
-                            HKind::IfLet {
-                                local,
-                                scrut: Box::new(s),
-                                then: Box::new(t),
-                                els: Some(Box::new(ex)),
-                            },
-                            span,
-                        )
-                    }
-                }
-            }
+            } => self.if_let(pat, scrut, then, els.as_deref(), expect, span),
             ExprKind::For { var, iter, body } => self.for_loop(var, iter, body, span),
             ExprKind::Range(..) => {
                 self.err(Diagnostic::error(
@@ -1569,8 +2097,10 @@ impl Checker<'_> {
         let mut stmts: Vec<HStmt> = Vec::new();
         let int_lit = |v: i64, sp: Span| hx(Ty::Int, HKind::Int(v), sp);
         let (idx, end, elem_of): (LocalId, HExpr, Option<(LocalId, Ty)>);
+        let mut inclusive_range = false;
         match &iter.kind {
-            ExprKind::Range(lo, hi) => {
+            ExprKind::Range(lo, hi, inclusive) => {
+                inclusive_range = *inclusive;
                 let l = self.expr(lo, Some(Ty::Int));
                 let l = self.coerce(l, Ty::Int, "range start");
                 let h = self.expr(hi, Some(Ty::Int));
@@ -1628,7 +2158,11 @@ impl Checker<'_> {
         let cond = hx(
             Ty::Bool,
             HKind::Binary(
-                BinOp::Lt,
+                if inclusive_range {
+                    BinOp::Le
+                } else {
+                    BinOp::Lt
+                },
                 Box::new(hx(Ty::Int, HKind::Local(idx), span)),
                 Box::new(end),
             ),
@@ -1765,8 +2299,12 @@ impl Checker<'_> {
                 _ => None,
             },
             Rem => (l == Ty::Int && r == Ty::Int).then_some(Ty::Int),
-            Eq | Ne => (l == r && matches!(l, Ty::Int | Ty::Float | Ty::Bool | Ty::Str))
-                .then_some(Ty::Bool),
+            Eq | Ne => (l == r
+                && matches!(
+                    l,
+                    Ty::Int | Ty::Float | Ty::Bool | Ty::Str | Ty::Entity | Ty::Asset(_)
+                ))
+            .then_some(Ty::Bool),
             Lt | Le | Gt | Ge => (l == r && l.is_numeric()).then_some(Ty::Bool),
             And | Or => (l == Ty::Bool && r == Ty::Bool).then_some(Ty::Bool),
             Coalesce => None,
@@ -1823,6 +2361,27 @@ impl Checker<'_> {
                 };
             }
             if lh.ty != Ty::Error && rh.ty != Ty::Error {
+                if lh.ty == rh.ty
+                    && let Ty::Enum(e) = lh.ty
+                {
+                    if self.tab.enums[e as usize].payload {
+                        let n = self.ty_name(lh.ty);
+                        self.err(
+                            Diagnostic::error(
+                                "E0106",
+                                format!("`{n}` carries data and cannot be compared with `==`"),
+                                span,
+                            )
+                            .with_help("use `match`, or `if let` to test one variant"),
+                        );
+                        return hx(Ty::Error, HKind::Error, span);
+                    }
+                    return hx(
+                        Ty::Bool,
+                        HKind::Binary(op, Box::new(lh), Box::new(rh)),
+                        span,
+                    );
+                }
                 return self.finish_binary(op, lh, rh, span);
             }
             return hx(Ty::Error, HKind::Error, span);
@@ -2156,7 +2715,15 @@ impl Checker<'_> {
         fields: &[(ast::Ident, ast::Expr)],
         span: Span,
     ) -> HExpr {
-        let Some(&sid) = self.struct_ids.get(&name.name) else {
+        if name.name.contains("::")
+            && let Some(h) = self.variant_struct_lit(name, fields, span)
+        {
+            return h;
+        }
+        let Some(&sid) = self
+            .struct_ids
+            .get(name.name.rsplit("::").next().unwrap_or(&name.name))
+        else {
             let mut d = Diagnostic::error(
                 "E0122",
                 format!("cannot find struct `{}` in this scope", name.name),
@@ -2306,6 +2873,12 @@ impl Checker<'_> {
         expect: Option<Ty>,
         span: Span,
     ) -> HExpr {
+        // `Enum::Variant(args)`
+        if name.contains("::")
+            && let Some(h) = self.variant_call(name, name_span, args, span)
+        {
+            return h;
+        }
         // user function
         if let Some(&fid) = self.fn_ids.get(name) {
             let (params, ret, def) = {
@@ -2387,6 +2960,9 @@ impl Checker<'_> {
                 .collect();
             return hx(sig.ret, HKind::Call(Callee::Host(hid as u32), hargs), span);
         }
+        if name == "Ok" || name == "Err" {
+            return self.ok_err(name, args, expect, span);
+        }
         // `Some(x)`
         if name == "Some" {
             if args.len() != 1 {
@@ -2465,6 +3041,11 @@ impl Checker<'_> {
 
     fn method(&mut self, base: &ast::Expr, m: &ast::Ident, args: &[ast::Arg], span: Span) -> HExpr {
         let b = self.expr(base, None);
+        if let Ty::Enum(en) = b.ty
+            && self.tab.enums[en as usize].result.is_some()
+        {
+            return self.result_method(b, m, args, span);
+        }
         let name = m.name.as_str();
         let known = matches!(
             (b.ty, name),

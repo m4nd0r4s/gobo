@@ -29,6 +29,41 @@ pub enum ColorSpace {
     Srgb,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CmpOp {
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+}
+
+/// The condition tree of `@visible_if(..)` and `@enabled_if(..)`: a pure expression over the
+/// other exports of the same type that the editor evaluates **without a VM**.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Cond {
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    Str(String),
+    /// `none`
+    None,
+    /// Another field of the same type, by name.
+    Field(String),
+    /// `Enum::Variant`
+    Variant {
+        en: String,
+        variant: String,
+    },
+    Not(Box<Cond>),
+    And(Box<Cond>, Box<Cond>),
+    Or(Box<Cond>, Box<Cond>),
+    Cmp(CmpOp, Box<Cond>, Box<Cond>),
+    /// `field.is_some()`
+    IsSome(Box<Cond>),
+}
+
 /// The Studio-facing attributes of one field (`docs/language-proposal.md` §3.9).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FieldAttrs {
@@ -48,9 +83,14 @@ pub struct FieldAttrs {
     pub file: Option<String>,
     pub sealed: bool,
     pub was: Option<String>,
-    /// Recognized attributes that are kept as source text for the editor (`@visible_if(..)`,
-    /// `@enabled_if(..)`, `@on_edit(..)`, `@enum_names(..)`): `(name, text as written)`.
-    pub raw: Vec<(String, String)>,
+    /// `@visible_if(cond)`: the field is shown only while the condition holds.
+    pub visible_if: Option<Cond>,
+    /// `@enabled_if(cond)`: the field is editable only while the condition holds.
+    pub enabled_if: Option<Cond>,
+    /// `@on_edit(f)`: a pure function `fn(T) -> T` the editor calls to normalize an edited value.
+    pub on_edit: Option<String>,
+    /// `@enum_names("Low", "Medium", "High")`: labels for an `int` (by value) or a `string`.
+    pub enum_names: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug)]
@@ -237,6 +277,70 @@ pub enum HKind {
     ListPush(Place, Box<HExpr>),
     /// `s.len()` for a string (bytes).
     StrLen(Box<HExpr>),
+    /// `match scrutinee { arms }`. The checker proved the arms exhaustive.
+    Match {
+        scrut: Box<HExpr>,
+        arms: Vec<HArm>,
+    },
+    /// A payload variant of an enum (a heap object): `(field index, value)` for every field.
+    EnumNew {
+        en: u32,
+        variant: u16,
+        fields: Vec<(u16, HExpr)>,
+    },
+    /// Trap with a code (see [`Fail`]); the expression has type `!`.
+    Fail(Fail),
     /// Placeholder after a reported error.
     Error,
+}
+
+/// Why a [`HKind::Fail`] traps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fail {
+    Unreachable,
+    /// `unwrap()` of an `Err`.
+    ErrUnwrap,
+}
+
+#[derive(Clone, Debug)]
+pub struct HArm {
+    pub pat: HPat,
+    pub guard: Option<HExpr>,
+    pub body: HExpr,
+}
+
+/// A checked pattern; `ty` is the type of the value it matches.
+#[derive(Clone, Debug)]
+pub struct HPat {
+    pub ty: Ty,
+    pub kind: HPatKind,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub enum HPatKind {
+    Wild,
+    /// Binds the matched value to a local.
+    Bind(LocalId),
+    Int(i64),
+    Bool(bool),
+    /// Index into [`Hir::strings`].
+    Str(u32),
+    /// `lo..=hi`
+    Range(i64, i64),
+    /// An enum variant; `subs` has one pattern per field (wildcards for unmentioned fields).
+    Variant {
+        en: u32,
+        variant: u16,
+        subs: Vec<HPat>,
+    },
+    Some(Box<HPat>),
+    None,
+    /// A struct or a tuple: one pattern per field.
+    Fields {
+        sid: u32,
+        subs: Vec<HPat>,
+    },
+    /// Alternatives that bind nothing.
+    Or(Vec<HPat>),
 }

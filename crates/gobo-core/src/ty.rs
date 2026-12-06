@@ -36,6 +36,18 @@ pub enum Ty {
     Opt(u32),
     /// `Asset<Kind>`: a handle to a project asset (one prim slot); the value comes from the host.
     Asset(u32),
+    /// A handle to a live entity of the host (Bevy's `Entity`): one prim slot.
+    Entity,
+    /// An enum: the index is into [`TyTable::enums`]. A payload-free enum is one prim slot (the
+    /// variant number); an enum with payloads is a heap object (tag word, then the payload).
+    Enum(u32),
+    /// `fn(A, B) -> R`: a closure (an object holding its function and captured values); the
+    /// index is into [`TyTable::fns`].
+    Fn(u32),
+    /// `Map<K, V>`: insertion-ordered, copy-on-write (index into [`TyTable::maps`]).
+    Map(u32),
+    /// `Set<T>`: insertion-ordered, copy-on-write (index into [`TyTable::sets`]).
+    Set(u32),
     /// The type of the `none` literal before it meets an expected type.
     NoneLit,
     /// A type error was already reported.
@@ -50,7 +62,43 @@ pub enum Shape {
     Rc,
 }
 
-/// Interned compound types (`[T]`, `T?`), so that [`Ty`] stays `Copy`.
+/// One variant of an enum. Payload fields are laid out like a heap struct's: rc fields are
+/// indexed in the object's rc words, prim fields in its prim words **after the tag** (prim word
+/// 0 is the variant number).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VariantInfo {
+    pub name: String,
+    pub fields: Vec<FieldInfo>,
+    /// Declared `Variant { a: T }` (fields addressed by name) or `Variant(T)` (`0`, `1`, ..).
+    pub named: bool,
+    pub nrc: u16,
+    /// Prim words of the object, including the tag.
+    pub nprim: u16,
+    pub doc: String,
+    /// `@was("OldName")`: the migration engine's rename.
+    pub was: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EnumInfo {
+    pub name: String,
+    pub doc: String,
+    pub variants: Vec<VariantInfo>,
+    /// Some variant has fields: values are heap objects.
+    pub payload: bool,
+    /// `Some((T, E))` for the built-in `Result<T, E>` (variants `Ok` and `Err`).
+    pub result: Option<(Ty, Ty)>,
+}
+
+/// The signature of a closure type.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct FnSig {
+    pub params: Vec<Ty>,
+    pub ret: Ty,
+}
+
+/// Interned compound types (`[T]`, `T?`, closures, maps, sets) and the enum table, so that
+/// [`Ty`] stays `Copy`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TyTable {
     elems: Vec<Ty>,
@@ -58,6 +106,13 @@ pub struct TyTable {
     assets: Vec<String>,
     list_ix: HashMap<Ty, u32>,
     opt_ix: HashMap<Ty, u32>,
+    pub enums: Vec<EnumInfo>,
+    fns: Vec<FnSig>,
+    fn_ix: HashMap<FnSig, u32>,
+    maps: Vec<(Ty, Ty)>,
+    map_ix: HashMap<(Ty, Ty), u32>,
+    sets: Vec<Ty>,
+    set_ix: HashMap<Ty, u32>,
 }
 
 impl TyTable {
@@ -98,6 +153,52 @@ impl TyTable {
     pub fn inner(&self, i: u32) -> Ty {
         self.inners.get(i as usize).copied().unwrap_or(Ty::Error)
     }
+    pub fn fn_ty(&mut self, params: Vec<Ty>, ret: Ty) -> Ty {
+        let sig = FnSig { params, ret };
+        if let Some(&i) = self.fn_ix.get(&sig) {
+            return Ty::Fn(i);
+        }
+        let i = self.fns.len() as u32;
+        self.fns.push(sig.clone());
+        self.fn_ix.insert(sig, i);
+        Ty::Fn(i)
+    }
+    pub fn fn_sig(&self, i: u32) -> Option<&FnSig> {
+        self.fns.get(i as usize)
+    }
+    pub fn n_fns(&self) -> usize {
+        self.fns.len()
+    }
+    pub fn map(&mut self, k: Ty, v: Ty) -> Ty {
+        if let Some(&i) = self.map_ix.get(&(k, v)) {
+            return Ty::Map(i);
+        }
+        let i = self.maps.len() as u32;
+        self.maps.push((k, v));
+        self.map_ix.insert((k, v), i);
+        Ty::Map(i)
+    }
+    pub fn map_kv(&self, i: u32) -> (Ty, Ty) {
+        self.maps
+            .get(i as usize)
+            .copied()
+            .unwrap_or((Ty::Error, Ty::Error))
+    }
+    pub fn set(&mut self, t: Ty) -> Ty {
+        if let Some(&i) = self.set_ix.get(&t) {
+            return Ty::Set(i);
+        }
+        let i = self.sets.len() as u32;
+        self.sets.push(t);
+        self.set_ix.insert(t, i);
+        Ty::Set(i)
+    }
+    pub fn set_elem(&self, i: u32) -> Ty {
+        self.sets.get(i as usize).copied().unwrap_or(Ty::Error)
+    }
+    pub fn enum_info(&self, i: u32) -> Option<&EnumInfo> {
+        self.enums.get(i as usize)
+    }
     pub fn n_lists(&self) -> usize {
         self.elems.len()
     }
@@ -112,7 +213,7 @@ impl Ty {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FieldInfo {
     pub name: String,
     pub ty: Ty,
@@ -132,6 +233,8 @@ pub struct StructInfo {
     /// Heap struct: number of rc words and of prim words in the object.
     pub nrc: u16,
     pub nprim: u16,
+    /// An anonymous tuple `(A, B)`: fields are named `0`, `1`, ...
+    pub tuple: bool,
 }
 
 /// The signature of a host function, as the checker sees it.
@@ -152,10 +255,15 @@ pub struct Types<'a> {
 impl Types<'_> {
     pub fn shape(&self, t: Ty) -> Shape {
         match t {
-            Ty::Int | Ty::Float | Ty::Bool | Ty::Asset(_) => Shape::Prim(1),
+            Ty::Int | Ty::Float | Ty::Bool | Ty::Asset(_) | Ty::Entity => Shape::Prim(1),
             Ty::Vec3 => Shape::Prim(2),
             Ty::Unit | Ty::Never | Ty::Error | Ty::NoneLit => Shape::Unit,
-            Ty::Str | Ty::List(_) => Shape::Rc,
+            Ty::Str | Ty::List(_) | Ty::Fn(_) | Ty::Map(_) | Ty::Set(_) => Shape::Rc,
+            Ty::Enum(i) => match self.tab.enums.get(i as usize) {
+                Some(e) if e.payload => Shape::Rc,
+                Some(_) => Shape::Prim(1),
+                None => Shape::Unit,
+            },
             Ty::Struct(i) => match self.structs.get(i as usize) {
                 Some(s) if s.heap => Shape::Rc,
                 Some(s) => Shape::Prim(s.width),
@@ -189,12 +297,35 @@ impl Types<'_> {
             Ty::Error => "{error}".into(),
             Ty::NoneLit => "none".into(),
             Ty::Str => "string".into(),
+            Ty::Entity => "Entity".into(),
             Ty::Asset(i) => format!("Asset<{}>", self.tab.asset_kind(i)),
             Ty::Struct(i) => self
                 .structs
                 .get(i as usize)
                 .map_or_else(|| "{struct}".into(), |s| s.name.clone()),
             Ty::List(i) => format!("[{}]", self.name(self.tab.elem(i))),
+            Ty::Enum(i) => self
+                .tab
+                .enums
+                .get(i as usize)
+                .map_or_else(|| "{enum}".into(), |e| e.name.clone()),
+            Ty::Fn(i) => match self.tab.fn_sig(i) {
+                Some(s) => {
+                    let ps: Vec<String> = s.params.iter().map(|p| self.name(*p)).collect();
+                    let r = if s.ret == Ty::Unit {
+                        String::new()
+                    } else {
+                        format!(" -> {}", self.name(s.ret))
+                    };
+                    format!("fn({}){r}", ps.join(", "))
+                }
+                None => "fn".into(),
+            },
+            Ty::Map(i) => {
+                let (k, v) = self.tab.map_kv(i);
+                format!("Map<{}, {}>", self.name(k), self.name(v))
+            }
+            Ty::Set(i) => format!("Set<{}>", self.name(self.tab.set_elem(i))),
             Ty::Opt(i) => format!("{}?", self.name(self.tab.inner(i))),
         }
     }

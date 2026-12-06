@@ -70,6 +70,52 @@ impl Value {
                     .collect::<Vec<_>>()
                     .join(", ")
             ),
+            Value::Enum {
+                variant,
+                fields,
+                named,
+            } => {
+                if fields.is_empty() {
+                    variant.clone()
+                } else if *named {
+                    format!(
+                        "{variant} {{ {} }}",
+                        fields
+                            .iter()
+                            .map(|(n, v)| format!("{n}: {}", v.display()))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                } else {
+                    format!(
+                        "{variant}({})",
+                        fields
+                            .iter()
+                            .map(|(_, v)| v.display())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                }
+            }
+            Value::Tuple(xs) if xs.is_empty() => "()".into(),
+            Value::Tuple(xs) => format!(
+                "({})",
+                xs.iter().map(Value::display).collect::<Vec<_>>().join(", ")
+            ),
+            Value::Map(kv) => format!(
+                "{{{}}}",
+                kv.iter()
+                    .map(|(k, v)| format!("{}: {}", k.display(), v.display()))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            Value::Set(xs) => format!(
+                "Set({})",
+                xs.iter().map(Value::display).collect::<Vec<_>>().join(", ")
+            ),
+            Value::Ref(p) => format!("Ref({p:?})"),
+            Value::Curve(ks) => format!("Curve({} keys)", ks.len()),
+            Value::Gradient(ss) => format!("Gradient({} stops)", ss.len()),
         }
     }
 }

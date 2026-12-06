@@ -15,6 +15,13 @@ enum Val {
     R(u8),
 }
 
+/// Where a `match` leaves its value.
+#[derive(Clone, Copy)]
+enum Target {
+    P(u8),
+    R(u8),
+}
+
 enum Leaf {
     Set(Val),
     Push(Val),
@@ -696,7 +703,11 @@ impl<'a> FnCompiler<'a> {
                 self.patch_here(&[jend]);
                 self.next = mark;
             }
-            HKind::Str(_) | HKind::ToStr(_) | HKind::List(_) => {
+            HKind::Match { scrut, arms } => self.match_to(scrut, arms, Target::P(dst)),
+            HKind::Fail(f) => {
+                self.emit(abc(Op::Unreachable, *f as u8, 0, 0));
+            }
+            HKind::Str(_) | HKind::ToStr(_) | HKind::List(_) | HKind::EnumNew { .. } => {
                 unreachable!("rc expression in prim context")
             }
         }
@@ -949,7 +960,244 @@ impl<'a> FnCompiler<'a> {
                 self.expr_to(e, t);
                 self.next = mark;
             }
+            HKind::Match { scrut, arms } => self.match_to(scrut, arms, Target::R(rdst)),
+            HKind::Fail(f) => {
+                self.emit(abc(Op::Unreachable, *f as u8, 0, 0));
+            }
+            HKind::EnumNew {
+                en,
+                variant,
+                fields,
+            } => {
+                let v = &self.hir.tab.enums[*en as usize].variants[*variant as usize];
+                let (nrc, nprim) = (v.nrc, v.nprim);
+                self.emit(abc(Op::ObjNew, rdst, nrc as u8, nprim as u8));
+                let (mark, rmark) = (self.next, self.rc_next);
+                let t = self.alloc(1);
+                self.load_int(t, *variant as i64);
+                self.emit(abc(Op::ObjInitP, rdst, 0, t));
+                self.next = mark;
+                for (fi, val) in fields {
+                    let f = &self.hir.tab.enums[*en as usize].variants[*variant as usize].fields
+                        [*fi as usize];
+                    let (off, fty) = (f.offset, f.ty);
+                    let (mark, rmark) = (self.next, self.rc_next);
+                    if self.rc(fty) {
+                        let t = self.alloc_rc();
+                        self.rc_to(val, t);
+                        self.emit(abc(Op::ObjInitR, rdst, off as u8, t));
+                    } else {
+                        let w = self.width(fty);
+                        let rg = self.expr_reg(val);
+                        for k in 0..w {
+                            self.emit(abc(Op::ObjInitP, rdst, (off + k) as u8, rg + k as u8));
+                        }
+                    }
+                    self.next = mark;
+                    self.rc_next = rmark;
+                }
+                self.rc_next = rmark;
+            }
             _ => {}
+        }
+    }
+
+    // ---- match ----------------------------------------------------------------------------
+
+    /// Arms are tried in order: each tests its pattern (jumping to the next arm on failure),
+    /// binds its variables, checks its guard and evaluates its body into `target`. The checker
+    /// proved the arms exhaustive; the code after the last arm traps anyway.
+    fn match_to(&mut self, scrut: &HExpr, arms: &[HArm], target: Target) {
+        let (n0, rn0) = (self.next, self.rc_next);
+        let sv = if self.rc(scrut.ty) {
+            let t = self.alloc_rc();
+            self.rc_to(scrut, t);
+            Val::R(t)
+        } else {
+            let w = self.width(scrut.ty);
+            let r = self.alloc(w);
+            let m = self.next;
+            self.expr_to(scrut, r);
+            self.next = m;
+            Val::P(r, w)
+        };
+        let mut ends = Vec::new();
+        for arm in arms {
+            let (n1, rn1) = (self.next, self.rc_next);
+            let mut fails = Vec::new();
+            self.pat_test(&arm.pat, sv, &mut fails);
+            if let Some(g) = &arm.guard {
+                fails.extend(self.cond_jump(g, false));
+            }
+            match target {
+                Target::P(d) => self.expr_to(&arm.body, d),
+                Target::R(d) => self.rc_to(&arm.body, d),
+            }
+            self.next = n1;
+            self.rc_next = rn1;
+            ends.push(self.jump(Op::Jmp, 0, 0));
+            self.patch_here(&fails);
+        }
+        self.emit(abc(Op::Unreachable, Fail::Unreachable as u8, 0, 0));
+        self.patch_here(&ends);
+        self.next = n0;
+        self.rc_next = rn0;
+    }
+
+    /// Jump to the failure list unless the prim register `r` equals `k`.
+    fn test_eq_imm(&mut self, r: u8, k: i64, fails: &mut Vec<usize>) {
+        if self.fused && (-128..=127).contains(&k) {
+            fails.push(self.emit(abc(Op::JneImm, r, k as i8 as u8, 0)));
+        } else {
+            let mark = self.next;
+            let t = self.alloc(1);
+            self.load_int(t, k);
+            let d = self.alloc(1);
+            self.emit(abc(Op::NeI, d, r, t));
+            fails.push(self.jump(Op::JmpT, d, 0));
+            self.next = mark;
+        }
+    }
+
+    /// Load field `idx` of the heap object in rc register `obj` into a fresh register run.
+    fn project(&mut self, obj: u8, off: u16, ty: Ty) -> Val {
+        if self.rc(ty) {
+            let rr = self.alloc_rc();
+            self.emit(abc(Op::ObjGetR, rr, obj, off as u8));
+            Val::R(rr)
+        } else {
+            let w = self.width(ty);
+            let pr = self.alloc(w);
+            for k in 0..w {
+                self.emit(abc(Op::ObjGetP, pr + k as u8, obj, (off + k) as u8));
+            }
+            Val::P(pr, w)
+        }
+    }
+
+    fn pat_test(&mut self, p: &HPat, v: Val, fails: &mut Vec<usize>) {
+        self.cur_span = p.span.start;
+        match &p.kind {
+            HPatKind::Wild => {}
+            HPatKind::Bind(l) => match v {
+                Val::P(r, w) => {
+                    let lr = self.alloc(w);
+                    self.move_n(lr, r, w);
+                    self.reg_of[*l as usize] = lr as u32;
+                }
+                Val::R(t) => {
+                    let lr = self.alloc_rc();
+                    self.emit(abc(Op::RcCopy, lr, t, 0));
+                    self.reg_of[*l as usize] = lr as u32;
+                }
+            },
+            HPatKind::Int(k) => {
+                if let Val::P(r, _) = v {
+                    self.test_eq_imm(r, *k, fails);
+                }
+            }
+            HPatKind::Bool(b) => {
+                if let Val::P(r, _) = v {
+                    self.test_eq_imm(r, *b as i64, fails);
+                }
+            }
+            HPatKind::Str(i) => {
+                if let Val::R(s) = v {
+                    let t = self.alloc_rc();
+                    self.emit(abx(Op::StrK, t, *i as u16));
+                    let d = self.alloc(1);
+                    self.emit(abc(Op::StrEq, d, s, t));
+                    self.emit(abc(Op::RcClear, t, 0, 0));
+                    fails.push(self.jump(Op::JmpF, d, 0));
+                }
+            }
+            HPatKind::Range(lo, hi) => {
+                if let Val::P(r, _) = v {
+                    let l = self.alloc(1);
+                    let d = self.alloc(1);
+                    self.load_int(l, *lo);
+                    self.emit(abc(Op::LtI, d, r, l));
+                    fails.push(self.jump(Op::JmpT, d, 0));
+                    self.load_int(l, *hi);
+                    self.emit(abc(Op::LtI, d, l, r));
+                    fails.push(self.jump(Op::JmpT, d, 0));
+                }
+            }
+            HPatKind::Variant { en, variant, subs } => {
+                let info = &self.hir.tab.enums[*en as usize];
+                let payload = info.payload;
+                let fields: Vec<(u16, Ty)> = info.variants[*variant as usize]
+                    .fields
+                    .iter()
+                    .map(|f| (f.offset, f.ty))
+                    .collect();
+                match v {
+                    Val::P(r, _) if !payload => self.test_eq_imm(r, *variant as i64, fails),
+                    Val::R(t) => {
+                        let d = self.alloc(1);
+                        self.emit(abc(Op::ObjGetP, d, t, 0));
+                        self.test_eq_imm(d, *variant as i64, fails);
+                        for (sub, (off, fty)) in subs.iter().zip(&fields) {
+                            if matches!(sub.kind, HPatKind::Wild) {
+                                continue;
+                            }
+                            let sv = self.project(t, *off, *fty);
+                            self.pat_test(sub, sv, fails);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            HPatKind::Some(sub) => match v {
+                Val::R(t) => {
+                    fails.push(self.emit(abx(Op::JmpNull, t, 0)));
+                    self.pat_test(sub, Val::R(t), fails);
+                }
+                Val::P(r, w) => {
+                    fails.push(self.jump(Op::JmpF, r, 0));
+                    self.pat_test(sub, Val::P(r + 1, w.saturating_sub(1)), fails);
+                }
+            },
+            HPatKind::None => match v {
+                Val::R(t) => fails.push(self.emit(abx(Op::JmpNotNull, t, 0))),
+                Val::P(r, _) => fails.push(self.jump(Op::JmpT, r, 0)),
+            },
+            HPatKind::Fields { sid, subs } => {
+                let fields: Vec<(u16, Ty)> = self.hir.structs[*sid as usize]
+                    .fields
+                    .iter()
+                    .map(|f| (f.offset, f.ty))
+                    .collect();
+                for (sub, (off, fty)) in subs.iter().zip(&fields) {
+                    if matches!(sub.kind, HPatKind::Wild) {
+                        continue;
+                    }
+                    match v {
+                        Val::R(t) => {
+                            let sv = self.project(t, *off, *fty);
+                            self.pat_test(sub, sv, fails);
+                        }
+                        Val::P(r, _) => {
+                            let w = self.width(*fty);
+                            self.pat_test(sub, Val::P(r + *off as u8, w), fails);
+                        }
+                    }
+                }
+            }
+            HPatKind::Or(alts) => {
+                let mut succ = Vec::new();
+                for (i, a) in alts.iter().enumerate() {
+                    let mut f = Vec::new();
+                    self.pat_test(a, v, &mut f);
+                    if i + 1 < alts.len() {
+                        succ.push(self.jump(Op::Jmp, 0, 0));
+                        self.patch_here(&f);
+                    } else {
+                        fails.extend(f);
+                    }
+                }
+                self.patch_here(&succ);
+            }
         }
     }
 

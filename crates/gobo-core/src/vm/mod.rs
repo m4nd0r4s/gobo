@@ -43,6 +43,19 @@ pub enum Trap {
     BadObject,
     /// `unwrap()` of a `none`.
     NoneUnwrap,
+    /// `unwrap()` of an `Err`.
+    ErrUnwrap,
+}
+
+impl Trap {
+    /// The trap of an `Unreachable` instruction with operand `code` (see `hir::Fail`).
+    #[inline(always)]
+    pub(crate) fn from_fail(code: usize) -> Trap {
+        match code {
+            1 => Trap::ErrUnwrap,
+            _ => Trap::Unreachable,
+        }
+    }
 }
 
 impl std::fmt::Display for Trap {
@@ -59,6 +72,7 @@ impl std::fmt::Display for Trap {
             Trap::Host => "host function failed",
             Trap::BadObject => "invalid object access (corrupt bytecode)",
             Trap::NoneUnwrap => "`unwrap` of a `none`",
+            Trap::ErrUnwrap => "`unwrap` of an `Err`",
         })
     }
 }

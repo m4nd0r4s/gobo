@@ -7,6 +7,7 @@ pub mod bytecode;
 pub mod check;
 pub mod compile;
 pub mod disasm;
+pub mod exhaust;
 pub mod hir;
 pub mod repl;
 pub mod schema;
@@ -29,6 +30,13 @@ struct Vec4 { x: float, y: float, z: float, w: float }
 struct Quat { x: float, y: float, z: float, w: float }
 /// Linear RGBA (HDR allowed).
 struct Color { r: float, g: float, b: float, a: float }
+/// One key of a [`Curve`]: the value at time `t`.
+struct CurveKey { t: float, value: float }
+/// A curve of keys sorted by `t` (the editor's curve field).
+struct Curve { keys: [CurveKey] }
+struct GradientStop { t: float, color: Color }
+/// A colour gradient of stops sorted by `t`.
+struct Gradient { stops: [GradientStop] }
 fn warn(message: string, at: string) -> Problem { Problem { severity: 0, message: message, at: at } }
 fn error(message: string, at: string) -> Problem { Problem { severity: 1, message: message, at: at } }
 fn clamp(x: float, lo: float, hi: float) -> float { min(max(x, lo), hi) }

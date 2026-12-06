@@ -10,14 +10,14 @@
 //!   (a field equal to its default is omitted) and schema-directed on read.
 //!
 //! The table format is versioned: [`FORMAT_VERSION`] is bumped on every incompatible change.
-use crate::hir::{ColorSpace, FieldAttrs, HExpr, HKind, Hir, Intrinsic};
+use crate::hir::{CmpOp, ColorSpace, Cond, FieldAttrs, HExpr, HKind, Hir, Intrinsic};
 use crate::ty::{HostSig, Ty, Types};
 use gobo_syntax::Diagnostic;
 use gobo_syntax::ast::UnOp;
 use std::fmt::Write;
 
 /// Version of the table format (the `version` field of the text forms).
-pub const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSION: u32 = 2;
 
 /// The type of a field, as the Studio sees it (a closed, serializable vocabulary).
 #[derive(Clone, Debug, PartialEq)]
@@ -40,6 +40,20 @@ pub enum TypeRef {
     Option(Box<TypeRef>),
     /// `Asset<Kind>`
     Asset(String),
+    /// An enum declared in the module (by name); its variants are in [`TypeDesc::Enum`].
+    Enum(String),
+    /// `(A, B)`
+    Tuple(Vec<TypeRef>),
+    /// `Map<K, V>`
+    Map(Box<TypeRef>, Box<TypeRef>),
+    /// `Set<T>`
+    Set(Box<TypeRef>),
+    /// A reference to an entity of the scene (`Ref("door.hinge")`).
+    Entity,
+    /// A curve of `(t, value)` keys; opens the curve editor.
+    Curve,
+    /// A colour gradient of `(t, color)` stops.
+    Gradient,
     Unit,
 }
 
@@ -59,6 +73,23 @@ pub enum Value {
     Color([f64; 4]),
     /// A struct or data value: `(field, value)` in declaration order.
     Struct(Vec<(String, Value)>),
+    /// An enum value: the variant and its fields (`0`, `1`, .. for positional ones).
+    Enum {
+        variant: String,
+        fields: Vec<(String, Value)>,
+        /// Written `Variant(field: value)` instead of `Variant(value)`.
+        named: bool,
+    },
+    Tuple(Vec<Value>),
+    /// `(key, value)` pairs in insertion order.
+    Map(Vec<(Value, Value)>),
+    Set(Vec<Value>),
+    /// An entity reference by id path.
+    Ref(String),
+    /// `(t, value)` keys.
+    Curve(Vec<(f64, f64)>),
+    /// `(t, linear RGBA)` stops.
+    Gradient(Vec<(f64, [f64; 4])>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -84,6 +115,25 @@ pub struct TypeDesc {
     pub validator: Option<String>,
 }
 
+/// One variant of an enum, as the Details dropdown and the scene serializer see it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VariantDesc {
+    pub name: String,
+    pub doc: String,
+    /// `@was("OldName")` for the migration engine.
+    pub was: Option<String>,
+    /// Declared `Variant { a: T }`.
+    pub named: bool,
+    pub fields: Vec<(String, TypeRef)>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct EnumDesc {
+    pub name: String,
+    pub doc: String,
+    pub variants: Vec<VariantDesc>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct FnDesc {
     pub name: String,
@@ -99,6 +149,7 @@ pub struct TypeTable {
     pub version: u32,
     pub module: String,
     pub types: Vec<TypeDesc>,
+    pub enums: Vec<EnumDesc>,
     pub fns: Vec<FnDesc>,
 }
 
@@ -160,16 +211,114 @@ impl TypeTable {
                 ret: type_ref(hir, f.ret),
             })
             .collect();
+        let enums = hir
+            .tab
+            .enums
+            .iter()
+            .filter(|e| e.result.is_none())
+            .map(|e| EnumDesc {
+                name: e.name.clone(),
+                doc: e.doc.clone(),
+                variants: e
+                    .variants
+                    .iter()
+                    .map(|v| VariantDesc {
+                        name: v.name.clone(),
+                        doc: v.doc.clone(),
+                        was: v.was.clone(),
+                        named: v.named,
+                        fields: v
+                            .fields
+                            .iter()
+                            .map(|f| (f.name.clone(), type_ref(hir, f.ty)))
+                            .collect(),
+                    })
+                    .collect(),
+            })
+            .collect();
         TypeTable {
             version: FORMAT_VERSION,
             module: module.to_string(),
             types,
+            enums,
             fns,
         }
     }
 
     pub fn find(&self, name: &str) -> Option<&TypeDesc> {
         self.types.iter().find(|t| t.name == name)
+    }
+
+    pub fn find_enum(&self, name: &str) -> Option<&EnumDesc> {
+        self.enums.iter().find(|t| t.name == name)
+    }
+
+    /// Evaluate a `@visible_if` / `@enabled_if` condition against an instance, **without a VM**.
+    /// A field the instance does not hold counts as absent (comparisons with it are false).
+    pub fn eval_cond(&self, cond: &Cond, instance: &Value) -> bool {
+        matches!(self.cond_value(cond, instance), Some(Value::Bool(true)))
+    }
+
+    fn cond_value(&self, c: &Cond, inst: &Value) -> Option<Value> {
+        let num = |v: &Value| match v {
+            Value::Int(i) => Some(*i as f64),
+            Value::Float(f) => Some(*f),
+            _ => None,
+        };
+        Some(match c {
+            Cond::Bool(b) => Value::Bool(*b),
+            Cond::Int(i) => Value::Int(*i),
+            Cond::Float(f) => Value::Float(*f),
+            Cond::Str(s) => Value::Str(s.clone()),
+            Cond::None => Value::None,
+            Cond::Field(n) => match inst {
+                Value::Struct(fs) => fs.iter().find(|(k, _)| k == n)?.1.clone(),
+                _ => return None,
+            },
+            Cond::Variant { variant, .. } => Value::Enum {
+                variant: variant.clone(),
+                fields: vec![],
+                named: false,
+            },
+            Cond::Not(x) => Value::Bool(!matches!(self.cond_value(x, inst)?, Value::Bool(true))),
+            Cond::And(a, b) => Value::Bool(self.eval_cond(a, inst) && self.eval_cond(b, inst)),
+            Cond::Or(a, b) => Value::Bool(self.eval_cond(a, inst) || self.eval_cond(b, inst)),
+            Cond::IsSome(x) => Value::Bool(matches!(self.cond_value(x, inst)?, Value::Some(_))),
+            Cond::Cmp(op, a, b) => {
+                let (x, y) = (self.cond_value(a, inst)?, self.cond_value(b, inst)?);
+                let ord = match (num(&x), num(&y)) {
+                    (Some(p), Some(q)) => p.partial_cmp(&q),
+                    _ => {
+                        // enum variants compare by name, `none` by being none
+                        let eq = match (&x, &y) {
+                            (Value::Enum { variant: a, .. }, Value::Enum { variant: b, .. }) => {
+                                a == b
+                            }
+                            (Value::None, Value::None) => true,
+                            (Value::Some(_), Value::None) | (Value::None, Value::Some(_)) => false,
+                            (p, q) => p == q,
+                        };
+                        return Some(Value::Bool(match op {
+                            CmpOp::Eq => eq,
+                            CmpOp::Ne => !eq,
+                            _ => false,
+                        }));
+                    }
+                };
+                let Some(o) = ord else {
+                    return Some(Value::Bool(matches!(op, CmpOp::Ne)));
+                };
+                use std::cmp::Ordering::*;
+                Value::Bool(match op {
+                    CmpOp::Eq => o == Equal,
+                    CmpOp::Ne => o != Equal,
+                    CmpOp::Lt => o == Less,
+                    CmpOp::Le => o != Greater,
+                    CmpOp::Gt => o == Greater,
+                    CmpOp::Ge => o != Less,
+                })
+            }
+        })
     }
 }
 
@@ -182,8 +331,23 @@ fn type_ref(hir: &Hir, t: Ty) -> TypeRef {
         Ty::Str => TypeRef::String,
         Ty::Unit | Ty::Never | Ty::NoneLit | Ty::Error => TypeRef::Unit,
         Ty::Asset(i) => TypeRef::Asset(hir.tab.asset_kind(i).to_string()),
+        Ty::Entity => TypeRef::Entity,
         Ty::List(i) => TypeRef::List(Box::new(type_ref(hir, hir.tab.elem(i)))),
         Ty::Opt(i) => TypeRef::Option(Box::new(type_ref(hir, hir.tab.inner(i)))),
+        Ty::Enum(e) => TypeRef::Enum(hir.tab.enums[e as usize].name.clone()),
+        Ty::Map(i) => {
+            let (k, v) = hir.tab.map_kv(i);
+            TypeRef::Map(Box::new(type_ref(hir, k)), Box::new(type_ref(hir, v)))
+        }
+        Ty::Set(i) => TypeRef::Set(Box::new(type_ref(hir, hir.tab.set_elem(i)))),
+        Ty::Fn(_) => TypeRef::Unit,
+        Ty::Struct(s) if hir.structs[s as usize].tuple => TypeRef::Tuple(
+            hir.structs[s as usize]
+                .fields
+                .iter()
+                .map(|f| type_ref(hir, f.ty))
+                .collect(),
+        ),
         Ty::Struct(s) => {
             let info = &hir.structs[s as usize];
             // the prelude's math and colour structs are builtin types for the editor
@@ -193,6 +357,8 @@ fn type_ref(hir: &Hir, t: Ty) -> TypeRef {
                     "Vec4" => return TypeRef::Vec4,
                     "Quat" => return TypeRef::Quat,
                     "Color" => return TypeRef::Color,
+                    "Curve" => return TypeRef::Curve,
+                    "Gradient" => return TypeRef::Gradient,
                     _ => {}
                 }
             }
@@ -207,6 +373,34 @@ fn type_ref(hir: &Hir, t: Ty) -> TypeRef {
 /// Fold a constant expression (checked by `E0161`) to a [`Value`].
 fn const_value(tys: &Types<'_>, hir: &Hir, e: &HExpr, want: Ty) -> Option<Value> {
     Some(match &e.kind {
+        HKind::Int(v) if matches!(e.ty, Ty::Enum(_)) => {
+            let Ty::Enum(en) = e.ty else { unreachable!() };
+            Value::Enum {
+                variant: hir.tab.enums[en as usize].variants[*v as usize]
+                    .name
+                    .clone(),
+                fields: vec![],
+                named: false,
+            }
+        }
+        HKind::EnumNew {
+            en,
+            variant,
+            fields,
+        } => {
+            let v = &hir.tab.enums[*en as usize].variants[*variant as usize];
+            let mut out = Vec::new();
+            for (fi, x) in fields {
+                let f = &v.fields[*fi as usize];
+                out.push((f.name.clone(), const_value(tys, hir, x, f.ty)?));
+            }
+            Value::Enum {
+                variant: v.name.clone(),
+                fields: out,
+                named: v.named,
+            }
+        }
+        HKind::Unit => Value::Tuple(vec![]),
         HKind::Int(v) => Value::Int(*v),
         HKind::Float(v) => Value::Float(*v),
         HKind::Bool(v) => Value::Bool(*v),
@@ -249,6 +443,44 @@ fn const_value(tys: &Types<'_>, hir: &Hir, e: &HExpr, want: Ty) -> Option<Value>
             for (fi, v) in fields {
                 let f = &info.fields[*fi as usize];
                 out.push((f.name.clone(), const_value(tys, hir, v, f.ty)?));
+            }
+            if info.tuple {
+                return Some(Value::Tuple(out.into_iter().map(|(_, v)| v).collect()));
+            }
+            if (*sid as usize) < hir.prelude_structs && info.name == "Curve" {
+                let Some((_, Value::List(keys))) = out.first() else {
+                    return None;
+                };
+                let mut ks = Vec::new();
+                for k in keys {
+                    let Value::Struct(f) = k else { return None };
+                    let n = |i: usize| match f.get(i) {
+                        Some((_, Value::Float(x))) => Some(*x),
+                        Some((_, Value::Int(x))) => Some(*x as f64),
+                        _ => None,
+                    };
+                    ks.push((n(0)?, n(1)?));
+                }
+                return Some(Value::Curve(ks));
+            }
+            if (*sid as usize) < hir.prelude_structs && info.name == "Gradient" {
+                let Some((_, Value::List(stops))) = out.first() else {
+                    return None;
+                };
+                let mut ss = Vec::new();
+                for k in stops {
+                    let Value::Struct(f) = k else { return None };
+                    let t = match f.first() {
+                        Some((_, Value::Float(x))) => *x,
+                        Some((_, Value::Int(x))) => *x as f64,
+                        _ => return None,
+                    };
+                    let Some((_, Value::Color(c))) = f.get(1) else {
+                        return None;
+                    };
+                    ss.push((t, *c));
+                }
+                return Some(Value::Gradient(ss));
             }
             if (*sid as usize) < hir.prelude_structs {
                 let nums: Vec<f64> = out
@@ -316,6 +548,16 @@ impl TypeRef {
             TypeRef::Quat => "Quat".into(),
             TypeRef::Color => "Color".into(),
             TypeRef::Unit => "Unit".into(),
+            TypeRef::Entity => "Entity".into(),
+            TypeRef::Curve => "Curve".into(),
+            TypeRef::Gradient => "Gradient".into(),
+            TypeRef::Enum(n) => format!("Enum({})", q(n)),
+            TypeRef::Tuple(ts) => format!(
+                "Tuple([{}])",
+                ts.iter().map(TypeRef::ron).collect::<Vec<_>>().join(", ")
+            ),
+            TypeRef::Map(k, v) => format!("Map({}, {})", k.ron(), v.ron()),
+            TypeRef::Set(t) => format!("Set({})", t.ron()),
             TypeRef::Struct(n) => format!("Struct({})", q(n)),
             TypeRef::Data(n) => format!("Data({})", q(n)),
             TypeRef::Asset(n) => format!("Asset({})", q(n)),
@@ -362,6 +604,70 @@ impl Value {
                     .collect::<Vec<_>>()
                     .join(", ")
             ),
+            Value::Enum {
+                variant,
+                fields,
+                named,
+            } => {
+                if fields.is_empty() {
+                    variant.clone()
+                } else if *named {
+                    format!(
+                        "{variant}({})",
+                        fields
+                            .iter()
+                            .map(|(n, v)| format!("{n}: {}", v.to_ron()))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                } else {
+                    format!(
+                        "{variant}({})",
+                        fields
+                            .iter()
+                            .map(|(_, v)| v.to_ron())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                }
+            }
+            Value::Tuple(xs) => format!(
+                "({})",
+                xs.iter().map(Value::to_ron).collect::<Vec<_>>().join(", ")
+            ),
+            Value::Map(kv) => format!(
+                "{{{}}}",
+                kv.iter()
+                    .map(|(k, v)| format!("{}: {}", k.to_ron(), v.to_ron()))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            Value::Set(xs) => format!(
+                "[{}]",
+                xs.iter().map(Value::to_ron).collect::<Vec<_>>().join(", ")
+            ),
+            Value::Ref(p) => format!("Ref({})", q(p)),
+            Value::Curve(ks) => format!(
+                "Curve(keys: [{}])",
+                ks.iter()
+                    .map(|(t, v)| format!("({}, {})", float(*t), float(*v)))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            Value::Gradient(ss) => format!(
+                "Gradient(stops: [{}])",
+                ss.iter()
+                    .map(|(t, c)| format!(
+                        "({}, Rgba({}, {}, {}, {}))",
+                        float(*t),
+                        float(c[0]),
+                        float(c[1]),
+                        float(c[2]),
+                        float(c[3])
+                    ))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
         }
     }
     fn json(&self) -> String {
@@ -399,6 +705,93 @@ impl Value {
                     .collect::<Vec<_>>()
                     .join(",")
             ),
+            Value::Enum {
+                variant, fields, ..
+            } => format!(
+                "{{\"variant\":{},\"fields\":{{{}}}}}",
+                q(variant),
+                fields
+                    .iter()
+                    .map(|(n, v)| format!("{}:{}", q(n), v.json()))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
+            Value::Tuple(xs) | Value::Set(xs) => format!(
+                "[{}]",
+                xs.iter().map(Value::json).collect::<Vec<_>>().join(",")
+            ),
+            Value::Map(kv) => format!(
+                "[{}]",
+                kv.iter()
+                    .map(|(k, v)| format!("[{},{}]", k.json(), v.json()))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
+            Value::Ref(p) => format!("{{\"ref\":{}}}", q(p)),
+            Value::Curve(ks) => format!(
+                "{{\"keys\":[{}]}}",
+                ks.iter()
+                    .map(|(t, v)| format!("[{},{}]", float(*t), float(*v)))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
+            Value::Gradient(ss) => format!(
+                "{{\"stops\":[{}]}}",
+                ss.iter()
+                    .map(|(t, c)| format!(
+                        "[{},[{},{},{},{}]]",
+                        float(*t),
+                        float(c[0]),
+                        float(c[1]),
+                        float(c[2]),
+                        float(c[3])
+                    ))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
+        }
+    }
+}
+
+impl Cond {
+    /// The condition tree as RON (`And(Field("a"), Cmp(Eq, Field("b"), Int(3)))`).
+    pub fn ron(&self) -> String {
+        match self {
+            Cond::Bool(b) => format!("Bool({b})"),
+            Cond::Int(i) => format!("Int({i})"),
+            Cond::Float(f) => format!("Float({})", float(*f)),
+            Cond::Str(s) => format!("Str({})", q(s)),
+            Cond::None => "None".into(),
+            Cond::Field(n) => format!("Field({})", q(n)),
+            Cond::Variant { en, variant } => format!("Variant({}, {})", q(en), q(variant)),
+            Cond::Not(x) => format!("Not({})", x.ron()),
+            Cond::And(a, b) => format!("And({}, {})", a.ron(), b.ron()),
+            Cond::Or(a, b) => format!("Or({}, {})", a.ron(), b.ron()),
+            Cond::Cmp(op, a, b) => format!("Cmp({op:?}, {}, {})", a.ron(), b.ron()),
+            Cond::IsSome(x) => format!("IsSome({})", x.ron()),
+        }
+    }
+    fn json(&self) -> String {
+        match self {
+            Cond::Bool(b) => format!("{{\"bool\":{b}}}"),
+            Cond::Int(i) => format!("{{\"int\":{i}}}"),
+            Cond::Float(f) => format!("{{\"float\":{}}}", float(*f)),
+            Cond::Str(s) => format!("{{\"str\":{}}}", q(s)),
+            Cond::None => "{\"none\":true}".into(),
+            Cond::Field(n) => format!("{{\"field\":{}}}", q(n)),
+            Cond::Variant { en, variant } => {
+                format!("{{\"variant\":[{},{}]}}", q(en), q(variant))
+            }
+            Cond::Not(x) => format!("{{\"not\":{}}}", x.json()),
+            Cond::And(a, b) => format!("{{\"and\":[{},{}]}}", a.json(), b.json()),
+            Cond::Or(a, b) => format!("{{\"or\":[{},{}]}}", a.json(), b.json()),
+            Cond::Cmp(op, a, b) => format!(
+                "{{\"cmp\":[{},{},{}]}}",
+                q(&format!("{op:?}").to_lowercase()),
+                a.json(),
+                b.json()
+            ),
+            Cond::IsSome(x) => format!("{{\"is_some\":{}}}", x.json()),
         }
     }
 }
@@ -458,13 +851,18 @@ fn attrs_ron(a: &FieldAttrs) -> String {
             p.push(format!("{name}: true"));
         }
     }
-    if !a.raw.is_empty() {
-        let raw: Vec<String> = a
-            .raw
-            .iter()
-            .map(|(n, t)| format!("({}, {})", q(n), q(t)))
-            .collect();
-        p.push(format!("raw: [{}]", raw.join(", ")));
+    if let Some(c) = &a.visible_if {
+        p.push(format!("visible_if: {}", c.ron()));
+    }
+    if let Some(c) = &a.enabled_if {
+        p.push(format!("enabled_if: {}", c.ron()));
+    }
+    if let Some(f) = &a.on_edit {
+        p.push(format!("on_edit: {}", q(f)));
+    }
+    if let Some(n) = &a.enum_names {
+        let names: Vec<String> = n.iter().map(|s| q(s)).collect();
+        p.push(format!("enum_names: [{}]", names.join(", ")));
     }
     format!("({})", p.join(", "))
 }
@@ -507,13 +905,18 @@ fn attrs_json(a: &FieldAttrs) -> String {
             p.push(format!("\"{name}\":true"));
         }
     }
-    if !a.raw.is_empty() {
-        let raw: Vec<String> = a
-            .raw
-            .iter()
-            .map(|(n, t)| format!("[{},{}]", q(n), q(t)))
-            .collect();
-        p.push(format!("\"raw\":[{}]", raw.join(",")));
+    if let Some(c) = &a.visible_if {
+        p.push(format!("\"visible_if\":{}", c.json()));
+    }
+    if let Some(c) = &a.enabled_if {
+        p.push(format!("\"enabled_if\":{}", c.json()));
+    }
+    if let Some(f) = &a.on_edit {
+        p.push(format!("\"on_edit\":{}", q(f)));
+    }
+    if let Some(n) = &a.enum_names {
+        let names: Vec<String> = n.iter().map(|s| q(s)).collect();
+        p.push(format!("\"enum_names\":[{}]", names.join(",")));
     }
     format!("{{{}}}", p.join(","))
 }
@@ -525,6 +928,13 @@ fn ty_json(t: &TypeRef) -> String {
         TypeRef::Asset(n) => format!("{{\"asset\":{}}}", q(n)),
         TypeRef::List(t) => format!("{{\"list\":{}}}", ty_json(t)),
         TypeRef::Option(t) => format!("{{\"option\":{}}}", ty_json(t)),
+        TypeRef::Enum(n) => format!("{{\"enum\":{}}}", q(n)),
+        TypeRef::Tuple(ts) => format!(
+            "{{\"tuple\":[{}]}}",
+            ts.iter().map(ty_json).collect::<Vec<_>>().join(",")
+        ),
+        TypeRef::Map(k, v) => format!("{{\"map\":[{},{}]}}", ty_json(k), ty_json(v)),
+        TypeRef::Set(t) => format!("{{\"set\":{}}}", ty_json(t)),
         other => q(&other.ron().to_lowercase()),
     }
 }
@@ -563,6 +973,35 @@ impl TypeTable {
                     f.export,
                     attrs_ron(&f.attrs),
                     q(&f.doc)
+                );
+            }
+            let _ = writeln!(o, "            ],\n        ),");
+        }
+        let _ = writeln!(o, "    ],\n    enums: [");
+        for e in &self.enums {
+            let _ = writeln!(
+                o,
+                "        (\n            name: {},\n            doc: {},\n            variants: [",
+                q(&e.name),
+                q(&e.doc)
+            );
+            for v in &e.variants {
+                let fs: Vec<String> = v
+                    .fields
+                    .iter()
+                    .map(|(n, t)| format!("({}, {})", q(n), t.ron()))
+                    .collect();
+                let was = v
+                    .was
+                    .as_deref()
+                    .map_or("None".to_string(), |w| format!("Some({})", q(w)));
+                let _ = writeln!(
+                    o,
+                    "                ( name: {}, doc: {}, was: {was}, named: {}, fields: [{}] ),",
+                    q(&v.name),
+                    q(&v.doc),
+                    v.named,
+                    fs.join(", ")
                 );
             }
             let _ = writeln!(o, "            ],\n        ),");
@@ -651,11 +1090,43 @@ impl TypeTable {
                 )
             })
             .collect();
+        let enums: Vec<String> = self
+            .enums
+            .iter()
+            .map(|e| {
+                let vs: Vec<String> = e
+                    .variants
+                    .iter()
+                    .map(|v| {
+                        let fs: Vec<String> = v
+                            .fields
+                            .iter()
+                            .map(|(n, t)| format!("{{\"name\":{},\"ty\":{}}}", q(n), ty_json(t)))
+                            .collect();
+                        format!(
+                            "{{\"name\":{},\"doc\":{},\"was\":{},\"named\":{},\"fields\":[{}]}}",
+                            q(&v.name),
+                            q(&v.doc),
+                            v.was.as_deref().map_or("null".to_string(), q),
+                            v.named,
+                            fs.join(",")
+                        )
+                    })
+                    .collect();
+                format!(
+                    "{{\"name\":{},\"doc\":{},\"variants\":[{}]}}",
+                    q(&e.name),
+                    q(&e.doc),
+                    vs.join(",")
+                )
+            })
+            .collect();
         format!(
-            "{{\"version\":{},\"module\":{},\"types\":[{}],\"fns\":[{}]}}",
+            "{{\"version\":{},\"module\":{},\"types\":[{}],\"enums\":[{}],\"fns\":[{}]}}",
             self.version,
             q(&self.module),
             types.join(","),
+            enums.join(","),
             fns.join(",")
         )
     }
@@ -698,6 +1169,68 @@ impl TypeTable {
                 )
             }
             (TypeRef::Option(t), Value::Some(x)) => format!("Some({})", self.write_value(t, x)),
+            (TypeRef::Entity, Value::Str(p)) => format!("Ref({})", q(p)),
+            (TypeRef::Tuple(ts), Value::Tuple(xs)) => format!(
+                "({})",
+                ts.iter()
+                    .zip(xs)
+                    .map(|(t, x)| self.write_value(t, x))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            (TypeRef::Set(t), Value::Set(xs)) => {
+                let mut items: Vec<String> = xs.iter().map(|x| self.write_value(t, x)).collect();
+                items.sort();
+                format!("[{}]", items.join(", "))
+            }
+            (TypeRef::Map(kt, vt), Value::Map(kv)) => {
+                // sorted by key on write, so a scene diff is stable
+                let mut items: Vec<(String, String)> = kv
+                    .iter()
+                    .map(|(k, x)| (self.write_value(kt, k), self.write_value(vt, x)))
+                    .collect();
+                items.sort();
+                format!(
+                    "{{{}}}",
+                    items
+                        .iter()
+                        .map(|(k, x)| format!("{k}: {x}"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            }
+            (
+                TypeRef::Enum(n),
+                Value::Enum {
+                    variant,
+                    fields,
+                    named,
+                },
+            ) => {
+                let Some(vd) = self
+                    .find_enum(n)
+                    .and_then(|e| e.variants.iter().find(|x| x.name == *variant))
+                else {
+                    return v.to_ron();
+                };
+                if fields.is_empty() {
+                    return variant.clone();
+                }
+                let parts: Vec<String> = vd
+                    .fields
+                    .iter()
+                    .zip(fields)
+                    .map(|((fname, ft), (_, fv))| {
+                        let body = self.write_value(ft, fv);
+                        if *named {
+                            format!("{fname}: {body}")
+                        } else {
+                            body
+                        }
+                    })
+                    .collect();
+                format!("{variant}({})", parts.join(", "))
+            }
             _ => v.to_ron(),
         }
     }
@@ -738,6 +1271,8 @@ enum Tok {
     Close,
     LBr,
     RBr,
+    LBrace,
+    RBrace,
     Colon,
     Comma,
     Str(String),
@@ -772,6 +1307,14 @@ fn ron_tokens(s: &str) -> Result<Vec<Tok>, String> {
             }
             ']' => {
                 out.push(Tok::RBr);
+                i += 1;
+            }
+            '{' => {
+                out.push(Tok::LBrace);
+                i += 1;
+            }
+            '}' => {
+                out.push(Tok::RBrace);
                 i += 1;
             }
             ':' => {
@@ -1013,7 +1556,201 @@ impl RonParser<'_> {
                 Value::Struct(out)
             }
             TypeRef::Unit => return Err("`()` has no value".into()),
+            TypeRef::Entity => match self.peek().cloned() {
+                Some(Tok::Ident(i)) if i == "Ref" => {
+                    self.at += 1;
+                    self.expect(&Tok::Open, "`(`")?;
+                    let Some(Tok::Str(p)) = self.peek().cloned() else {
+                        return Err("expected the id path of the entity".into());
+                    };
+                    self.at += 1;
+                    self.expect(&Tok::Close, "`)`")?;
+                    Value::Str(p)
+                }
+                _ => return Err("expected `Ref(\"path\")`".into()),
+            },
+            TypeRef::Tuple(ts) => {
+                self.expect(&Tok::Open, "`(`")?;
+                let mut xs = Vec::new();
+                for (i, t) in ts.iter().enumerate() {
+                    if i > 0 {
+                        self.expect(&Tok::Comma, "`,`")?;
+                    }
+                    xs.push(self.value(t, None)?);
+                }
+                self.eat(&Tok::Comma);
+                self.expect(&Tok::Close, "`)` to close the tuple")?;
+                Value::Tuple(xs)
+            }
+            TypeRef::Set(t) => {
+                self.expect(&Tok::LBr, "`[`")?;
+                let mut xs: Vec<Value> = Vec::new();
+                while !self.eat(&Tok::RBr) {
+                    if self.at >= self.toks.len() {
+                        return Err("unclosed `[`".into());
+                    }
+                    let v = self.value(t, None)?;
+                    if !xs.contains(&v) {
+                        xs.push(v);
+                    }
+                    self.eat(&Tok::Comma);
+                }
+                Value::Set(xs)
+            }
+            TypeRef::Map(kt, vt) => {
+                self.expect(&Tok::LBrace, "`{`")?;
+                let mut kv: Vec<(Value, Value)> = Vec::new();
+                while !self.eat(&Tok::RBrace) {
+                    if self.at >= self.toks.len() {
+                        return Err("unclosed `{`".into());
+                    }
+                    let k = self.value(kt, None)?;
+                    self.expect(&Tok::Colon, "`:`")?;
+                    let v = self.value(vt, None)?;
+                    match kv.iter().position(|(x, _)| *x == k) {
+                        Some(i) => kv[i].1 = v,
+                        None => kv.push((k, v)),
+                    }
+                    self.eat(&Tok::Comma);
+                }
+                Value::Map(kv)
+            }
+            TypeRef::Enum(n) => {
+                let desc = self
+                    .table
+                    .find_enum(n)
+                    .ok_or_else(|| format!("unknown enum `{n}`"))?
+                    .clone();
+                let Some(Tok::Ident(vname)) = self.peek().cloned() else {
+                    return Err(format!("expected a variant of `{n}`"));
+                };
+                self.at += 1;
+                let vd = desc
+                    .variants
+                    .iter()
+                    .find(|v| v.name == vname)
+                    .or_else(|| {
+                        // a renamed variant still loads through its `@was` name
+                        desc.variants
+                            .iter()
+                            .find(|v| v.was.as_deref() == Some(vname.as_str()))
+                    })
+                    .ok_or_else(|| {
+                        let names: Vec<&str> =
+                            desc.variants.iter().map(|v| v.name.as_str()).collect();
+                        format!(
+                            "`{n}` has no variant `{vname}` (the variants are: {})",
+                            names.join(", ")
+                        )
+                    })?;
+                let mut fields: Vec<(String, Value)> = Vec::new();
+                if self.eat(&Tok::Open) {
+                    let mut idx = 0usize;
+                    while !self.eat(&Tok::Close) {
+                        if self.at >= self.toks.len() {
+                            return Err("unclosed `(`".into());
+                        }
+                        // `name: value` for a named field, `value` for a positional one
+                        let named = matches!(
+                            (self.toks.get(self.at), self.toks.get(self.at + 1)),
+                            (Some(Tok::Ident(_)), Some(Tok::Colon))
+                        );
+                        let (fname, fty) = if named {
+                            let Some(Tok::Ident(fname)) = self.peek().cloned() else {
+                                unreachable!()
+                            };
+                            self.at += 2;
+                            let (_, t) = vd
+                                .fields
+                                .iter()
+                                .find(|(x, _)| *x == fname)
+                                .ok_or_else(|| format!("`{vname}` has no field `{fname}`"))?;
+                            (fname, t.clone())
+                        } else {
+                            let (fname, t) = vd.fields.get(idx).ok_or_else(|| {
+                                format!("`{vname}` has only {} field(s)", vd.fields.len())
+                            })?;
+                            (fname.clone(), t.clone())
+                        };
+                        idx += 1;
+                        let v = self.value(&fty, None)?;
+                        fields.retain(|(k, _)| *k != fname);
+                        fields.push((fname, v));
+                        self.eat(&Tok::Comma);
+                    }
+                }
+                // every field of the variant, in declaration order
+                let mut ordered = Vec::new();
+                for (fname, _) in &vd.fields {
+                    match fields.iter().position(|(k, _)| k == fname) {
+                        Some(i) => ordered.push(fields.remove(i)),
+                        None => {
+                            return Err(format!("`{}::{}` needs the field `{fname}`", n, vd.name));
+                        }
+                    }
+                }
+                Value::Enum {
+                    variant: vd.name.clone(),
+                    fields: ordered,
+                    named: vd.named,
+                }
+            }
+            TypeRef::Curve => {
+                self.expect_ident("Curve")?;
+                self.expect(&Tok::Open, "`(`")?;
+                self.expect_ident("keys")?;
+                self.expect(&Tok::Colon, "`:`")?;
+                self.expect(&Tok::LBr, "`[`")?;
+                let mut ks = Vec::new();
+                while !self.eat(&Tok::RBr) {
+                    if self.at >= self.toks.len() {
+                        return Err("unclosed `[`".into());
+                    }
+                    let kv = self.numbers(2)?;
+                    ks.push((kv[0], kv[1]));
+                    self.eat(&Tok::Comma);
+                }
+                self.eat(&Tok::Comma);
+                self.expect(&Tok::Close, "`)`")?;
+                Value::Curve(ks)
+            }
+            TypeRef::Gradient => {
+                self.expect_ident("Gradient")?;
+                self.expect(&Tok::Open, "`(`")?;
+                self.expect_ident("stops")?;
+                self.expect(&Tok::Colon, "`:`")?;
+                self.expect(&Tok::LBr, "`[`")?;
+                let mut ss = Vec::new();
+                while !self.eat(&Tok::RBr) {
+                    if self.at >= self.toks.len() {
+                        return Err("unclosed `[`".into());
+                    }
+                    self.expect(&Tok::Open, "`(`")?;
+                    let t = self.number()?;
+                    self.expect(&Tok::Comma, "`,`")?;
+                    let Value::Color(c) = self.value(&TypeRef::Color, None)? else {
+                        return Err("expected a colour".into());
+                    };
+                    self.eat(&Tok::Comma);
+                    self.expect(&Tok::Close, "`)`")?;
+                    ss.push((t, c));
+                    self.eat(&Tok::Comma);
+                }
+                self.eat(&Tok::Comma);
+                self.expect(&Tok::Close, "`)`")?;
+                Value::Gradient(ss)
+            }
         })
+    }
+
+    fn expect_ident(&mut self, name: &str) -> Result<(), String> {
+        match self.peek() {
+            Some(Tok::Ident(i)) if i == name => {
+                self.at += 1;
+                Ok(())
+            }
+            _ => Err(format!("expected `{name}`")),
+        }
     }
 }
 

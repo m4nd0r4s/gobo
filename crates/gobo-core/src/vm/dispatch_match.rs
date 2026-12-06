@@ -158,7 +158,7 @@ pub(super) unsafe fn run(vm: &mut Vm, ctx: *mut (), func: usize) -> Result<(), T
                     *rcb = v;
                     pop_frame!();
                 }
-                Op::Unreachable => trap!(Trap::Unreachable),
+                Op::Unreachable => trap!(Trap::from_fail(a_of(ins))),
                 rc_pat!() => {
                     let rcb = r_base.add(rb);
                     if let Err(t) = exec_rc(op, p, rcb, rcb.add((*f).rc_locals as usize), ins, f) {

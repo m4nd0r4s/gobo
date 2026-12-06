@@ -252,7 +252,7 @@ unsafe fn h_unreachable(
     fuel: i64,
     _ctx: *mut (),
 ) -> Res {
-    fail!(vm, pc, fuel, Trap::Unreachable)
+    fail!(vm, pc, fuel, Trap::from_fail(unsafe { a_of(*pc) }))
 }
 
 static HANDLERS: [H; 256] = {
