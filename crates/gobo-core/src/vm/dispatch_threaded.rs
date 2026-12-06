@@ -140,11 +140,16 @@ unsafe fn h_call(vm: &mut Vm, pc: *const u32, p: *mut u64, mut fuel: i64, ctx: *
         let a = a_of(ins);
         let npb = vm.pbase + a;
         let nrb = vm.rb + (*f).rc_locals as usize;
-        if vm.frames.len() >= vm.max_depth
-            || npb + (*cf).prim_regs as usize > vm.p_cap
-            || nrb + (*cf).rc_regs as usize > vm.r_cap
-        {
+        let (need_p, need_r) = (npb + (*cf).prim_regs as usize, nrb + (*cf).rc_regs as usize);
+        if vm.frames.len() >= vm.max_depth {
             fail!(vm, pc, fuel, Trap::StackOverflow);
+        }
+        let mut p = p;
+        if need_p > vm.p_cap || need_r > vm.r_cap {
+            if !vm.grow(need_p, need_r) {
+                fail!(vm, pc, fuel, Trap::StackOverflow);
+            }
+            p = vm.p_ptr.add(vm.pbase); // the caller's frame moved
         }
         vm.frames.push(Frame {
             ret_pc: pc.add(1),

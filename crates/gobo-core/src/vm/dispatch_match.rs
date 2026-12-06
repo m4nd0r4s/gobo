@@ -7,8 +7,8 @@ pub(super) unsafe fn run(vm: &mut Vm, ctx: *mut (), func: usize) -> Result<(), T
     unsafe {
         let rt = vm.rt.as_ptr();
         let host = vm.host.as_ptr();
-        let r_base = vm.r_ptr;
-        let (p_cap, r_cap, max_depth) = (vm.p_cap, vm.r_cap, vm.max_depth);
+        let mut r_base = vm.r_ptr;
+        let max_depth = vm.max_depth;
         let mut f = rt.add(func);
         let mut pc = (*f).code;
         let mut p = vm.p_ptr;
@@ -50,6 +50,7 @@ pub(super) unsafe fn run(vm: &mut Vm, ctx: *mut (), func: usize) -> Result<(), T
                 pbase = fr.pbase as usize;
                 rb = fr.rbase as usize;
                 p = vm.p_ptr.add(pbase);
+                r_base = vm.r_ptr; // a deeper call may have grown (moved) the stacks
             }};
         }
 
@@ -92,11 +93,17 @@ pub(super) unsafe fn run(vm: &mut Vm, ctx: *mut (), func: usize) -> Result<(), T
                     let a = a_of(ins);
                     let npb = pbase + a;
                     let nrb = rb + (*f).rc_locals as usize;
-                    if vm.frames.len() >= max_depth
-                        || npb + (*cf).prim_regs as usize > p_cap
-                        || nrb + (*cf).rc_regs as usize > r_cap
-                    {
+                    let (need_p, need_r) =
+                        (npb + (*cf).prim_regs as usize, nrb + (*cf).rc_regs as usize);
+                    if vm.frames.len() >= max_depth {
                         trap!(Trap::StackOverflow);
+                    }
+                    if need_p > vm.p_cap || need_r > vm.r_cap {
+                        if !vm.grow(need_p, need_r) {
+                            trap!(Trap::StackOverflow);
+                        }
+                        p = vm.p_ptr.add(pbase); // the caller's frame moved
+                        r_base = vm.r_ptr;
                     }
                     vm.frames.push(Frame {
                         ret_pc: pc.add(1),

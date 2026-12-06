@@ -460,3 +460,74 @@ fn lists_are_released_on_return_trap_and_drop() {
         assert_eq!(live_lists(), before);
     }
 }
+
+/// Threaded dispatch is a chain of tail calls. If LLVM stopped turning them into jumps, a long
+/// loop would overflow the native stack; this runs 50 million iterations (~200 million ops).
+#[cfg(not(debug_assertions))]
+#[test]
+fn threaded_dispatch_does_not_grow_the_native_stack() {
+    let src = "fn spin(n: int) -> int { var i = 0\n while i < n { i += 1 }\n i }\nfn deep(n: int) -> int { if n == 0 { 0 } else { 1 + deep(n - 1) } }";
+    let mut vm = vm_for(
+        src,
+        &[],
+        Limits {
+            fuel: i64::MAX,
+            ..Limits::default()
+        },
+    );
+    vm.set_dispatch(Dispatch::Threaded);
+    let (spin, deep) = (
+        vm.program().func_index("spin").unwrap(),
+        vm.program().func_index("deep").unwrap(),
+    );
+    let mut ret = [0u64];
+    unsafe {
+        vm.call(std::ptr::null_mut(), spin, &[50_000_000], &mut ret)
+            .unwrap();
+        assert_eq!(ret[0], 50_000_000);
+        vm.call(std::ptr::null_mut(), deep, &[3000], &mut ret)
+            .unwrap();
+        assert_eq!(ret[0], 3000);
+    }
+}
+
+#[test]
+fn stacks_grow_on_demand_while_frames_hold_lists() {
+    use gobo_core::vm::live_lists;
+    let before = live_lists();
+    // 300 nested frames, each with a live list local and a list argument: both stacks must grow
+    // well past their initial sizes while earlier frames keep (moved) pointers into them
+    let src = "fn rec(xs: [int], n: int) -> int {\n if n == 0 { xs.len() } else {\n let ys = [n, n]\n let r = rec(xs, n - 1)\n r + ys.len() - 2\n }\n}\n\
+               fn f(n: int) -> int { let a = [1, 2, 3]\n rec(a, n) }";
+    for d in dispatchers() {
+        let mut vm = vm_for(src, &[], Limits::default());
+        vm.set_dispatch(d);
+        let id = vm.program().func_index("f").unwrap();
+        let mut ret = [0u64];
+        unsafe { vm.call(std::ptr::null_mut(), id, &[300], &mut ret).unwrap() };
+        assert_eq!(ret[0], 3);
+        assert!(
+            vm.stack_bytes() > 4096 + 512,
+            "the stacks should have grown"
+        );
+        assert_eq!(live_lists(), before);
+        // and a limit is a trap, not a crash
+        let mut small = vm_for(
+            src,
+            &[],
+            Limits {
+                prim_slots: 256,
+                rc_slots: 64,
+                ..Limits::default()
+            },
+        );
+        small.set_dispatch(d);
+        let e = unsafe {
+            small
+                .call(std::ptr::null_mut(), id, &[300], &mut ret)
+                .unwrap_err()
+        };
+        assert_eq!(e.trap(), Some(Trap::StackOverflow));
+        assert_eq!(live_lists(), before, "the trap released every list");
+    }
+}

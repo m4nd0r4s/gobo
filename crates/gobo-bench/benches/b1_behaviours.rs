@@ -86,16 +86,18 @@ fn main() {
             let mut data2 = arena(n);
             let vm = rt.vm_mut();
             let t_each = measure(3, 31, || {
-                for inst in data2.chunks_exact_mut(STRIDE) {
-                    let mut args = [0u64; STRIDE + 1];
-                    args[..STRIDE].copy_from_slice(inst);
-                    args[STRIDE] = dt[0];
-                    // the function returns `()`: the instance comes back in the argument slots
+                for inst in data2.as_chunks_mut::<STRIDE>().0 {
+                    // one VM entry per instance: copy in, run, copy out
                     unsafe {
-                        vm.call_batch(&mut w as *mut World as *mut (), fid, inst, STRIDE, &dt)
-                            .unwrap()
+                        vm.call_batch(
+                            &mut w as *mut World as *mut (),
+                            fid,
+                            &mut inst[..],
+                            STRIDE,
+                            &dt,
+                        )
+                        .unwrap()
                     };
-                    std::hint::black_box(&args);
                 }
             })
             .min;

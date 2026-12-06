@@ -75,7 +75,7 @@ pub struct Limits {
     /// Fuel for one entry (`call`, or one instance of a batch).
     pub fuel: i64,
     pub max_depth: usize,
-    /// Capacity in slots of the prim and rc stacks (allocated zeroed and lazily committed).
+    /// Maximum size in slots of the prim and rc stacks (they start small and grow on demand).
     pub prim_slots: usize,
     pub rc_slots: usize,
 }
@@ -113,13 +113,17 @@ pub struct Vm {
     pub(crate) prog: Arc<Program>,
     pub(crate) rt: Vec<FuncRt>,
     pub(crate) host: Vec<HostFn>,
-    // the stacks; the Vecs own the memory, the raw pointers never change
-    _p: Vec<u64>,
-    _r: Vec<usize>,
+    // The stacks grow on demand (doubling, up to the limits). `p_ptr`/`r_ptr` always point at the
+    // current buffers; code that caches them must refresh after a call (see `grow`).
+    p: Vec<u64>,
+    r: Vec<usize>,
     pub(crate) p_ptr: *mut u64,
     pub(crate) r_ptr: *mut usize,
+    /// Current length of `p` / `r` in slots.
     pub(crate) p_cap: usize,
     pub(crate) r_cap: usize,
+    p_max: usize,
+    r_max: usize,
     pub(crate) frames: Vec<Frame>,
     pub(crate) max_depth: usize,
     limits: Limits,
@@ -242,21 +246,23 @@ impl Vm {
                 rc_regs: f.rc_regs as u32,
             })
             .collect();
-        // `vec![0; n]` is a calloc: the pages are committed lazily, so an idle VM stays small
-        let mut p = vec![0u64; limits.prim_slots];
-        let mut r = vec![0usize; limits.rc_slots];
+        // start small: an idle VM costs a few KiB; the stacks double when a call needs more
+        let mut p = vec![0u64; 512.min(limits.prim_slots)];
+        let mut r = vec![0usize; 64.min(limits.rc_slots)];
         let (p_ptr, r_ptr) = (p.as_mut_ptr(), r.as_mut_ptr());
         Ok(Vm {
             prog,
             rt,
             host,
-            _p: p,
-            _r: r,
+            p_cap: p.len(),
+            r_cap: r.len(),
+            p,
+            r,
             p_ptr,
             r_ptr,
-            p_cap: limits.prim_slots,
-            r_cap: limits.rc_slots,
-            frames: Vec::with_capacity(limits.max_depth),
+            p_max: limits.prim_slots,
+            r_max: limits.rc_slots,
+            frames: Vec::with_capacity(64),
             max_depth: limits.max_depth,
             limits,
             fuel: 0,
@@ -328,6 +334,7 @@ impl Vm {
         ret: &mut [u64],
     ) -> Result<(), ScriptError> {
         self.check_entry(func, args.len(), ret.len())?;
+        self.reserve_entry(func)?;
         unsafe {
             std::ptr::copy_nonoverlapping(args.as_ptr(), self.p_ptr, args.len());
             self.enter(ctx, func)?;
@@ -367,14 +374,50 @@ impl Vm {
         Ok(())
     }
 
+    /// Grow the stacks (if needed) so that `func`'s own frame fits.
+    fn reserve_entry(&mut self, func: u32) -> Result<(), ScriptError> {
+        let f = &self.rt[func as usize];
+        let (need_p, need_r) = (f.prim_regs as usize, f.rc_regs as usize);
+        if self.grow(need_p, need_r) {
+            Ok(())
+        } else {
+            Err(ScriptError {
+                kind: ErrorKind::Trap(Trap::StackOverflow),
+                frames: vec![],
+            })
+        }
+    }
+
+    /// Make room for `need_p` prim slots and `need_r` rc slots. Returns `false` past the limits.
+    /// May move the stacks: every cached `p`/`r` pointer is stale afterwards.
+    #[cold]
+    pub(crate) fn grow(&mut self, need_p: usize, need_r: usize) -> bool {
+        if need_p > self.p_cap {
+            if need_p > self.p_max {
+                return false;
+            }
+            let new = (self.p_cap * 2).max(need_p).min(self.p_max);
+            self.p.resize(new, 0);
+            self.p_ptr = self.p.as_mut_ptr();
+            self.p_cap = new;
+        }
+        if need_r > self.r_cap {
+            if need_r > self.r_max {
+                return false;
+            }
+            let new = (self.r_cap * 2).max(need_r).min(self.r_max);
+            self.r.resize(new, 0);
+            self.r_ptr = self.r.as_mut_ptr();
+            self.r_cap = new;
+        }
+        true
+    }
+
     /// Enter `func` with its arguments already in the prim stack.
     #[inline]
     unsafe fn enter(&mut self, ctx: *mut (), func: u32) -> Result<(), ScriptError> {
         unsafe {
             let f = self.rt.as_ptr().add(func as usize);
-            if (*f).prim_regs as usize > self.p_cap || (*f).rc_regs as usize > self.r_cap {
-                return Err(self.error(Trap::StackOverflow, f, (*f).code));
-            }
             self.frames.set_len(0);
             self.fuel = self.limits.fuel;
             self.cur = f;
@@ -428,8 +471,8 @@ impl Vm {
         self.rt.len() * std::mem::size_of::<FuncRt>()
             + self.frames.capacity() * std::mem::size_of::<Frame>()
     }
-    /// Bytes reserved (virtual) for the two stacks.
-    pub fn reserved_stack_bytes(&self) -> usize {
+    /// Bytes currently allocated for the two stacks.
+    pub fn stack_bytes(&self) -> usize {
         self.p_cap * 8 + self.r_cap * 8
     }
 }
