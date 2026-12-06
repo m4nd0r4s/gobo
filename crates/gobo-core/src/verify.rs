@@ -180,6 +180,15 @@ pub fn verify(p: &Program) -> Result<(), VerifyError> {
                         return Err(fail(pc, "Call: too many rc parameters".into()));
                     }
                 }
+                Op::CallClosure => {
+                    // the callee is only known at run time: the argument area must fit the
+                    // frame, `b` is the closure's rc register and `c` its type
+                    prim(a, 0)?;
+                    rc(b)?;
+                    if c >= p.tab.n_fns() {
+                        return Err(fail(pc, "CallClosure: unknown closure type".into()));
+                    }
+                }
                 Op::CallHost => {
                     let Some(h) = p.host.get(bx_of(ins)) else {
                         return Err(fail(

@@ -8,7 +8,7 @@
 use super::obj::sweep;
 use super::ops::*;
 use super::rc_ops::*;
-use super::{Frame, Trap, Vm};
+use super::{Frame, FuncRt, Trap, Vm};
 use crate::bytecode::*;
 
 type Res = Result<(), Trap>;
@@ -155,15 +155,20 @@ unsafe fn h_jmpnotnull(
     }
 }
 
-unsafe fn h_call(vm: &mut Vm, pc: *const u32, p: *mut u64, mut fuel: i64, ctx: *mut ()) -> Res {
+/// Enter `cf` with its arguments built at the caller's register `a` (shared by `Call` and
+/// `CallClosure`; inlined so the dispatch stays a tail call).
+#[inline(always)]
+unsafe fn enter_call(
+    vm: &mut Vm,
+    pc: *const u32,
+    p: *mut u64,
+    fuel: i64,
+    ctx: *mut (),
+    cf: *const FuncRt,
+) -> Res {
     unsafe {
         let ins = *pc;
-        fuel -= 1;
-        if fuel < 0 {
-            fail!(vm, pc, fuel, Trap::OutOfFuel);
-        }
         let f = vm.cur;
-        let cf = vm.rt.as_ptr().add(bx_of(ins));
         let a = a_of(ins);
         let npb = vm.pbase + a;
         let nrb = vm.rb + (*f).rc_locals as usize;
@@ -188,6 +193,52 @@ unsafe fn h_call(vm: &mut Vm, pc: *const u32, p: *mut u64, mut fuel: i64, ctx: *
         vm.rb = nrb;
         vm.cur = cf;
         dispatch!(vm, (*cf).code, p.add(a), fuel, ctx)
+    }
+}
+
+unsafe fn h_call(vm: &mut Vm, pc: *const u32, p: *mut u64, mut fuel: i64, ctx: *mut ()) -> Res {
+    unsafe {
+        let ins = *pc;
+        fuel -= 1;
+        if fuel < 0 {
+            fail!(vm, pc, fuel, Trap::OutOfFuel);
+        }
+        let cf = vm.rt.as_ptr().add(bx_of(ins));
+        enter_call(vm, pc, p, fuel, ctx, cf)
+    }
+}
+
+unsafe fn h_callclosure(
+    vm: &mut Vm,
+    pc: *const u32,
+    p: *mut u64,
+    mut fuel: i64,
+    ctx: *mut (),
+) -> Res {
+    unsafe {
+        use super::obj::{KIND_STRUCT, ObjHeader, kind_of, nprim_of, nrc_of, words};
+        let ins = *pc;
+        fuel -= 1;
+        if fuel < 0 {
+            fail!(vm, pc, fuel, Trap::OutOfFuel);
+        }
+        let clo = *vm.r_ptr.add(vm.rb + b_of(ins)) as *mut ObjHeader;
+        if clo.is_null() || kind_of(clo) != KIND_STRUCT {
+            fail!(vm, pc, fuel, Trap::BadObject);
+        }
+        let meta = (*clo).meta;
+        if nprim_of(meta) == 0 {
+            fail!(vm, pc, fuel, Trap::BadObject);
+        }
+        let fid = *words(clo).add(nrc_of(meta)) as usize;
+        if fid >= vm.rt.len() {
+            fail!(vm, pc, fuel, Trap::BadObject);
+        }
+        let cf = vm.rt.as_ptr().add(fid);
+        if (*cf).sig != c_of(ins) as u32 {
+            fail!(vm, pc, fuel, Trap::BadObject);
+        }
+        enter_call(vm, pc, p, fuel, ctx, cf)
     }
 }
 
@@ -280,6 +331,7 @@ static HANDLERS: [H; 256] = {
     t[Op::JmpNotNull as usize] = h_jmpnotnull;
     t[Op::Call as usize] = h_call;
     t[Op::CallHost as usize] = h_callhost;
+    t[Op::CallClosure as usize] = h_callclosure;
     t[Op::Ret as usize] = h_ret;
     t[Op::RetRc as usize] = h_retrc;
     t[Op::Unreachable as usize] = h_unreachable;

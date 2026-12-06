@@ -277,6 +277,7 @@ fn rand_func(rng: &mut Rng, name: &str, nfuncs: usize) -> Function {
         rc_params: 0,
         rc_locals: RC_LOCALS,
         rc_regs: RC_LOCALS + 4,
+        closure_sig: None,
     }
 }
 

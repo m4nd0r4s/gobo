@@ -348,6 +348,7 @@ fn tiny(code: Vec<u32>, prim: u16) -> Program {
             rc_params: 0,
             rc_locals: 0,
             rc_regs: 4,
+            closure_sig: None,
         }],
         host: vec![],
         structs: vec![],

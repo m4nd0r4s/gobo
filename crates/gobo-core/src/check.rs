@@ -7,6 +7,8 @@ use gobo_syntax::ast::{self, BinOp, ExprKind, UnOp};
 use gobo_syntax::{Diagnostic, Span};
 use std::collections::HashMap;
 
+mod closure;
+mod generic;
 mod pat;
 
 /// Options of the checker.
@@ -42,6 +44,7 @@ pub fn check_with(
         pending_validators: Vec::new(),
         prelude_structs: 0,
         prelude_fns: 0,
+        prelude_fn_items: 0,
         host,
         structs: Vec::new(),
         tab: TyTable::default(),
@@ -56,11 +59,19 @@ pub fn check_with(
         fn_sigs: Vec::new(),
         fn_ids: HashMap::new(),
         tparams: Vec::new(),
+        generic_fns: HashMap::new(),
+        pending_inst: Vec::new(),
+        traits: HashMap::new(),
+        impls: std::collections::HashSet::new(),
         diags: Vec::new(),
         locals: Vec::new(),
         decl_spans: Vec::new(),
         scope: Vec::new(),
         ret: Ty::Unit,
+        caps: Vec::new(),
+        ctxs: Vec::new(),
+        extra_fns: Vec::new(),
+        closure_count: 0,
     };
     let fns = cx.run(module);
     if cx.diags.is_empty() {
@@ -79,6 +90,9 @@ pub fn check_with(
     }
 }
 
+/// A generic instance waiting for its body: function id, declaration, type arguments.
+type PendingInstance = (u32, ast::FnDecl, Vec<(String, Ty)>);
+
 /// `(name, type, span)` of the fields of one struct, before layout.
 type FieldTys = Vec<(String, Ty, Span)>;
 
@@ -95,6 +109,8 @@ struct Checker<'h> {
     pending_validators: Vec<(u32, String)>,
     prelude_structs: usize,
     prelude_fns: usize,
+    /// How many `fn` items (generic or not) the prelude contributes.
+    prelude_fn_items: usize,
     host: &'h [HostSig],
     structs: Vec<StructInfo>,
     tab: TyTable,
@@ -113,12 +129,42 @@ struct Checker<'h> {
     fn_ids: HashMap<String, u32>,
     /// Type parameters of the generic function being instantiated: name -> concrete type.
     tparams: Vec<(String, Ty)>,
+    /// Generic functions by name (instantiated per call), the instances waiting for a body,
+    /// declared traits and the `(trait, type)` pairs that have an `impl`.
+    generic_fns: HashMap<String, ast::FnDecl>,
+    pending_inst: Vec<PendingInstance>,
+    traits: HashMap<String, ast::TraitDecl>,
+    impls: std::collections::HashSet<(String, String)>,
     diags: Vec<Diagnostic>,
     // current function
     locals: Vec<Local>,
     decl_spans: Vec<Span>,
     scope: Vec<(String, LocalId)>,
     ret: Ty,
+    /// The values the closure being checked captured: `(name, outer local, local inside)`.
+    caps: Vec<Capture>,
+    /// The state of the enclosing functions while a closure body is checked.
+    ctxs: Vec<FnCtx>,
+    /// Bodies of the closures met so far, with their function ids.
+    extra_fns: Vec<(u32, HirFn)>,
+    closure_count: u32,
+}
+
+/// A value a closure captured (by value, when the closure was created).
+struct Capture {
+    name: String,
+    outer: LocalId,
+    inner: LocalId,
+}
+
+/// The per-function state of the checker, saved while a closure body is checked.
+#[derive(Default)]
+struct FnCtx {
+    locals: Vec<Local>,
+    decl_spans: Vec<Span>,
+    scope: Vec<(String, LocalId)>,
+    ret: Option<Ty>,
+    caps: Vec<Capture>,
 }
 
 fn hx(ty: Ty, kind: HKind, span: Span) -> HExpr {
@@ -178,7 +224,12 @@ impl Checker<'_> {
         for it in m.items.iter().take(self.opts.prelude_items) {
             match it {
                 ast::Item::Struct(_) => self.prelude_structs += 1,
-                ast::Item::Fn(_) => self.prelude_fns += 1,
+                ast::Item::Fn(f) => {
+                    self.prelude_fn_items += 1;
+                    if f.generics.is_empty() {
+                        self.prelude_fns += 1;
+                    }
+                }
                 _ => {}
             }
         }
@@ -385,6 +436,59 @@ impl Checker<'_> {
         // `validate T(self) -> [Problem] { .. }` is the function `validate$T(self: T)`
         let synth = self.validator_fns(m);
         fn_decls.extend(synth.iter());
+        // methods of `impl` blocks are the functions `Type::method`
+        let impl_fns = self.collect_impls(m);
+        fn_decls.extend(impl_fns.iter());
+        // `test "name" { .. }` is the function `test$name`
+        let test_fns: Vec<ast::FnDecl> = m
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                ast::Item::Test(t) => Some(ast::FnDecl {
+                    name: ast::Ident {
+                        name: format!("test${}", t.name),
+                        span: t.span,
+                    },
+                    generics: Vec::new(),
+                    has_body: true,
+                    params: Vec::new(),
+                    ret: None,
+                    body: t.body.clone(),
+                    span: t.span,
+                    attrs: Vec::new(),
+                    doc: String::new(),
+                }),
+                _ => None,
+            })
+            .collect();
+        fn_decls.extend(test_fns.iter());
+        // generic functions are instantiated at their calls
+        let mut item_ix = 0usize;
+        let prelude_items = self.prelude_fn_items;
+        let mut from_prelude = std::collections::HashSet::new();
+        fn_decls.retain(|f| {
+            let in_prelude = item_ix < prelude_items;
+            item_ix += 1;
+            if f.generics.is_empty() {
+                return true;
+            }
+            // a module may define a generic function with the name of a prelude one
+            if self.generic_fns.contains_key(&f.name.name)
+                && !(from_prelude.contains(&f.name.name) && !in_prelude)
+            {
+                self.diags.push(Diagnostic::error(
+                    "E0120",
+                    format!("function `{}` is defined twice", f.name.name),
+                    f.name.span,
+                ));
+            } else {
+                if in_prelude {
+                    from_prelude.insert(f.name.name.clone());
+                }
+                self.generic_fns.insert(f.name.name.clone(), (*f).clone());
+            }
+            false
+        });
         let mut sig_of_decl = Vec::new();
         for f in &fn_decls {
             let params: Vec<(Ty, bool)> = f
@@ -451,11 +555,37 @@ impl Checker<'_> {
         let mut out: Vec<Option<HirFn>> = (0..self.fn_sigs.len()).map(|_| None).collect();
         for (f, id) in fn_decls.iter().zip(sig_of_decl) {
             let Some(id) = id else { continue };
-            out[id as usize] = Some(if self.opts.bodies {
+            let mut h = if self.opts.bodies {
                 self.fn_body(f, id)
             } else {
                 self.fn_stub(f, id)
-            });
+            };
+            if let Some(t) = f.name.name.strip_prefix("test$") {
+                h.attrs.test = true;
+                h.attrs.test_name = Some(t.to_string());
+            }
+            out[id as usize] = Some(h);
+        }
+        // generic instances (checking one may create more)
+        while let Some((id, decl, binds)) = self.pending_inst.pop() {
+            self.tparams = binds;
+            let h = if self.opts.bodies {
+                self.fn_body(&decl, id)
+            } else {
+                self.fn_stub(&decl, id)
+            };
+            self.tparams.clear();
+            if out.len() <= id as usize {
+                out.resize_with(id as usize + 1, || None);
+            }
+            out[id as usize] = Some(h);
+        }
+        if out.len() < self.fn_sigs.len() {
+            out.resize_with(self.fn_sigs.len(), || None);
+        }
+        // closure bodies
+        for (id, h) in std::mem::take(&mut self.extra_fns) {
+            out[id as usize] = Some(h);
         }
         out.into_iter().flatten().collect()
     }
@@ -946,6 +1076,7 @@ impl Checker<'_> {
             doc: f.doc.clone(),
             attrs: self.fn_attrs(&f.attrs),
             validate_of,
+            closure_sig: None,
         }
     }
 
@@ -1005,6 +1136,7 @@ impl Checker<'_> {
             doc: f.doc.clone(),
             attrs: self.fn_attrs(&f.attrs),
             validate_of,
+            closure_sig: None,
         }
     }
 
@@ -1651,12 +1783,40 @@ impl Checker<'_> {
         self.scope.push((name.to_string(), id));
         id
     }
-    fn lookup(&self, name: &str) -> Option<LocalId> {
-        self.scope
-            .iter()
-            .rev()
-            .find(|(n, _)| n == name)
-            .map(|(_, id)| *id)
+    /// Find a local by name. Inside a closure a name from an enclosing function is **captured**:
+    /// the closure gets its own local holding a copy of the value made when the closure is
+    /// created (closures capture by value).
+    fn lookup(&mut self, name: &str) -> Option<LocalId> {
+        if let Some((_, id)) = self.scope.iter().rev().find(|(n, _)| n == name) {
+            return Some(*id);
+        }
+        if let Some(c) = self.caps.iter().find(|c| c.name == name) {
+            return Some(c.inner);
+        }
+        let mut parent = self.ctxs.pop()?;
+        self.swap_ctx(&mut parent);
+        let found = self.lookup(name);
+        let ty = found.map(|id| self.locals[id as usize].ty);
+        self.swap_ctx(&mut parent);
+        self.ctxs.push(parent);
+        let (outer, ty) = (found?, ty?);
+        let inner = self.hidden(name, ty, false);
+        self.caps.push(Capture {
+            name: name.to_string(),
+            outer,
+            inner,
+        });
+        Some(inner)
+    }
+
+    /// Exchange the per-function state with `other`.
+    fn swap_ctx(&mut self, other: &mut FnCtx) {
+        std::mem::swap(&mut self.locals, &mut other.locals);
+        std::mem::swap(&mut self.decl_spans, &mut other.decl_spans);
+        std::mem::swap(&mut self.scope, &mut other.scope);
+        std::mem::swap(&mut self.caps, &mut other.caps);
+        let r = other.ret.replace(self.ret);
+        self.ret = r.unwrap_or(Ty::Unit);
     }
 
     // ---- diagnostics helpers ------------------------------------------------------------
@@ -1771,13 +1931,8 @@ impl Checker<'_> {
             ExprKind::Tuple(items) => self.tuple_expr(items, expect, span),
             ExprKind::Try(inner) => self.try_expr(inner, span),
             ExprKind::Match { scrut, arms } => self.match_expr(scrut, arms, expect, span),
-            ExprKind::Closure { .. } => {
-                self.err(Diagnostic::error(
-                    "E0190",
-                    "closures are not supported here yet",
-                    span,
-                ));
-                hx(Ty::Error, HKind::Error, span)
+            ExprKind::Closure { params, ret, body } => {
+                self.closure_expr(params, ret.as_ref(), body, expect, span)
             }
             ExprKind::Path(name) => match self.lookup(name) {
                 Some(id) => hx(self.locals[id as usize].ty, HKind::Local(id), span),
@@ -2612,6 +2767,19 @@ impl Checker<'_> {
         }
         let name = l.name.clone();
         let decl = self.decl_spans[p.root as usize];
+        if self.caps.iter().any(|c| c.inner == p.root) {
+            self.err(
+                Diagnostic::error(
+                    "E0199",
+                    format!("cannot {what} `{name}`: a closure captures it by value"),
+                    span,
+                )
+                .with_help(
+                    "the closure works on a copy; return the new value, or keep the state in a list or a struct passed in",
+                ),
+            );
+            return false;
+        }
         self.err(
             Diagnostic::error(
                 "E0110",
@@ -2831,14 +2999,29 @@ impl Checker<'_> {
         span: Span,
     ) -> HExpr {
         match &callee.kind {
-            ExprKind::Path(name) => self.call_named(name, callee.span, args, expect, span),
-            ExprKind::Field(base, m) => self.method(base, m, args, span),
+            ExprKind::Path(name) => {
+                // a local holding a closure shadows a function of the same name
+                if let Some(id) = self.lookup(name)
+                    && matches!(self.locals[id as usize].ty, Ty::Fn(_))
+                {
+                    let f = hx(self.locals[id as usize].ty, HKind::Local(id), callee.span);
+                    return self.call_value(f, args, span);
+                }
+                self.call_named(name, callee.span, args, expect, span)
+            }
+            ExprKind::Field(base, m) => self.method(base, m, args, expect, span),
             _ => {
-                self.err(Diagnostic::error(
-                    "E0112",
-                    "only named functions and methods can be called",
-                    callee.span,
-                ));
+                let f = self.expr(callee, None);
+                if matches!(f.ty, Ty::Fn(_)) {
+                    return self.call_value(f, args, span);
+                }
+                if f.ty != Ty::Error {
+                    self.err(Diagnostic::error(
+                        "E0112",
+                        "only named functions, methods and closures can be called",
+                        callee.span,
+                    ));
+                }
                 hx(Ty::Error, HKind::Error, span)
             }
         }
@@ -2873,8 +3056,9 @@ impl Checker<'_> {
         expect: Option<Ty>,
         span: Span,
     ) -> HExpr {
-        // `Enum::Variant(args)`
+        // `Enum::Variant(args)` (a function `Type::name` of the same spelling wins)
         if name.contains("::")
+            && !self.fn_ids.contains_key(name)
             && let Some(h) = self.variant_call(name, name_span, args, span)
         {
             return h;
@@ -2939,6 +3123,9 @@ impl Checker<'_> {
                 }
             }
             return hx(ret, HKind::Call(Callee::Fn(fid), hargs), span);
+        }
+        if let Some(decl) = self.generic_fns.get(name).cloned() {
+            return self.call_generic(&decl, args, expect, span);
         }
         // host function
         if let Some(hid) = self.host.iter().position(|h| h.name == name) {
@@ -3039,7 +3226,14 @@ impl Checker<'_> {
         hx(ret, HKind::Call(Callee::Intrinsic(which), hargs), span)
     }
 
-    fn method(&mut self, base: &ast::Expr, m: &ast::Ident, args: &[ast::Arg], span: Span) -> HExpr {
+    fn method(
+        &mut self,
+        base: &ast::Expr,
+        m: &ast::Ident,
+        args: &[ast::Arg],
+        expect: Option<Ty>,
+        span: Span,
+    ) -> HExpr {
         let b = self.expr(base, None);
         if let Ty::Enum(en) = b.ty
             && self.tab.enums[en as usize].result.is_some()
@@ -3057,6 +3251,20 @@ impl Checker<'_> {
         );
         if b.ty == Ty::Error {
             return hx(Ty::Error, HKind::Error, span);
+        }
+        if !known && let Some(h) = self.user_method(&b, base, m, args, expect, span) {
+            return h;
+        }
+        // `s.callback(x)` where `callback` is a field holding a closure
+        if !known
+            && let Ty::Struct(sid) = b.ty
+            && self.structs[sid as usize]
+                .fields
+                .iter()
+                .any(|f| f.name == m.name && matches!(f.ty, Ty::Fn(_)))
+        {
+            let f = self.field(b, m, span);
+            return self.call_value(f, args, span);
         }
         if !known {
             let n = self.ty_name(b.ty);

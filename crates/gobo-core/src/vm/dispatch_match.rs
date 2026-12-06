@@ -56,6 +56,38 @@ pub(super) unsafe fn run(vm: &mut Vm, ctx: *mut (), func: usize) -> Result<(), T
             }};
         }
 
+        macro_rules! enter_call {
+            ($cf:expr, $ins:expr) => {{
+                let cf = $cf;
+                let a = a_of($ins);
+                let npb = pbase + a;
+                let nrb = rb + (*f).rc_locals as usize;
+                let (need_p, need_r) =
+                    (npb + (*cf).prim_regs as usize, nrb + (*cf).rc_regs as usize);
+                if vm.frames.len() >= max_depth {
+                    trap!(Trap::StackOverflow);
+                }
+                if need_p > vm.p_cap || need_r > vm.r_cap {
+                    if !vm.grow(need_p, need_r) {
+                        trap!(Trap::StackOverflow);
+                    }
+                    p = vm.p_ptr.add(pbase); // the caller's frame moved
+                    r_base = vm.r_ptr;
+                }
+                vm.frames.push(Frame {
+                    ret_pc: pc.add(1),
+                    func: f,
+                    pbase: pbase as u32,
+                    rbase: rb as u32,
+                });
+                pbase = npb;
+                p = p.add(a);
+                rb = nrb;
+                f = cf;
+                pc = (*cf).code;
+            }};
+        }
+
         loop {
             let ins = *pc;
             let op: Op = std::mem::transmute::<u8, Op>(op_of(ins));
@@ -105,33 +137,27 @@ pub(super) unsafe fn run(vm: &mut Vm, ctx: *mut (), func: usize) -> Result<(), T
                     if fuel < 0 {
                         trap!(Trap::OutOfFuel);
                     }
-                    let cf = rt.add(bx_of(ins));
-                    let a = a_of(ins);
-                    let npb = pbase + a;
-                    let nrb = rb + (*f).rc_locals as usize;
-                    let (need_p, need_r) =
-                        (npb + (*cf).prim_regs as usize, nrb + (*cf).rc_regs as usize);
-                    if vm.frames.len() >= max_depth {
-                        trap!(Trap::StackOverflow);
+                    enter_call!(rt.add(bx_of(ins)), ins);
+                }
+                Op::CallClosure => {
+                    fuel -= 1;
+                    if fuel < 0 {
+                        trap!(Trap::OutOfFuel);
                     }
-                    if need_p > vm.p_cap || need_r > vm.r_cap {
-                        if !vm.grow(need_p, need_r) {
-                            trap!(Trap::StackOverflow);
-                        }
-                        p = vm.p_ptr.add(pbase); // the caller's frame moved
-                        r_base = vm.r_ptr;
+                    // the closure object: a struct whose first prim word is its function id
+                    let clo = *r_base.add(rb + b_of(ins)) as *mut super::obj::ObjHeader;
+                    if clo.is_null() || super::obj::kind_of(clo) != super::obj::KIND_STRUCT {
+                        trap!(Trap::BadObject);
                     }
-                    vm.frames.push(Frame {
-                        ret_pc: pc.add(1),
-                        func: f,
-                        pbase: pbase as u32,
-                        rbase: rb as u32,
-                    });
-                    pbase = npb;
-                    p = p.add(a);
-                    rb = nrb;
-                    f = cf;
-                    pc = (*cf).code;
+                    let meta = (*clo).meta;
+                    if super::obj::nprim_of(meta) == 0 {
+                        trap!(Trap::BadObject);
+                    }
+                    let fid = *super::obj::words(clo).add(super::obj::nrc_of(meta)) as usize;
+                    if fid >= vm.rt.len() || (*rt.add(fid)).sig != c_of(ins) as u32 {
+                        trap!(Trap::BadObject);
+                    }
+                    enter_call!(rt.add(fid), ins);
                 }
                 Op::CallHost => {
                     let h = *host.add(bx_of(ins));

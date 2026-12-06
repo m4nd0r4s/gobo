@@ -195,7 +195,7 @@ impl TypeTable {
             .fns
             .iter()
             .skip(hir.prelude_fns)
-            .filter(|f| f.validate_of.is_none())
+            .filter(|f| f.validate_of.is_none() && f.closure_sig.is_none() && !f.name.contains('<'))
             .map(|f| FnDesc {
                 name: f.name.clone(),
                 doc: f.doc.clone(),

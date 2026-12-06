@@ -194,6 +194,7 @@ impl<'a> FnCompiler<'a> {
             rc_locals,
             // room for the outgoing rc arguments of every call
             rc_regs: rc_locals + 4,
+            closure_sig: self.f.closure_sig,
         }
     }
 
@@ -707,7 +708,17 @@ impl<'a> FnCompiler<'a> {
             HKind::Fail(f) => {
                 self.emit(abc(Op::Unreachable, *f as u8, 0, 0));
             }
-            HKind::Str(_) | HKind::ToStr(_) | HKind::List(_) | HKind::EnumNew { .. } => {
+            HKind::CallClosure(callee, args) => {
+                let mark = self.next;
+                let a = self.call_closure(callee, args, e.ty, None);
+                self.move_n(dst, a, w);
+                self.next = mark;
+            }
+            HKind::Str(_)
+            | HKind::ToStr(_)
+            | HKind::List(_)
+            | HKind::EnumNew { .. }
+            | HKind::Closure { .. } => {
                 unreachable!("rc expression in prim context")
             }
         }
@@ -963,6 +974,42 @@ impl<'a> FnCompiler<'a> {
             HKind::Match { scrut, arms } => self.match_to(scrut, arms, Target::R(rdst)),
             HKind::Fail(f) => {
                 self.emit(abc(Op::Unreachable, *f as u8, 0, 0));
+            }
+            HKind::CallClosure(callee, args) => {
+                let mark = self.next;
+                self.call_closure(callee, args, e.ty, None);
+                self.emit(abc(Op::RcRet, rdst, 0, 0));
+                self.next = mark;
+            }
+            HKind::Closure {
+                fid,
+                nrc,
+                nprim,
+                caps,
+            } => {
+                self.emit(abc(Op::ObjNew, rdst, *nrc as u8, *nprim as u8));
+                let (mark, rmark) = (self.next, self.rc_next);
+                let t = self.alloc(1);
+                self.load_int(t, *fid as i64);
+                self.emit(abc(Op::ObjInitP, rdst, 0, t));
+                self.next = mark;
+                for (is_rc, idx, val) in caps {
+                    let (mark, rmark) = (self.next, self.rc_next);
+                    if *is_rc {
+                        let t = self.alloc_rc();
+                        self.rc_to(val, t);
+                        self.emit(abc(Op::ObjInitR, rdst, *idx as u8, t));
+                    } else {
+                        let w = self.width(val.ty);
+                        let rg = self.expr_reg(val);
+                        for k in 0..w {
+                            self.emit(abc(Op::ObjInitP, rdst, (*idx + k) as u8, rg + k as u8));
+                        }
+                    }
+                    self.next = mark;
+                    self.rc_next = rmark;
+                }
+                self.rc_next = rmark;
             }
             HKind::EnumNew {
                 en,
@@ -1769,6 +1816,65 @@ impl<'a> FnCompiler<'a> {
             if *src as u32 >= rmark {
                 self.emit(abc(Op::RcClear, *src, 0, 0));
             }
+        }
+        self.rc_next = rmark;
+        a
+    }
+
+    /// Call a closure value: the closure object travels as rc argument 0, then the arguments as
+    /// for any call; `CallClosure` names the closure type so the VM can check the callee.
+    fn call_closure(&mut self, callee: &HExpr, args: &[HExpr], ret: Ty, at: Option<u8>) -> u8 {
+        let Ty::Fn(sig) = callee.ty else {
+            unreachable!("the checker only calls closure values")
+        };
+        if sig > 255 {
+            self.fail(
+                "E0205",
+                "too many distinct closure types in one program (the limit is 256)".into(),
+                self.f.span,
+            );
+        }
+        let argw: u16 = args.iter().map(|a| self.width(a.ty)).sum();
+        let retw = self.width(ret);
+        let a = match at {
+            Some(a) => a,
+            None => self.alloc(argw.max(retw)),
+        };
+        let rmark = self.rc_next;
+        let (cr, ctemp) = self.rc_operand(callee);
+        let mut off = 0u8;
+        let mut rc_args: Vec<(u8, u8)> = vec![(0, cr)];
+        for arg in args {
+            self.cur_span = arg.span.start;
+            if self.rc(arg.ty) {
+                let src = self.rc_operand(arg).0;
+                rc_args.push((rc_args.len() as u8, src));
+            } else {
+                let w = self.width(arg.ty);
+                let mark = self.next;
+                self.expr_to(arg, a + off);
+                self.next = mark;
+                off += w as u8;
+            }
+        }
+        if rc_args.len() > 4 {
+            self.fail(
+                "E0204",
+                "a closure call can pass at most 3 heap values (strings, lists, objects)".into(),
+                callee.span,
+            );
+        }
+        for (j, src) in &rc_args {
+            self.emit(abc(Op::RcArg, *j, *src, 0));
+        }
+        self.emit(abc(Op::CallClosure, a, cr, sig as u8));
+        for (_, src) in rc_args.iter().skip(1) {
+            if *src as u32 >= rmark {
+                self.emit(abc(Op::RcClear, *src, 0, 0));
+            }
+        }
+        if ctemp {
+            self.emit(abc(Op::RcClear, cr, 0, 0));
         }
         self.rc_next = rmark;
         a

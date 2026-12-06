@@ -38,7 +38,7 @@ ops! {
     // fused compare-with-immediate-and-jump (b = i8 immediate, c = signed 8-bit offset)
     JltImm, JleImm, JgtImm, JgeImm, JeqImm, JneImm,
     // calls
-    Call, CallHost, Ret, RetRc, Unreachable,
+    Call, CallHost, CallClosure, Ret, RetRc, Unreachable,
     // Vec3 (two slots: x | y << 32, then z, all f32)
     V3New, V3Add, V3Sub, V3MulS, V3DivS, V3Neg, V3Dot, V3Len, V3Get, V3Set,
     // lists (rc registers). `P`: elements are prim words, `R`: elements are object pointers
@@ -120,6 +120,8 @@ pub struct Function {
     pub rc_locals: u16,
     /// Total rc frame size (locals plus the outgoing area).
     pub rc_regs: u16,
+    /// A closure body: the index of its closure type. `CallClosure` checks it at run time.
+    pub closure_sig: Option<u32>,
 }
 
 #[derive(Clone, Debug, Default)]

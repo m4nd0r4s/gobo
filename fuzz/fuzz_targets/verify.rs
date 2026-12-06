@@ -33,6 +33,7 @@ fuzz_target!(|data: &[u8]| {
             rc_params: 0,
             rc_locals: 4,
             rc_regs: 8,
+ closure_sig: None,
         }],
         host: vec![],
         structs: vec![],

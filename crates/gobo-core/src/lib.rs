@@ -51,6 +51,86 @@ fn imin(a: int, b: int) -> int { if a < b { a } else { b } }
 fn imax(a: int, b: int) -> int { if a > b { a } else { b } }
 fn iabs(a: int) -> int { if a < 0 { -a } else { a } }
 fn clamp_int(x: int, lo: int, hi: int) -> int { imin(imax(x, lo), hi) }
+/// Apply `f` to every element.
+fn map<T, U>(xs: [T], f: fn(T) -> U) -> [U] {
+    var out: [U] = []
+    for x in xs { out.push(f(x)) }
+    out
+}
+/// The elements for which `keep` holds, in order.
+fn filter<T>(xs: [T], keep: fn(T) -> bool) -> [T] {
+    var out: [T] = []
+    for x in xs { if keep(x) { out.push(x) } }
+    out
+}
+/// Fold from the left: `fold([1, 2, 3], 0, |a, x| a + x)`.
+fn fold<T, A>(xs: [T], init: A, f: fn(A, T) -> A) -> A {
+    var acc = init
+    for x in xs { acc = f(acc, x) }
+    acc
+}
+fn any<T>(xs: [T], pred: fn(T) -> bool) -> bool {
+    for x in xs { if pred(x) { return true } }
+    false
+}
+fn all<T>(xs: [T], pred: fn(T) -> bool) -> bool {
+    for x in xs { if not pred(x) { return false } }
+    true
+}
+fn contains<T: Eq>(xs: [T], needle: T) -> bool {
+    for x in xs { if x == needle { return true } }
+    false
+}
+fn index_of<T: Eq>(xs: [T], needle: T) -> int {
+    var i = 0
+    while i < xs.len() {
+        if xs[i] == needle { return i }
+        i += 1
+    }
+    -1
+}
+fn sum<T: Num>(xs: [T]) -> T {
+    var acc = xs[0]
+    var i = 1
+    while i < xs.len() {
+        acc = acc + xs[i]
+        i += 1
+    }
+    acc
+}
+fn reversed<T>(xs: [T]) -> [T] {
+    var out: [T] = []
+    var i = xs.len() - 1
+    while i >= 0 {
+        out.push(xs[i])
+        i -= 1
+    }
+    out
+}
+fn range(n: int) -> [int] {
+    var out: [int] = []
+    for i in 0..n { out.push(i) }
+    out
+}
+/// Sort by a key: insertion sort (stable), enough for editor-sized lists.
+fn sort_by<T, K: Ord>(xs: [T], key: fn(T) -> K) -> [T] {
+    var out: [T] = []
+    for x in xs {
+        out.push(x)
+        var j = out.len() - 1
+        while j > 0 and key(out[j - 1]) > key(out[j]) {
+            let t = out[j]
+            out[j] = out[j - 1]
+            out[j - 1] = t
+            j -= 1
+        }
+    }
+    out
+}
+fn first_where<T>(xs: [T], pred: fn(T) -> bool) -> T? {
+    for x in xs { if pred(x) { return Some(x) } }
+    none
+}
 "#;
 
 /// The prelude's items followed by the user's, and how many items the prelude contributes.

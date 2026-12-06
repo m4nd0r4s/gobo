@@ -123,6 +123,8 @@ pub(crate) struct FuncRt {
     pub rc_regs: u32,
     /// The program's string constants as retained pointers (owned by the `Vm`).
     pub strs: *const usize,
+    /// The closure type of a closure body (`u32::MAX` for an ordinary function).
+    pub sig: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -276,6 +278,7 @@ impl Vm {
                 prim_regs: f.prim_regs as u32,
                 rc_locals: f.rc_locals as u32,
                 rc_regs: f.rc_regs as u32,
+                sig: f.closure_sig.unwrap_or(u32::MAX),
             })
             .collect();
         // start small: an idle VM costs a few KiB; the stacks double when a call needs more

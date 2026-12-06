@@ -141,6 +141,8 @@ pub struct FnAttrs {
     pub shortcut: Option<String>,
     /// `@test`: run by `gobo test`.
     pub test: bool,
+    /// The name of a `test "name" { .. }` block (the function is `test$name`).
+    pub test_name: Option<String>,
 }
 
 #[derive(Debug)]
@@ -155,6 +157,9 @@ pub struct HirFn {
     pub attrs: FnAttrs,
     /// `validate T(self)`: the struct id `T`.
     pub validate_of: Option<u32>,
+    /// A closure body: the index of its closure type in the type table. Its first parameter is
+    /// the closure object itself (the captured values).
+    pub closure_sig: Option<u32>,
 }
 
 #[derive(Clone, Debug)]
@@ -290,6 +295,17 @@ pub enum HKind {
     },
     /// Trap with a code (see [`Fail`]); the expression has type `!`.
     Fail(Fail),
+    /// A closure value: the closure object holds the function id and the captured values.
+    Closure {
+        fid: FnId,
+        /// Words of the object: rc words and prim words (including the function id).
+        nrc: u16,
+        nprim: u16,
+        /// `(rc, index in the rc or prim words, value)` of every capture.
+        caps: Vec<(bool, u16, HExpr)>,
+    },
+    /// Call a closure value.
+    CallClosure(Box<HExpr>, Vec<HExpr>),
     /// Placeholder after a reported error.
     Error,
 }
