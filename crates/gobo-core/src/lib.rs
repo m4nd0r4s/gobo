@@ -11,6 +11,7 @@ pub mod exhaust;
 pub mod hir;
 pub mod repl;
 pub mod schema;
+pub mod testing;
 pub mod ty;
 pub mod verify;
 pub mod vm;

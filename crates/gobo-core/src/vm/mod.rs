@@ -46,6 +46,8 @@ pub enum Trap {
     NoneUnwrap,
     /// `unwrap()` of an `Err`.
     ErrUnwrap,
+    /// `assert`, `assert_eq` or `fail` (the message is in [`ScriptError::message`]).
+    Assert,
 }
 
 impl Trap {
@@ -74,6 +76,7 @@ impl std::fmt::Display for Trap {
             Trap::BadObject => "invalid object access (corrupt bytecode)",
             Trap::NoneUnwrap => "`unwrap` of a `none`",
             Trap::ErrUnwrap => "`unwrap` of an `Err`",
+            Trap::Assert => "assertion failed",
         })
     }
 }
@@ -567,7 +570,7 @@ impl Vm {
             ScriptError {
                 kind: ErrorKind::Trap(trap),
                 frames,
-                message: if trap == Trap::Host {
+                message: if matches!(trap, Trap::Host | Trap::Assert) {
                     self.host_error.take()
                 } else {
                     None

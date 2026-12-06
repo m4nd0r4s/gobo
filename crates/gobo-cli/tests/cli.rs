@@ -111,3 +111,97 @@ fn repl_session() {
     assert!(text.contains("division by zero"), "{text}");
     assert!(text.contains("sq, P"), "{text}");
 }
+
+const TESTS: &str = r#"
+fn square(x: int) -> int { x * x }
+
+test "squares add up" {
+    assert_eq(square(3) + square(4), square(5))
+    assert(square(2) == 4, "two squared")
+}
+
+test "strings compare" {
+    assert_eq("a" + "b", "ab")
+    assert_ne(square(2), 5)
+}
+
+@test fn attribute_form() {
+    assert(true)
+}
+
+test "a failing equality" {
+    let got = square(3)
+    assert_eq(got, 10)
+}
+
+test "an explicit failure" {
+    fail("this one is meant to fail")
+}
+
+test "a trap is a failure too" {
+    let xs = [1, 2, 3]
+    let i = 7
+    assert(xs[i] == 0)
+}
+"#;
+
+#[test]
+fn gobo_test_runs_blocks_reports_ci_style_and_writes_junit() {
+    let f = tmp("tests.gobo", TESTS);
+    let junit = tmp("report.xml", "");
+    let o = bin()
+        .args(["test", &f, "--junit", &junit])
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert_eq!(o.status.code(), Some(1), "{out}");
+    for line in [
+        "test squares add up ... ok",
+        "test strings compare ... ok",
+        "test attribute_form ... ok",
+        "test a failing equality ... FAILED",
+        "test an explicit failure ... FAILED",
+        "test a trap is a failure too ... FAILED",
+    ] {
+        assert!(out.contains(line), "missing `{line}` in:\n{out}");
+    }
+    assert!(out.contains("left: 9"), "{out}");
+    assert!(out.contains("right: 10"), "{out}");
+    assert!(out.contains("this one is meant to fail"), "{out}");
+    assert!(out.contains("list index out of bounds"), "{out}");
+    assert!(out.contains(&format!("at {f}:")), "locations: {out}");
+    assert!(
+        out.contains("test result: FAILED. 3 passed; 3 failed"),
+        "{out}"
+    );
+    let xml = std::fs::read_to_string(&junit).unwrap();
+    assert!(xml.contains("tests=\"6\" failures=\"3\""), "{xml}");
+    assert!(xml.contains("<failure message="), "{xml}");
+
+    // a filter runs only the matching tests, and an all-green run exits 0
+    let o = bin().args(["test", &f, "squares"]).output().unwrap();
+    assert!(o.status.success());
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(out.contains("running 1 test from"), "{out}");
+}
+
+#[test]
+fn gobo_fmt_formats_in_place_and_checks() {
+    let f = tmp("ugly.gobo", "fn  f( a:int )->int{ a+1 }\n");
+    let o = bin().args(["fmt", "--check", &f]).output().unwrap();
+    assert_eq!(o.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&o.stdout).contains("would reformat"));
+    let o = bin().args(["fmt", &f]).output().unwrap();
+    assert!(o.status.success());
+    assert_eq!(
+        std::fs::read_to_string(&f).unwrap(),
+        "fn f(a: int) -> int { a + 1 }\n"
+    );
+    let o = bin().args(["fmt", "--check", &f]).output().unwrap();
+    assert!(o.status.success(), "a formatted file passes --check");
+    let broken = tmp("broken.gobo", "fn f( {");
+    assert_eq!(
+        bin().args(["fmt", &broken]).output().unwrap().status.code(),
+        Some(1)
+    );
+}

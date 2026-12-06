@@ -191,6 +191,11 @@ pub(super) unsafe fn run(vm: &mut Vm, ctx: *mut (), func: usize) -> Result<(), T
                     pop_frame!();
                 }
                 Op::Unreachable => trap!(Trap::from_fail(a_of(ins))),
+                Op::Panic => {
+                    let s = *r_base.add(rb + a_of(ins));
+                    vm.host_error = super::obj::str_text(s);
+                    trap!(Trap::Assert)
+                }
                 rc_pat!() => {
                     let rcb = r_base.add(rb);
                     if let Err(t) = exec_rc(op, p, rcb, rcb.add((*f).rc_locals as usize), ins, f) {

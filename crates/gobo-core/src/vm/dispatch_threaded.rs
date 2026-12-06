@@ -313,6 +313,14 @@ unsafe fn h_unreachable(
     fail!(vm, pc, fuel, Trap::from_fail(unsafe { a_of(*pc) }))
 }
 
+unsafe fn h_panic(vm: &mut Vm, pc: *const u32, _p: *mut u64, fuel: i64, _ctx: *mut ()) -> Res {
+    unsafe {
+        let s = *vm.r_ptr.add(vm.rb + a_of(*pc));
+        vm.host_error = super::obj::str_text(s);
+        fail!(vm, pc, fuel, Trap::Assert)
+    }
+}
+
 static HANDLERS: [H; 256] = {
     let mut t = [h_bad as H; 256];
     let mut i = 0;
@@ -342,6 +350,7 @@ static HANDLERS: [H; 256] = {
     t[Op::Ret as usize] = h_ret;
     t[Op::RetRc as usize] = h_retrc;
     t[Op::Unreachable as usize] = h_unreachable;
+    t[Op::Panic as usize] = h_panic;
     t
 };
 

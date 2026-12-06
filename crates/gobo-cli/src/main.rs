@@ -6,8 +6,9 @@
 //! gobo run FILE FN [ARGS...]           call a function with int, float, bool or string arguments
 //! gobo validate FILE TYPE INSTANCE     run the type's validator on a .data.ron instance
 //! gobo repl                            read-eval-print loop (`:help` inside)
+//! gobo fmt [--check] FILE...           format in place (`--check`: list the files that would change)
+//! gobo test FILE [FILTER] [--junit F]  run `test "..." { }` blocks and `@test` functions
 //! ```
-//! `gobo fmt` and `gobo test` arrive with the formatter (L4a) and the test runner (L4b).
 use gobo_core::schema::{TypeRef, Value, type_table};
 use gobo_core::vm::{Limits, Vm};
 use gobo_core::{compile_source, render_diagnostics};
@@ -119,6 +120,94 @@ fn validate_cmd(args: &[String]) -> Result<bool, String> {
     Ok(errors == 0)
 }
 
+/// `gobo fmt [--check] FILE...`: exit code 1 when `--check` finds a file that is not formatted, or
+/// a file does not parse.
+fn fmt_cmd(args: &[String]) -> ExitCode {
+    let check = args.iter().any(|a| a == "--check");
+    let files: Vec<&String> = args.iter().filter(|a| *a != "--check").collect();
+    if files.is_empty() {
+        eprintln!("usage: gobo fmt [--check] FILE...");
+        return ExitCode::FAILURE;
+    }
+    let mut dirty = false;
+    for file in files {
+        let src = match read(file) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("{e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        match gobo_core::syntax::fmt::format(&src) {
+            Err(d) => {
+                eprintln!("{}", render_diagnostics(file, &src, &d));
+                return ExitCode::FAILURE;
+            }
+            Ok(out) if out == src => {}
+            Ok(out) => {
+                dirty = true;
+                if check {
+                    println!("would reformat {file}");
+                } else if let Err(e) = std::fs::write(file, out) {
+                    eprintln!("cannot write `{file}`: {e}");
+                    return ExitCode::FAILURE;
+                } else {
+                    println!("formatted {file}");
+                }
+            }
+        }
+    }
+    if check && dirty {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+/// `gobo test FILE [FILTER] [--junit PATH]`: the exit code is 1 when a test fails.
+fn test_cmd(args: &[String]) -> ExitCode {
+    let mut junit_path = None;
+    let mut positional = Vec::new();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if a == "--junit" {
+            junit_path = it.next().cloned();
+        } else {
+            positional.push(a.clone());
+        }
+    }
+    let Some(file) = positional.first() else {
+        eprintln!("usage: gobo test FILE [FILTER] [--junit PATH]");
+        return ExitCode::FAILURE;
+    };
+    let src = match read(file) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let results = match gobo_core::testing::run_tests(&src, positional.get(1).map(String::as_str)) {
+        Ok(r) => r,
+        Err(d) => {
+            eprintln!("{}", render_diagnostics(file, &src, &d));
+            return ExitCode::FAILURE;
+        }
+    };
+    print!("{}", gobo_core::testing::report(file, &results));
+    if let Some(p) = junit_path
+        && let Err(e) = std::fs::write(&p, gobo_core::testing::junit(file, &results))
+    {
+        eprintln!("cannot write `{p}`: {e}");
+        return ExitCode::FAILURE;
+    }
+    if results.iter().all(|r| r.passed) {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
 fn repl() {
     let mut r = gobo_core::repl::Repl::new();
     let stdin = std::io::stdin();
@@ -209,9 +298,10 @@ fn main() -> ExitCode {
             repl();
             ExitCode::SUCCESS
         }
-        Some("fmt" | "test") => {
-            fail("`gobo fmt` and `gobo test` arrive in L4 (see the roadmap)".into())
-        }
-        _ => fail("usage: gobo check|schema|run|validate|repl ... (see the crate docs)".into()),
+        Some("fmt") => fmt_cmd(&args[1..]),
+        Some("test") => test_cmd(&args[1..]),
+        _ => fail(
+            "usage: gobo check|schema|run|validate|repl|fmt|test ... (see the crate docs)".into(),
+        ),
     }
 }

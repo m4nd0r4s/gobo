@@ -225,6 +225,17 @@ pub fn new_str(s: impl Into<Box<str>>) -> *mut ObjHeader {
     })) as *mut ObjHeader
 }
 
+/// The text of the string object `ptr`, if it is one.
+pub unsafe fn str_text(ptr: usize) -> Option<String> {
+    unsafe {
+        let o = ptr as *mut ObjHeader;
+        if o.is_null() || kind_of(o) != KIND_STR {
+            return None;
+        }
+        Some((*(o as *mut StrObj)).s.to_string())
+    }
+}
+
 /// Check that `ptr` is a live object of `kind`.
 #[inline(always)]
 pub unsafe fn expect(ptr: usize, kind: u8) -> Result<*mut ObjHeader, Trap> {

@@ -3207,6 +3207,127 @@ impl Checker<'_> {
 
     // ---- calls --------------------------------------------------------------------------
 
+    /// `assert(cond[, message])`, `assert_eq(a, b)`, `assert_ne(a, b)` and `fail(message)`: a trap
+    /// with a message, which `gobo test` reports.
+    fn assertion(&mut self, name: &str, args: &[ast::Arg], span: Span) -> HExpr {
+        let lit = |this: &mut Self, s: &str| {
+            let i = this.intern(s);
+            hx(Ty::Str, HKind::Str(i), span)
+        };
+        let panic = |m: HExpr| hx(Ty::Never, HKind::Panic(Box::new(m)), span);
+        let unit_if = |c: HExpr, then: HExpr| {
+            hx(Ty::Unit, HKind::If(Box::new(c), Box::new(then), None), span)
+        };
+        match name {
+            "fail" => {
+                if args.len() != 1 {
+                    self.arity_error(name, 1, args.len(), span, None);
+                    return hx(Ty::Error, HKind::Error, span);
+                }
+                let m = self.expr(&args[0].expr, Some(Ty::Str));
+                let m = self.coerce(m, Ty::Str, "message");
+                panic(m)
+            }
+            "assert" => {
+                if !(1..=2).contains(&args.len()) {
+                    self.arity_error(name, 1, args.len(), span, None);
+                    return hx(Ty::Error, HKind::Error, span);
+                }
+                let c = self.expr(&args[0].expr, Some(Ty::Bool));
+                let c = self.coerce(c, Ty::Bool, "condition");
+                let msg = match args.get(1) {
+                    Some(a) => {
+                        let m = self.expr(&a.expr, Some(Ty::Str));
+                        self.coerce(m, Ty::Str, "message")
+                    }
+                    None => lit(self, "assertion failed"),
+                };
+                let not = hx(Ty::Bool, HKind::Unary(UnOp::Not, Box::new(c)), span);
+                unit_if(not, panic(msg))
+            }
+            _ => {
+                // assert_eq / assert_ne
+                if args.len() != 2 {
+                    self.arity_error(name, 2, args.len(), span, None);
+                    return hx(Ty::Error, HKind::Error, span);
+                }
+                let a = self.expr(&args[0].expr, None);
+                let b = self.expr(&args[1].expr, Some(a.ty));
+                let b = self.coerce(b, a.ty, "right side");
+                if a.ty == Ty::Error || b.ty == Ty::Error {
+                    return hx(Ty::Error, HKind::Error, span);
+                }
+                let printable = matches!(a.ty, Ty::Int | Ty::Float | Ty::Bool | Ty::Str);
+                let comparable = printable
+                    || matches!(a.ty, Ty::Entity | Ty::Asset(_))
+                    || matches!(a.ty, Ty::Enum(e) if !self.tab.enums[e as usize].payload);
+                if !comparable {
+                    let n = self.ty_name(a.ty);
+                    self.err(
+                        Diagnostic::error(
+                            "E0106",
+                            format!("`{name}` cannot compare values of type `{n}`"),
+                            span,
+                        )
+                        .with_help("compare the parts: `assert_eq(a.x, b.x)`"),
+                    );
+                    return hx(Ty::Error, HKind::Error, span);
+                }
+                let (la, lb) = (
+                    self.hidden("$left", a.ty, false),
+                    self.hidden("$right", a.ty, false),
+                );
+                let l = hx(a.ty, HKind::Local(la), span);
+                let r = hx(a.ty, HKind::Local(lb), span);
+                let eq = name == "assert_eq";
+                let cond = hx(
+                    Ty::Bool,
+                    HKind::Binary(
+                        if eq { BinOp::Ne } else { BinOp::Eq },
+                        Box::new(l.clone()),
+                        Box::new(r.clone()),
+                    ),
+                    span,
+                );
+                let text = |this: &mut Self, e: HExpr| -> HExpr {
+                    match e.ty {
+                        Ty::Str => e,
+                        Ty::Int | Ty::Float | Ty::Bool => {
+                            hx(Ty::Str, HKind::ToStr(Box::new(e)), span)
+                        }
+                        _ => lit(this, "?"),
+                    }
+                };
+                let cat = |x: HExpr, y: HExpr| {
+                    hx(
+                        Ty::Str,
+                        HKind::Binary(BinOp::Add, Box::new(x), Box::new(y)),
+                        span,
+                    )
+                };
+                let head = lit(
+                    self,
+                    if eq {
+                        "assertion `left == right` failed\n  left: "
+                    } else {
+                        "assertion `left != right` failed\n  left: "
+                    },
+                );
+                let mid = lit(self, "\n right: ");
+                let (lt, rt) = (text(self, l), text(self, r));
+                let msg = cat(cat(cat(head, lt), mid), rt);
+                hx(
+                    Ty::Unit,
+                    HKind::Block(
+                        vec![HStmt::Let(la, a), HStmt::Let(lb, b)],
+                        Some(Box::new(unit_if(cond, panic(msg)))),
+                    ),
+                    span,
+                )
+            }
+        }
+    }
+
     fn arity_error(&mut self, name: &str, want: usize, got: usize, span: Span, def: Option<Span>) {
         let mut d = Diagnostic::error(
             "E0130",
@@ -3381,6 +3502,9 @@ impl Checker<'_> {
         }
         if name == "Ok" || name == "Err" {
             return self.ok_err(name, args, expect, span);
+        }
+        if matches!(name, "assert" | "assert_eq" | "assert_ne" | "fail") {
+            return self.assertion(name, args, span);
         }
         // `Some(x)`
         if name == "Some" {

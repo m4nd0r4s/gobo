@@ -716,6 +716,13 @@ impl<'a> FnCompiler<'a> {
             HKind::Fail(f) => {
                 self.emit(abc(Op::Unreachable, *f as u8, 0, 0));
             }
+            HKind::Panic(msg) => {
+                let rmark = self.rc_next;
+                let t = self.alloc_rc();
+                self.rc_to(msg, t);
+                self.emit(abc(Op::Panic, t, 0, 0));
+                self.rc_next = rmark;
+            }
             HKind::CallClosure(callee, args) => {
                 let mark = self.next;
                 let a = self.call_closure(callee, args, e.ty, None);
@@ -1006,6 +1013,13 @@ impl<'a> FnCompiler<'a> {
             HKind::Match { scrut, arms } => self.match_to(scrut, arms, Target::R(rdst)),
             HKind::Fail(f) => {
                 self.emit(abc(Op::Unreachable, *f as u8, 0, 0));
+            }
+            HKind::Panic(msg) => {
+                let rmark = self.rc_next;
+                let t = self.alloc_rc();
+                self.rc_to(msg, t);
+                self.emit(abc(Op::Panic, t, 0, 0));
+                self.rc_next = rmark;
             }
             HKind::CallClosure(callee, args) => {
                 let mark = self.next;

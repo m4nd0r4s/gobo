@@ -92,6 +92,7 @@ pub fn verify(p: &Program) -> Result<(), VerifyError> {
             };
             match op {
                 Op::Nop | Op::Unreachable => {}
+                Op::Panic => rc(a)?,
                 Op::LoadI => prim(a, 1)?,
                 Op::LoadK => {
                     prim(a, 1)?;
@@ -435,7 +436,7 @@ pub fn verify(p: &Program) -> Result<(), VerifyError> {
         let last = *f.code.last().unwrap();
         let ok_end = matches!(
             Op::from_u8(op_of(last)),
-            Some(Op::Ret | Op::RetRc | Op::Unreachable | Op::Jmp)
+            Some(Op::Ret | Op::RetRc | Op::Unreachable | Op::Panic | Op::Jmp)
         );
         if !ok_end {
             return Err(fail(

@@ -8,6 +8,7 @@
 pub mod ast;
 pub mod diag;
 pub mod edit;
+pub mod fmt;
 pub mod green;
 pub mod kind;
 pub mod lexer;

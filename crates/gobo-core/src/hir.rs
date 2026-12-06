@@ -295,6 +295,8 @@ pub enum HKind {
     },
     /// Trap with a code (see [`Fail`]); the expression has type `!`.
     Fail(Fail),
+    /// `fail("message")` and the failed branch of `assert`: trap with a message (type `!`).
+    Panic(Box<HExpr>),
     /// A closure value: the closure object holds the function id and the captured values.
     Closure {
         fid: FnId,
