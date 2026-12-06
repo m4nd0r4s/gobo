@@ -1,0 +1,32 @@
+[package]
+name = "gobo-bench"
+description = "Benchmarks for the L0 risk spike: Gobo against Lua 5.4 (mlua, dev-dependency only)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+gobo-core.workspace = true
+gobo-syntax.workspace = true
+gobo-host.workspace = true
+
+[dev-dependencies]
+# Lua 5.4 is built from source (vendored); this is the only place mlua appears.
+mlua = { version = "0.12", features = ["lua54", "vendored"] }
+
+[[bench]]
+name = "vs_lua"
+harness = false
+
+[[bench]]
+name = "host_call"
+harness = false
+
+[[bench]]
+name = "b1_behaviours"
+harness = false
+
+[[bench]]
+name = "frontend"
+harness = false
