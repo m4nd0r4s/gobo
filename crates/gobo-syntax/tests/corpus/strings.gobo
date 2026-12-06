@@ -1,0 +1,13 @@
+fn greet(name: string, n: int) -> string {
+    let s = "hello {name}, you have {n + 1} new {if n == 0 { "message" } else { "messages" }}"
+    s + "!\n"
+}
+
+fn total(xs: [int]) -> int {
+    var sum = 0
+    for x in xs { sum += x }
+    for i in 0..3 { sum += i }
+    sum
+}
+
+fn first_or(xs: [int?], d: int) -> int { xs[0] ?? d }

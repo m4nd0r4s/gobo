@@ -1,0 +1,5 @@
+// A file with mistakes: the tree must still cover every byte.
+struct Broken { a: int,, b: }
+fn f(x: int -> int { x + }
+data D { export y: = 1 }
+@range(1,

@@ -183,3 +183,140 @@ fn root_covers_every_byte_including_trailing_trivia() {
         assert!(c.parent().is_some());
     }
 }
+
+// ---- L1: the promoted tree ---------------------------------------------------------------
+
+mod l1_tree {
+    use gobo_syntax::edit::{TextEdit, apply_edits};
+    use gobo_syntax::{SyntaxKind as K, parse_module, typed};
+
+    const CORPUS: [(&str, &str); 4] = [
+        ("weapon", include_str!("corpus/weapon.gobo")),
+        ("trees", include_str!("corpus/trees.gobo")),
+        ("strings", include_str!("corpus/strings.gobo")),
+        ("recover", include_str!("corpus/recover.gobo")),
+    ];
+
+    #[test]
+    fn every_corpus_file_is_lossless_and_the_clean_ones_have_no_errors() {
+        for (name, src) in CORPUS {
+            let p = parse_module(src);
+            assert_eq!(p.tree.text_from_tokens(), src, "{name} is not lossless");
+            let errors = p.diagnostics.iter().filter(|d| d.severity == gobo_syntax::Severity::Error).count();
+            assert_eq!(errors > 0, name == "recover", "{name}: {:?}", p.diagnostics);
+        }
+    }
+
+    #[test]
+    fn entries_are_twelve_bytes_and_the_builder_is_exact() {
+        for (name, src) in CORPUS {
+            let p = parse_module(src);
+            assert_eq!(
+                p.tree.heap_bytes(),
+                src.len() + p.tree.len() * 12,
+                "{name}: the tree must hold exactly its entries (12 bytes each) and a copy of the source"
+            );
+        }
+    }
+
+    #[test]
+    fn trivia_policy_trailing_comment_stays_with_its_field_leading_comment_goes_to_the_next() {
+        let src = include_str!("corpus/weapon.gobo");
+        let p = parse_module(src);
+        let m = typed::module(&p.tree);
+        let t = m.types().next().unwrap();
+        assert_eq!(t.name(), Some("WeaponStats"));
+        // the `// trailing comment` token sits inside the `damage` field node
+        let c = src.find("// trailing comment").unwrap() as u32;
+        let tok = p.tree.token_at(c).unwrap();
+        assert_eq!(tok.kind(), K::Comment);
+        let mut owner = tok.parent();
+        while let Some(n) = owner {
+            if n.kind() == K::FieldDef {
+                break;
+            }
+            owner = n.parent();
+        }
+        let field = typed::module(&p.tree)
+            .types()
+            .next()
+            .unwrap()
+            .fields()
+            .find(|f| f.name() == Some("damage"))
+            .unwrap();
+        assert_eq!(owner.unwrap().content_span(), {
+            // the field's own span ends at the default expression, the comment is trivia after it
+            let sp = field.default_span().unwrap();
+            gobo_syntax::Span::new(owner.unwrap().content_span().start, sp.end)
+        });
+        // the `/// Damage dealt per hit.` doc comment is the damage field's doc (leading trivia)
+        let d = p
+            .module
+            .items
+            .iter()
+            .find_map(|i| match i {
+                gobo_syntax::ast::Item::Struct(s) => Some(s),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(d.doc, "Balance numbers for one weapon.");
+        assert_eq!(d.fields[0].doc, "Damage dealt per hit.");
+        assert_eq!(d.fields[1].doc, "", "the trailing comment of field 0 is not field 1's doc");
+        assert_eq!(d.fields[0].attrs.len(), 3);
+        assert_eq!(d.fields[0].attrs[1].text, "@range(1, 500)");
+    }
+
+    #[test]
+    fn the_details_write_back_edits_only_what_it_changes() {
+        let src = include_str!("corpus/weapon.gobo");
+        let p = parse_module(src);
+        let t = typed::module(&p.tree).types().next().unwrap();
+        let damage = t.fields().find(|f| f.name() == Some("damage")).unwrap();
+        let cooldown = t.fields().find(|f| f.name() == Some("cooldown")).unwrap();
+        let internal = t.fields().find(|f| f.name() == Some("internal")).unwrap();
+        let edits = vec![
+            damage.set_default_edit("12.5").unwrap(),
+            cooldown.add_attr_edit("@was(\"delay\")"),
+            // a field without a default gets one
+            t.fields()
+                .find(|f| f.name() == Some("projectile"))
+                .unwrap()
+                .set_default_edit("none")
+                .unwrap(),
+            internal.set_default_edit("7").unwrap(),
+        ];
+        let out = apply_edits(src, &edits).unwrap();
+        assert!(out.contains("export damage: float = 12.5 // trailing comment"), "{out}");
+        assert!(out.contains("@was(\"delay\") @group(\"Damage\") @range(0.05, 5)"), "{out}");
+        assert!(out.contains("export projectile: Asset<Vfx> = none"), "{out}");
+        assert!(out.contains("internal: int = 7"), "{out}");
+        // everything else is byte for byte the same
+        let q = parse_module(&out);
+        assert!(q.diagnostics.is_empty(), "{:?}", q.diagnostics);
+        assert_eq!(q.tree.text_from_tokens(), out);
+        // overlapping edits are refused
+        let r = apply_edits(
+            "abcdef",
+            &[
+                TextEdit::replace(gobo_syntax::Span::new(1, 4), "x"),
+                TextEdit::replace(gobo_syntax::Span::new(3, 5), "y"),
+            ],
+        );
+        assert!(r.is_err());
+        assert_eq!(
+            apply_edits("abc", &[TextEdit::insert(1, "X"), TextEdit::insert(1, "Y")]).unwrap(),
+            "aXYbc"
+        );
+    }
+
+    #[test]
+    fn string_errors_and_the_size_limit() {
+        let d = parse_module("fn f() -> string { \"abc }").diagnostics;
+        assert!(d.iter().any(|d| d.code == "E0012"), "{d:?}");
+        let d = parse_module("fn f() -> string { \"a\\qb\" }").diagnostics;
+        assert!(d.iter().any(|d| d.code == "E0014"), "{d:?}");
+        let big = "// x\n".repeat(gobo_syntax::MAX_SOURCE_LEN / 5 + 10);
+        let d = parse_module(&big).diagnostics;
+        assert!(d.iter().any(|d| d.code == "E0015"), "{:?}", d.len());
+    }
+}

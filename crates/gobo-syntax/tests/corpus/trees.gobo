@@ -1,0 +1,17 @@
+struct Node { left: Node?, right: Node? }
+
+fn bottom_up(depth: int) -> Node {
+    if depth > 0 {
+        Node { left: Some(bottom_up(depth - 1)), right: Some(bottom_up(depth - 1)) }
+    } else {
+        Node { left: none, right: none }
+    }
+}
+
+fn check(t: Node) -> int {
+    if let Some(l) = t.left {
+        1 + check(l) + check(t.right.unwrap())
+    } else {
+        1
+    }
+}

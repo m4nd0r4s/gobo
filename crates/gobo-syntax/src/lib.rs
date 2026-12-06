@@ -14,6 +14,7 @@ pub mod lexer;
 pub mod lower;
 pub mod parser;
 pub mod span;
+pub mod typed;
 
 pub use diag::{Diagnostic, Label, Severity};
 pub use kind::SyntaxKind;
