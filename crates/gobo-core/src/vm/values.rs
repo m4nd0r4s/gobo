@@ -32,6 +32,60 @@ struct Cx<'a> {
 }
 
 impl Cx<'_> {
+    /// A tuple, curve or gradient value as the plain struct value the layout code expects.
+    fn as_struct(&self, sid: u32, v: &Value) -> Option<Value> {
+        let info = &self.tys.structs[sid as usize];
+        let named = |vals: Vec<Value>| {
+            Value::Struct(
+                info.fields
+                    .iter()
+                    .zip(vals)
+                    .map(|(f, x)| (f.name.clone(), x))
+                    .collect(),
+            )
+        };
+        match v {
+            Value::Tuple(xs) if info.tuple && xs.len() == info.fields.len() => {
+                Some(named(xs.clone()))
+            }
+            Value::Curve(ks) if info.name == "Curve" => Some(named(vec![Value::List(
+                ks.iter()
+                    .map(|(t, v)| {
+                        Value::Struct(vec![
+                            ("t".into(), Value::Float(*t)),
+                            ("value".into(), Value::Float(*v)),
+                        ])
+                    })
+                    .collect(),
+            )])),
+            Value::Gradient(ss) if info.name == "Gradient" => Some(named(vec![Value::List(
+                ss.iter()
+                    .map(|(t, c)| {
+                        Value::Struct(vec![
+                            ("t".into(), Value::Float(*t)),
+                            ("color".into(), Value::Color(*c)),
+                        ])
+                    })
+                    .collect(),
+            )])),
+            _ => None,
+        }
+    }
+
+    /// The variant number of an enum value.
+    fn variant_of(&self, en: u32, v: &Value) -> Result<usize, String> {
+        let info = &self.tys.tab.enums[en as usize];
+        match v {
+            Value::Enum { variant, .. } => info
+                .variants
+                .iter()
+                .position(|x| x.name == *variant)
+                .ok_or_else(|| format!("`{}` has no variant `{variant}`", info.name)),
+            Value::Int(i) if (0..info.variants.len() as i64).contains(i) => Ok(*i as usize),
+            other => Err(format!("cannot pass {other:?} as `{}`", info.name)),
+        }
+    }
+
     fn field<'v>(v: &'v [(String, Value)], name: &str) -> Option<&'v Value> {
         v.iter().find(|(n, _)| n == name).map(|(_, v)| v)
     }
@@ -50,6 +104,15 @@ impl Cx<'_> {
             }
             (Ty::Asset(_), Value::Str(s)) => out.push(asset_id(s)),
             (Ty::Asset(_), Value::None) => out.push(0),
+            (Ty::Entity, Value::Str(s)) => out.push(asset_id(s)),
+            (Ty::Entity, Value::Int(i)) => out.push(*i as u64),
+            (Ty::Enum(en), v) => out.push(self.variant_of(en, v)? as u64),
+            (Ty::Struct(sid), v @ (Value::Tuple(_) | Value::Curve(_) | Value::Gradient(_))) => {
+                let sv = self
+                    .as_struct(sid, v)
+                    .ok_or_else(|| format!("cannot pass {v:?} as `{}`", self.tys.name(t)))?;
+                self.flat(&sv, t, out)?;
+            }
             (Ty::Struct(sid), Value::Vec(c)) => {
                 let info = &self.tys.structs[sid as usize];
                 let named = info
@@ -153,6 +216,47 @@ impl Cx<'_> {
                     other => self.obj(other, inner),
                 }
             }
+            (Ty::Struct(sid), v @ (Value::Tuple(_) | Value::Curve(_) | Value::Gradient(_))) => {
+                let sv = self
+                    .as_struct(sid, v)
+                    .ok_or_else(|| format!("cannot pass {v:?} as `{}`", self.tys.name(t)))?;
+                self.obj(&sv, t)
+            }
+            (Ty::Enum(en), v) => {
+                let vi = self.variant_of(en, v)?;
+                let info = &self.tys.tab.enums[en as usize];
+                let var = &info.variants[vi];
+                let o = unsafe { new_struct(var.nrc as usize, var.nprim as usize) };
+                unsafe { *words(o).add(var.nrc as usize) = vi as u64 };
+                let given: &[(String, Value)] = match v {
+                    Value::Enum { fields, .. } => fields,
+                    _ => &[],
+                };
+                for (k, f) in var.fields.iter().enumerate() {
+                    let r = (|| -> Result<(), String> {
+                        let fv = Self::field(given, &f.name)
+                            .or_else(|| given.get(k).map(|(_, x)| x))
+                            .ok_or_else(|| format!("missing field `{}::{}`", var.name, f.name))?;
+                        if self.tys.is_rc(f.ty) {
+                            let p = self.obj(fv, f.ty)?;
+                            unsafe { *words(o).add(f.offset as usize) = p as u64 };
+                        } else {
+                            let mut w = Vec::new();
+                            self.flat(fv, f.ty, &mut w)?;
+                            let base = var.nrc as usize + f.offset as usize;
+                            for (j, x) in w.iter().enumerate() {
+                                unsafe { *words(o).add(base + j) = *x };
+                            }
+                        }
+                        Ok(())
+                    })();
+                    if let Err(e) = r {
+                        unsafe { release(o as usize) };
+                        return Err(e);
+                    }
+                }
+                Ok(o as usize)
+            }
             (Ty::Struct(sid), Value::Struct(fs)) => {
                 let info = &self.tys.structs[sid as usize];
                 let o = unsafe { new_struct(info.nrc as usize, info.nprim as usize) };
@@ -201,23 +305,32 @@ impl Cx<'_> {
                     Value::Int(w[0] as i64)
                 }
             }
+            Ty::Entity => Value::Int(w[0] as i64),
+            Ty::Enum(en) => {
+                let info = &self.tys.tab.enums[en as usize];
+                match info.variants.get(w[0] as usize) {
+                    Some(v) => Value::Enum {
+                        variant: v.name.clone(),
+                        fields: vec![],
+                        named: false,
+                    },
+                    None => Value::None,
+                }
+            }
             Ty::Struct(sid) => {
                 let info = &self.tys.structs[sid as usize];
-                Value::Struct(
-                    info.fields
-                        .iter()
-                        .map(|f| {
-                            let n = self.tys.width(f.ty) as usize;
-                            (
-                                f.name.clone(),
-                                self.decode_flat(
-                                    f.ty,
-                                    &w[f.offset as usize..f.offset as usize + n],
-                                ),
-                            )
-                        })
-                        .collect(),
-                )
+                let fields: Vec<(String, Value)> = info
+                    .fields
+                    .iter()
+                    .map(|f| {
+                        let n = self.tys.width(f.ty) as usize;
+                        (
+                            f.name.clone(),
+                            self.decode_flat(f.ty, &w[f.offset as usize..f.offset as usize + n]),
+                        )
+                    })
+                    .collect();
+                self.shape_struct(sid, fields)
             }
             Ty::Opt(i) => {
                 let inner = self.tys.tab.inner(i);
@@ -229,6 +342,64 @@ impl Cx<'_> {
             }
             _ => Value::None,
         }
+    }
+
+    /// A decoded struct as the value the host expects: tuples, curves and gradients get their
+    /// own shapes, everything else stays a struct.
+    fn shape_struct(&self, sid: u32, fields: Vec<(String, Value)>) -> Value {
+        let info = &self.tys.structs[sid as usize];
+        if info.tuple {
+            return Value::Tuple(fields.into_iter().map(|(_, v)| v).collect());
+        }
+        let num = |v: &Value| match v {
+            Value::Float(f) => Some(*f),
+            Value::Int(i) => Some(*i as f64),
+            _ => None,
+        };
+        let by = |f: &[(String, Value)], n: &str| -> Option<Value> {
+            f.iter().find(|(k, _)| k == n).map(|(_, v)| v.clone())
+        };
+        if info.name == "Curve"
+            && let Some(Value::List(keys)) = by(&fields, "keys")
+        {
+            let ks: Option<Vec<(f64, f64)>> = keys
+                .iter()
+                .map(|k| match k {
+                    Value::Struct(f) => Some((num(&by(f, "t")?)?, num(&by(f, "value")?)?)),
+                    _ => None,
+                })
+                .collect();
+            if let Some(ks) = ks {
+                return Value::Curve(ks);
+            }
+        }
+        if info.name == "Gradient"
+            && let Some(Value::List(stops)) = by(&fields, "stops")
+        {
+            let ss: Option<Vec<(f64, [f64; 4])>> = stops
+                .iter()
+                .map(|k| match k {
+                    Value::Struct(f) => match by(f, "color")? {
+                        Value::Struct(c) => Some((
+                            num(&by(f, "t")?)?,
+                            [
+                                num(&by(&c, "r")?)?,
+                                num(&by(&c, "g")?)?,
+                                num(&by(&c, "b")?)?,
+                                num(&by(&c, "a")?)?,
+                            ],
+                        )),
+                        Value::Color(c) => Some((num(&by(f, "t")?)?, c)),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .collect();
+            if let Some(ss) = ss {
+                return Value::Gradient(ss);
+            }
+        }
+        Value::Struct(fields)
     }
 
     unsafe fn decode_obj(&self, p: usize, t: Ty) -> Value {
@@ -264,22 +435,51 @@ impl Cx<'_> {
                 (Ty::Struct(sid), KIND_STRUCT) => {
                     let info = &self.tys.structs[sid as usize];
                     let w = words(o);
-                    Value::Struct(
-                        info.fields
-                            .iter()
-                            .map(|f| {
-                                let v = if self.tys.is_rc(f.ty) {
-                                    self.decode_obj(*w.add(f.offset as usize) as usize, f.ty)
-                                } else {
-                                    let n = self.tys.width(f.ty) as usize;
-                                    let base = info.nrc as usize + f.offset as usize;
-                                    let ws: Vec<u64> = (0..n).map(|k| *w.add(base + k)).collect();
-                                    self.decode_flat(f.ty, &ws)
-                                };
-                                (f.name.clone(), v)
-                            })
-                            .collect(),
-                    )
+                    let fields = info
+                        .fields
+                        .iter()
+                        .map(|f| {
+                            let v = if self.tys.is_rc(f.ty) {
+                                self.decode_obj(*w.add(f.offset as usize) as usize, f.ty)
+                            } else {
+                                let n = self.tys.width(f.ty) as usize;
+                                let base = info.nrc as usize + f.offset as usize;
+                                let ws: Vec<u64> = (0..n).map(|k| *w.add(base + k)).collect();
+                                self.decode_flat(f.ty, &ws)
+                            };
+                            (f.name.clone(), v)
+                        })
+                        .collect();
+                    self.shape_struct(sid, fields)
+                }
+                (Ty::Enum(en), KIND_STRUCT) => {
+                    let info = &self.tys.tab.enums[en as usize];
+                    let meta = (*o).meta;
+                    let w = words(o);
+                    let tag = *w.add(nrc_of(meta)) as usize;
+                    let Some(var) = info.variants.get(tag) else {
+                        return Value::None;
+                    };
+                    let fields = var
+                        .fields
+                        .iter()
+                        .map(|f| {
+                            let v = if self.tys.is_rc(f.ty) {
+                                self.decode_obj(*w.add(f.offset as usize) as usize, f.ty)
+                            } else {
+                                let n = self.tys.width(f.ty) as usize;
+                                let base = nrc_of(meta) + f.offset as usize;
+                                let ws: Vec<u64> = (0..n).map(|k| *w.add(base + k)).collect();
+                                self.decode_flat(f.ty, &ws)
+                            };
+                            (f.name.clone(), v)
+                        })
+                        .collect();
+                    Value::Enum {
+                        variant: var.name.clone(),
+                        fields,
+                        named: var.named,
+                    }
                 }
                 _ => Value::None,
             }
