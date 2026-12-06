@@ -1,0 +1,20 @@
+[package]
+name = "spike-bevy"
+description = "L0 spike 7: 10,000 Gobo behaviours in a dense arena called in bulk from a Bevy exclusive system; reflection bridge cost"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Its own workspace and lockfile: Bevy never enters the core crates' dependency closure.
+[workspace]
+
+[dependencies]
+# the same Bevy as ~/dev/.personal/prism/Cargo.toml (0.20.1), without rendering
+bevy = { version = "0.20.1", default-features = false }
+gobo-core = { path = "../../crates/gobo-core" }
+gobo-host = { path = "../../crates/gobo-host" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
