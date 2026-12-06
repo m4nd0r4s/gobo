@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# The gate, in one script (proposal §12 isolation rule, L0 follow-up gobo-i2v.13).
+#
+#   ./scripts/ci.sh            everything below
+#   ./scripts/ci.sh quick      fmt, clippy, isolation check, tests on the host target
+#
+# 1. formatting and clippy (-D warnings) on the whole workspace;
+# 2. scripts/check-core-deps.sh: no Bevy, Prism, wgpu, winit, mlua or rowan in the core;
+# 3. the tests in release (threaded dispatch needs tail calls) on the host target;
+# 4. the same tests for every extra target in $GOBO_CI_TARGETS (default: x86_64-apple-darwin on
+#    an Apple-silicon host, which runs under Rosetta). This includes the TAIL-CALL GUARD,
+#    `threaded_dispatch_does_not_grow_the_native_stack` (50 M iterations and a 3,000-deep
+#    recursion): if LLVM stops emitting sibling calls on a target, that test overflows the stack
+#    or fails, and `Dispatch::Threaded` must not be the default there (keep `Match`);
+# 5. the swap seam: the rowan differential test of the spikes (skipped if rowan is not
+#    available offline, unless GOBO_CI_STRICT is set);
+# 6. a short libFuzzer run of every target when nightly and cargo-fuzz exist (GOBO_FUZZ_SECS,
+#    default 20; set 0 to skip).
+set -euo pipefail
+cd "$(dirname "$0")/.."
+mode="${1:-full}"
+export CARGO_INCREMENTAL=0
+
+step() { printf '\n== %s\n' "$*"; }
+
+step "fmt"
+cargo fmt --all -- --check
+
+step "clippy"
+cargo clippy --workspace --all-targets -- -D warnings
+
+step "isolation (no Bevy or Prism in the core)"
+./scripts/check-core-deps.sh
+
+step "tests, release, host target"
+cargo test --workspace --release
+
+[ "$mode" = quick ] && { echo; echo "quick gate passed"; exit 0; }
+
+host="$(rustc -vV | sed -n 's/^host: //p')"
+if [ -n "${GOBO_CI_TARGETS:-}" ]; then
+  targets="$GOBO_CI_TARGETS"
+else
+  case "$host" in
+    aarch64-apple-darwin) targets="x86_64-apple-darwin" ;;
+    x86_64-apple-darwin)  targets="aarch64-apple-darwin" ;;
+    *)                    targets="" ;;
+  esac
+fi
+for t in $targets; do
+  if rustup target list --installed 2>/dev/null | grep -qx "$t"; then
+    step "tests, release, $t (includes the tail-call guard)"
+    cargo test --workspace --release --target "$t"
+  else
+    echo "SKIP: target $t is not installed (rustup target add $t)"
+  fi
+done
+
+step "swap seam: rowan differential test"
+if (cd spikes/lossless-tree && cargo test --release --offline >/dev/null 2>&1); then
+  echo "ok: the flat tree and rowan agree on the corpus"
+else
+  echo "SKIP or FAIL: run 'cd spikes/lossless-tree && cargo test --release' to see why"
+  [ -n "${GOBO_CI_STRICT:-}" ] && exit 1
+fi
+
+secs="${GOBO_FUZZ_SECS:-20}"
+if [ "$secs" != 0 ] && command -v cargo-fuzz >/dev/null 2>&1 && rustup toolchain list | grep -q '^nightly'; then
+  for t in parse pipeline verify ron; do
+    step "fuzz $t (${secs}s)"
+    # the sanitizer retains freed memory on macOS: do not trip over its RSS accounting
+    (cd fuzz && cargo +nightly fuzz run "$t" -- -max_total_time="$secs" -rss_limit_mb=8192)
+  done
+else
+  echo "SKIP: fuzzing (needs cargo-fuzz and a nightly toolchain, or GOBO_FUZZ_SECS=0)"
+fi
+
+echo
+echo "gate passed"
