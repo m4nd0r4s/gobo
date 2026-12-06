@@ -24,6 +24,7 @@ pub const KIND_STRUCT: u8 = 1;
 pub const KIND_LIST_P: u8 = 2;
 pub const KIND_LIST_R: u8 = 3;
 pub const KIND_STR: u8 = 4;
+pub const KIND_MAP: u8 = 5;
 
 pub const MAX_LIST_LEN: usize = 1 << 24;
 pub const MAX_STR_LEN: usize = 1 << 24;
@@ -54,6 +55,77 @@ pub fn max_words(stride: usize) -> usize {
 pub struct ListObj {
     pub hdr: ObjHeader,
     pub data: Vec<u64>,
+}
+
+/// A key of a map: a word (`int`, `bool`, a variant number, a handle) or the text of a string.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub enum HKey {
+    W(u64),
+    S(Box<str>),
+}
+
+/// Map flags in `meta >> 8`: the keys are strings; the values are object pointers.
+pub const MAP_KEY_STR: u32 = 1;
+pub const MAP_VAL_RC: u32 = 2;
+/// A `Set<T>`: keys only.
+pub const MAP_SET: u32 = 4;
+
+/// A `Map<K, V>` or `Set<T>`: entries in **insertion order** (`keys` and `vals` are parallel;
+/// a set has no `vals`) plus a hash index from key to position. Removal keeps the order of the
+/// other entries (it is O(n): the index is rebuilt).
+#[repr(C)]
+pub struct MapObj {
+    pub hdr: ObjHeader,
+    pub keys: Vec<u64>,
+    pub vals: Vec<u64>,
+    pub index: std::collections::HashMap<HKey, u32>,
+}
+
+impl MapObj {
+    #[inline(always)]
+    pub fn flags(&self) -> u32 {
+        (self.hdr.meta >> 8) & 7
+    }
+    /// The position of `k`, if present.
+    pub fn find(&self, k: &HKey) -> Option<usize> {
+        self.index.get(k).map(|&i| i as usize)
+    }
+    /// Remove the entry at `i`, returning its key and value words.
+    pub fn remove_at(&mut self, i: usize, hk: &HKey) -> (u64, Option<u64>) {
+        self.index.remove(hk);
+        let k = self.keys.remove(i);
+        let v = if self.flags() & MAP_SET == 0 {
+            Some(self.vals.remove(i))
+        } else {
+            None
+        };
+        // positions after `i` moved down by one
+        for pos in self.index.values_mut() {
+            if *pos as usize > i {
+                *pos -= 1;
+            }
+        }
+        (k, v)
+    }
+}
+
+pub fn new_map(flags: u32) -> *mut ObjHeader {
+    track(1);
+    Box::into_raw(Box::new(MapObj {
+        hdr: ObjHeader {
+            rc: 1,
+            meta: KIND_MAP as u32 | (flags & 7) << 8,
+            link: null_mut(),
+        },
+        keys: Vec::new(),
+        vals: Vec::new(),
+        index: std::collections::HashMap::new(),
+    })) as *mut ObjHeader
+}
+
+/// The index key of the string object `p` (checked by the caller to be a string).
+pub unsafe fn str_key(p: usize) -> HKey {
+    unsafe { HKey::S((*(p as *mut StrObj)).s.clone()) }
 }
 
 #[repr(C)]
@@ -225,6 +297,21 @@ unsafe fn free_chain(root: *mut ObjHeader) {
                     drop(Box::from_raw(l));
                 }
                 KIND_LIST_P => drop(Box::from_raw(o as *mut ListObj)),
+                KIND_MAP => {
+                    let m = o as *mut MapObj;
+                    let fl = (*m).flags();
+                    if fl & MAP_KEY_STR != 0 {
+                        for &c in (*m).keys.iter() {
+                            dec_child(c as usize, &mut head);
+                        }
+                    }
+                    if fl & MAP_VAL_RC != 0 {
+                        for &c in (*m).vals.iter() {
+                            dec_child(c as usize, &mut head);
+                        }
+                    }
+                    drop(Box::from_raw(m));
+                }
                 _ => drop(Box::from_raw(o as *mut StrObj)),
             }
         }
@@ -271,6 +358,25 @@ unsafe fn clone_obj(o: *mut ObjHeader) -> *mut ObjHeader {
                 }
                 (*cl).data.extend_from_slice(&(*l).data);
                 c
+            }
+            KIND_MAP => {
+                let m = o as *mut MapObj;
+                let fl = (*m).flags();
+                let c = new_map(fl) as *mut MapObj;
+                if fl & MAP_KEY_STR != 0 {
+                    for &k in (*m).keys.iter() {
+                        retain(k as usize);
+                    }
+                }
+                if fl & MAP_VAL_RC != 0 {
+                    for &v in (*m).vals.iter() {
+                        retain(v as usize);
+                    }
+                }
+                (*c).keys = (*m).keys.clone();
+                (*c).vals = (*m).vals.clone();
+                (*c).index = (*m).index.clone();
+                c as *mut ObjHeader
             }
             _ => {
                 let s = o as *mut StrObj;

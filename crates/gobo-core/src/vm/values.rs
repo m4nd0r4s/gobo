@@ -6,6 +6,8 @@
 //! The VM's own layout (flat structs in prim slots, heap structs as objects) is internal: the
 //! host sees [`Value`]s, and the layout follows from the program's struct table.
 #![allow(unsafe_code)]
+// Objects are only reachable through the VM (see `obj.rs`).
+#![allow(dangerous_implicit_autorefs)]
 use super::obj::*;
 use super::{ErrorKind, ScriptError, Vm};
 use crate::schema::Value;
@@ -69,6 +71,18 @@ impl Cx<'_> {
                     .collect(),
             )])),
             _ => None,
+        }
+    }
+
+    /// A map key as the word stored in the object (an owned string pointer) and its index key.
+    fn map_key(&self, k: &Value, t: Ty) -> Result<(u64, HKey), String> {
+        if t == Ty::Str {
+            let p = self.obj(k, t)?;
+            Ok((p as u64, unsafe { str_key(p) }))
+        } else {
+            let mut w = Vec::new();
+            self.flat(k, t, &mut w)?;
+            Ok((w[0], HKey::W(w[0])))
         }
     }
 
@@ -222,6 +236,83 @@ impl Cx<'_> {
                     .ok_or_else(|| format!("cannot pass {v:?} as `{}`", self.tys.name(t)))?;
                 self.obj(&sv, t)
             }
+            (Ty::Map(i), Value::Map(kv)) => {
+                let (kt, vt) = self.tys.tab.map_kv(i);
+                let boxed = !self.tys.is_rc(vt) && self.tys.width(vt) > 1;
+                let val_rc = self.tys.is_rc(vt) || boxed;
+                let key_str = kt == Ty::Str;
+                let m = new_map((key_str as u32) | (val_rc as u32) << 1);
+                for (k, x) in kv {
+                    let r = (|| -> Result<(), String> {
+                        let (kw, hk) = self.map_key(k, kt)?;
+                        let vw = if boxed {
+                            let mut w = Vec::new();
+                            self.flat(x, vt, &mut w)?;
+                            let b = unsafe { new_struct(0, w.len()) };
+                            for (j, s) in w.iter().enumerate() {
+                                unsafe { *words(b).add(j) = *s };
+                            }
+                            b as usize as u64
+                        } else if val_rc {
+                            self.obj(x, vt)? as u64
+                        } else {
+                            let mut w = Vec::new();
+                            self.flat(x, vt, &mut w)?;
+                            w[0]
+                        };
+                        unsafe {
+                            let mo = m as *mut MapObj;
+                            if let Some(i) = (*mo).find(&hk) {
+                                // a later duplicate wins
+                                let old = std::mem::replace(&mut (*mo).vals[i], vw);
+                                if val_rc {
+                                    release(old as usize);
+                                }
+                                if key_str {
+                                    release(kw as usize);
+                                }
+                            } else {
+                                let pos = (*mo).keys.len() as u32;
+                                (*mo).index.insert(hk, pos);
+                                (*mo).keys.push(kw);
+                                (*mo).vals.push(vw);
+                            }
+                        }
+                        Ok(())
+                    })();
+                    if let Err(e) = r {
+                        unsafe { release(m as usize) };
+                        return Err(e);
+                    }
+                }
+                Ok(m as usize)
+            }
+            (Ty::Set(i), Value::Set(xs)) => {
+                let et = self.tys.tab.set_elem(i);
+                let key_str = et == Ty::Str;
+                let m = new_map((key_str as u32) | 4);
+                for k in xs {
+                    match self.map_key(k, et) {
+                        Ok((kw, hk)) => unsafe {
+                            let mo = m as *mut MapObj;
+                            if (*mo).find(&hk).is_some() {
+                                if key_str {
+                                    release(kw as usize);
+                                }
+                            } else {
+                                let pos = (*mo).keys.len() as u32;
+                                (*mo).index.insert(hk, pos);
+                                (*mo).keys.push(kw);
+                            }
+                        },
+                        Err(e) => {
+                            unsafe { release(m as usize) };
+                            return Err(e);
+                        }
+                    }
+                }
+                Ok(m as usize)
+            }
             (Ty::Enum(en), v) => {
                 let vi = self.variant_of(en, v)?;
                 let info = &self.tys.tab.enums[en as usize];
@@ -344,6 +435,17 @@ impl Cx<'_> {
         }
     }
 
+    /// A one-word key or value: an object pointer or a prim word.
+    unsafe fn decode_word(&self, w: u64, t: Ty) -> Value {
+        unsafe {
+            if self.tys.is_rc(t) {
+                self.decode_obj(w as usize, t)
+            } else {
+                self.decode_flat(t, &[w, 0])
+            }
+        }
+    }
+
     /// A decoded struct as the value the host expects: tuples, curves and gradients get their
     /// own shapes, everything else stays a struct.
     fn shape_struct(&self, sid: u32, fields: Vec<(String, Value)>) -> Value {
@@ -451,6 +553,34 @@ impl Cx<'_> {
                         })
                         .collect();
                     self.shape_struct(sid, fields)
+                }
+                (Ty::Map(i), KIND_MAP) => {
+                    let (kt, vt) = self.tys.tab.map_kv(i);
+                    let m = o as *mut MapObj;
+                    let boxed = !self.tys.is_rc(vt) && self.tys.width(vt) > 1;
+                    let kv = (*m)
+                        .keys
+                        .iter()
+                        .zip((*m).vals.iter())
+                        .map(|(&k, &x)| {
+                            let key = self.decode_word(k, kt);
+                            let val = if boxed {
+                                let b = x as usize as *mut ObjHeader;
+                                let w = self.tys.width(vt) as usize;
+                                let ws: Vec<u64> = (0..w).map(|j| *words(b).add(j)).collect();
+                                self.decode_flat(vt, &ws)
+                            } else {
+                                self.decode_word(x, vt)
+                            };
+                            (key, val)
+                        })
+                        .collect();
+                    Value::Map(kv)
+                }
+                (Ty::Set(i), KIND_MAP) => {
+                    let et = self.tys.tab.set_elem(i);
+                    let m = o as *mut MapObj;
+                    Value::Set((*m).keys.iter().map(|&k| self.decode_word(k, et)).collect())
                 }
                 (Ty::Enum(en), KIND_STRUCT) => {
                     let info = &self.tys.tab.enums[en as usize];

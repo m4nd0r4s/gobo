@@ -25,6 +25,14 @@ enum Target {
 enum Leaf {
     Set(Val),
     Push(Val),
+    /// A map or set operation on the container at the end of the path: `op` with the container
+    /// register in `a` (insert) or `b` (remove, whose result goes to `dst`).
+    Map {
+        op: Op,
+        x: u8,
+        y: u8,
+        dst: Option<u8>,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -714,10 +722,34 @@ impl<'a> FnCompiler<'a> {
                 self.move_n(dst, a, w);
                 self.next = mark;
             }
+            HKind::MapGet(m, key) => self.map_get_prim(m, key, dst, w),
+            HKind::MapHas(m, key) => {
+                let (rmark, mark) = (self.rc_next, self.next);
+                let (mr, mt) = self.rc_operand(m);
+                let (kr, ks, kt) = self.map_key_read(key);
+                self.emit(abc(if ks { Op::MapHasR } else { Op::MapHasP }, dst, mr, kr));
+                self.release_temp(kr, kt && ks);
+                self.release_temp(mr, mt);
+                self.rc_next = rmark;
+                self.next = mark;
+            }
+            HKind::MapLen(m) => {
+                let rmark = self.rc_next;
+                let (mr, mt) = self.rc_operand(m);
+                self.emit(abc(Op::MapLen, dst, mr, 0));
+                self.release_temp(mr, mt);
+                self.rc_next = rmark;
+            }
+            HKind::MapInsert(place, key, val) => self.map_insert(place, key, val.as_deref()),
+            HKind::MapRemove(place, key) => self.map_remove(place, key, dst),
             HKind::Str(_)
             | HKind::ToStr(_)
             | HKind::List(_)
             | HKind::EnumNew { .. }
+            | HKind::MapLit(_)
+            | HKind::SetNew
+            | HKind::MapKeys(_)
+            | HKind::MapValues(_)
             | HKind::Closure { .. } => {
                 unreachable!("rc expression in prim context")
             }
@@ -980,6 +1012,50 @@ impl<'a> FnCompiler<'a> {
                 self.call_closure(callee, args, e.ty, None);
                 self.emit(abc(Op::RcRet, rdst, 0, 0));
                 self.next = mark;
+            }
+            HKind::MapLit(entries) => {
+                let (ks, vr, _) = self.map_flags(e.ty);
+                let flags = (ks as u8) | (vr as u8) << 1;
+                self.emit(abc(Op::MapNew, rdst, flags, 0));
+                for (key, val) in entries {
+                    let (mark, rmark) = (self.next, self.rc_next);
+                    let (kr, _) = self.map_key_own(key);
+                    let (vreg, vrc) = self.map_val(val);
+                    self.emit(abc(Self::set_op(ks, vrc), rdst, kr, vreg));
+                    self.next = mark;
+                    self.rc_next = rmark;
+                }
+            }
+            HKind::SetNew => {
+                let (ks, _, _) = self.map_flags(e.ty);
+                self.emit(abc(Op::MapNew, rdst, (ks as u8) | 4, 0));
+            }
+            HKind::MapGet(m, key) => {
+                let (rmark, mark) = (self.rc_next, self.next);
+                let (mr, mt) = self.rc_operand(m);
+                let (kr, ks, kt) = self.map_key_read(key);
+                self.emit(abc(
+                    if ks { Op::MapGetRR } else { Op::MapGetPR },
+                    rdst,
+                    mr,
+                    kr,
+                ));
+                self.release_temp(kr, kt && ks);
+                self.release_temp(mr, mt);
+                self.rc_next = rmark;
+                self.next = mark;
+            }
+            HKind::MapKeys(m) | HKind::MapValues(m) => {
+                let rmark = self.rc_next;
+                let (mr, mt) = self.rc_operand(m);
+                let op = if matches!(e.kind, HKind::MapKeys(_)) {
+                    Op::MapKeys
+                } else {
+                    Op::MapValues
+                };
+                self.emit(abc(op, rdst, mr, 0));
+                self.release_temp(mr, mt);
+                self.rc_next = rmark;
             }
             HKind::Closure {
                 fid,
@@ -1540,7 +1616,7 @@ impl<'a> FnCompiler<'a> {
             }
         }
         let leaf_start = match leaf {
-            Leaf::Push(_) => n,
+            Leaf::Push(_) | Leaf::Map { .. } => n,
             Leaf::Set(_) => {
                 let mut k = n.saturating_sub(1);
                 while k > 0 && matches!(steps[k], Step::Off(..) | Step::Comp(_)) {
@@ -1589,6 +1665,12 @@ impl<'a> FnCompiler<'a> {
             }
         }
         match leaf {
+            Leaf::Map { op, x, y, dst } => {
+                match dst {
+                    Some(d) => self.emit(abc(op, d, cur, x)),
+                    None => self.emit(abc(op, cur, x, y)),
+                };
+            }
             Leaf::Push(Val::P(r, w)) => {
                 for k in 0..w {
                     self.emit(abc(Op::ListPushP, cur, r + k as u8, 0));
@@ -1819,6 +1901,153 @@ impl<'a> FnCompiler<'a> {
         }
         self.rc_next = rmark;
         a
+    }
+
+    // ---- maps and sets --------------------------------------------------------------------
+
+    /// `(keys are strings, values are object pointers, is a set)` of a map or set type. A value
+    /// wider than one slot is **boxed** in a heap object, so it is an object pointer too.
+    fn map_flags(&self, t: Ty) -> (bool, bool, bool) {
+        match t {
+            Ty::Map(i) => {
+                let (k, v) = self.hir.tab.map_kv(i);
+                (k == Ty::Str, self.rc(v) || self.width(v) > 1, false)
+            }
+            Ty::Set(i) => (self.hir.tab.set_elem(i) == Ty::Str, false, true),
+            _ => (false, false, false),
+        }
+    }
+
+    fn set_op(key_str: bool, val_rc: bool) -> Op {
+        match (key_str, val_rc) {
+            (false, false) => Op::MapSetPP,
+            (false, true) => Op::MapSetPR,
+            (true, false) => Op::MapSetRP,
+            (true, true) => Op::MapSetRR,
+        }
+    }
+
+    /// A key that is only read: `(register, is a string, register is a temporary)`.
+    fn map_key_read(&mut self, key: &HExpr) -> (u8, bool, bool) {
+        if key.ty == Ty::Str {
+            let (r, t) = self.rc_operand(key);
+            (r, true, t)
+        } else {
+            (self.expr_reg(key), false, false)
+        }
+    }
+
+    /// A key that the operation takes ownership of (a string is copied into a temporary).
+    fn map_key_own(&mut self, key: &HExpr) -> (u8, bool) {
+        if key.ty == Ty::Str {
+            let t = self.alloc_rc();
+            self.rc_to(key, t);
+            (t, true)
+        } else {
+            (self.expr_reg(key), false)
+        }
+    }
+
+    /// A value to store: `(register, in an rc register)`. Wide prim values are boxed.
+    fn map_val(&mut self, v: &HExpr) -> (u8, bool) {
+        let w = self.width(v.ty);
+        if self.rc(v.ty) {
+            let t = self.alloc_rc();
+            self.rc_to(v, t);
+            (t, true)
+        } else if w > 1 {
+            let t = self.alloc_rc();
+            let rg = self.expr_reg(v);
+            self.emit(abc(Op::ObjNew, t, 0, w as u8));
+            for k in 0..w {
+                self.emit(abc(Op::ObjInitP, t, k as u8, rg + k as u8));
+            }
+            (t, true)
+        } else {
+            (self.expr_reg(v), false)
+        }
+    }
+
+    /// `m.get(k)` into prim registers: a tag and the value (unboxed when it was boxed).
+    fn map_get_prim(&mut self, m: &HExpr, key: &HExpr, dst: u8, w: u16) {
+        let (rmark, mark) = (self.rc_next, self.next);
+        let (mr, mt) = self.rc_operand(m);
+        let (kr, ks, kt) = self.map_key_read(key);
+        if w == 2 {
+            self.emit(abc(
+                if ks { Op::MapGetRP } else { Op::MapGetPP },
+                dst,
+                mr,
+                kr,
+            ));
+        } else {
+            let t = self.alloc_rc();
+            self.emit(abc(if ks { Op::MapGetRR } else { Op::MapGetPR }, t, mr, kr));
+            self.emit(abx(Op::LoadI, dst, 0));
+            let j = self.emit(abx(Op::JmpNull, t, 0));
+            self.emit(abx(Op::LoadI, dst, 1));
+            for k in 0..w.saturating_sub(1) {
+                self.emit(abc(Op::ObjGetP, dst + 1 + k as u8, t, k as u8));
+            }
+            self.patch_here(&[j]);
+            self.emit(abc(Op::RcClear, t, 0, 0));
+        }
+        self.release_temp(kr, kt && ks);
+        self.release_temp(mr, mt);
+        self.rc_next = rmark;
+        self.next = mark;
+    }
+
+    fn map_insert(&mut self, place: &Place, key: &HExpr, val: Option<&HExpr>) {
+        let (mark, rmark) = (self.next, self.rc_next);
+        let (ks, _, _) = self.map_flags(place.ty);
+        let (kr, _) = self.map_key_own(key);
+        let (op, y) = match val {
+            None => (if ks { Op::SetAddR } else { Op::SetAddP }, 0),
+            Some(v) => {
+                let (vreg, vrc) = self.map_val(v);
+                (Self::set_op(ks, vrc), vreg)
+            }
+        };
+        if place.steps.is_empty() {
+            let lr = self.reg_of[place.root as usize] as u8;
+            self.emit(abc(op, lr, kr, y));
+        } else {
+            self.path_apply(
+                place,
+                Leaf::Map {
+                    op,
+                    x: kr,
+                    y,
+                    dst: None,
+                },
+            );
+        }
+        self.next = mark;
+        self.rc_next = rmark;
+    }
+
+    fn map_remove(&mut self, place: &Place, key: &HExpr, dst: u8) {
+        let (mark, rmark) = (self.next, self.rc_next);
+        let (kr, ks, kt) = self.map_key_read(key);
+        let op = if ks { Op::MapRemoveR } else { Op::MapRemoveP };
+        if place.steps.is_empty() {
+            let lr = self.reg_of[place.root as usize] as u8;
+            self.emit(abc(op, dst, lr, kr));
+        } else {
+            self.path_apply(
+                place,
+                Leaf::Map {
+                    op,
+                    x: kr,
+                    y: 0,
+                    dst: Some(dst),
+                },
+            );
+        }
+        self.release_temp(kr, kt && ks);
+        self.next = mark;
+        self.rc_next = rmark;
     }
 
     /// Call a closure value: the closure object travels as rc argument 0, then the arguments as

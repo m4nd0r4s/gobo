@@ -132,6 +132,7 @@ kinds!(
     MatchExpr,
     MatchArm,
     TupleExpr,
+    MapExpr,
     UnitExpr,
     TryExpr,
     ClosureExpr,

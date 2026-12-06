@@ -282,9 +282,11 @@ pub enum ExprKind {
         then: Block,
         els: Option<Box<Expr>>,
     },
-    /// `for var in lo..hi { }` or `for var in list { }`
+    /// `for var in lo..hi { }`, `for var in list { }` or `for (k, v) in map { }`
     For {
         var: Ident,
+        /// The second name of `for (a, b) in ..`.
+        var2: Option<Ident>,
         iter: Box<Expr>,
         body: Block,
     },
@@ -301,6 +303,8 @@ pub enum ExprKind {
     Unit,
     /// `(a, b)`
     Tuple(Vec<Expr>),
+    /// `{ k: v, .. }`
+    MapLit(Vec<(Expr, Expr)>),
     /// `match scrut { pat => body, .. }`
     Match {
         scrut: Box<Expr>,

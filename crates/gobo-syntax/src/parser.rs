@@ -1123,6 +1123,48 @@ impl<'a> Parser<'a> {
         self.finish();
     }
 
+    /// Does `{` start a map literal (`{ "a": 1 }`) rather than a block? A block never starts
+    /// with `key :`.
+    fn map_literal_ahead(&self) -> bool {
+        let key_start = matches!(
+            self.tok(1).kind,
+            K::StringLit | K::IntLit | K::FloatLit | K::Ident | K::TrueKw | K::FalseKw | K::Minus
+        );
+        if !key_start {
+            return false;
+        }
+        match self.tok(2).kind {
+            K::Colon => true,
+            // `Mode::Fast: 1`
+            K::ColonColon => self.tok(3).kind == K::Ident && self.tok(4).kind == K::Colon,
+            // `-1: "x"`
+            _ => self.tok(1).kind == K::Minus && self.tok(3).kind == K::Colon,
+        }
+    }
+
+    #[inline(never)]
+    fn map_expr(&mut self) {
+        self.start(K::MapExpr);
+        self.bump(); // `{`
+        let saved = std::mem::replace(&mut self.no_struct, false);
+        while !self.at(K::RBrace) && !self.at_eof() {
+            let before = self.pos;
+            self.expr(0);
+            if self.expect(K::Colon, "`:` and a value") {
+                self.expr(0);
+            }
+            if !self.eat(K::Comma) && !self.nl_before() && !self.at(K::RBrace) {
+                break;
+            }
+            if self.pos == before {
+                break;
+            }
+        }
+        self.no_struct = saved;
+        self.expect(K::RBrace, "`}` to close the map");
+        self.finish();
+    }
+
     /// `a::b::C`, or a struct literal when the last segment is capitalized.
     #[inline(never)]
     fn path_or_struct_lit(&mut self) {
@@ -1247,6 +1289,7 @@ impl<'a> Parser<'a> {
                 self.expect(K::RBracket, "`]`");
                 self.finish();
             }
+            K::LBrace if self.map_literal_ahead() => self.map_expr(),
             K::LBrace => self.block(),
             K::IfKw => self.if_expr(),
             K::WhileKw => {
@@ -1536,7 +1579,15 @@ impl<'a> Parser<'a> {
     fn for_expr(&mut self) {
         self.start(K::ForExpr);
         self.bump();
-        self.expect(K::Ident, "a loop variable");
+        if self.eat(K::LParen) {
+            // `for (k, v) in map`
+            self.expect(K::Ident, "a loop variable");
+            self.expect(K::Comma, "`,`");
+            self.expect(K::Ident, "a loop variable");
+            self.expect(K::RParen, "`)`");
+        } else {
+            self.expect(K::Ident, "a loop variable");
+        }
         self.expect(K::InKw, "`in`");
         let saved = std::mem::replace(&mut self.no_struct, true);
         let cp = self.checkpoint();

@@ -180,6 +180,85 @@ pub fn verify(p: &Program) -> Result<(), VerifyError> {
                         return Err(fail(pc, "Call: too many rc parameters".into()));
                     }
                 }
+                // maps and sets: a = destination or map, b, c as documented per op
+                Op::MapNew => rc(a)?,
+                Op::MapSetPP => {
+                    rc(a)?;
+                    prim(b, 1)?;
+                    prim(c, 1)?;
+                }
+                Op::MapSetPR => {
+                    rc(a)?;
+                    prim(b, 1)?;
+                    rc(c)?;
+                }
+                Op::MapSetRP => {
+                    rc(a)?;
+                    rc(b)?;
+                    prim(c, 1)?;
+                }
+                Op::MapSetRR => {
+                    rc(a)?;
+                    rc(b)?;
+                    rc(c)?;
+                }
+                Op::SetAddP => {
+                    rc(a)?;
+                    prim(b, 1)?;
+                }
+                Op::SetAddR => {
+                    rc(a)?;
+                    rc(b)?;
+                }
+                Op::MapGetPP => {
+                    prim(a, 2)?;
+                    rc(b)?;
+                    prim(c, 1)?;
+                }
+                Op::MapGetPR => {
+                    rc(a)?;
+                    rc(b)?;
+                    prim(c, 1)?;
+                }
+                Op::MapGetRP => {
+                    prim(a, 2)?;
+                    rc(b)?;
+                    rc(c)?;
+                }
+                Op::MapGetRR => {
+                    rc(a)?;
+                    rc(b)?;
+                    rc(c)?;
+                }
+                Op::MapHasP => {
+                    prim(a, 1)?;
+                    rc(b)?;
+                    prim(c, 1)?;
+                }
+                Op::MapHasR => {
+                    prim(a, 1)?;
+                    rc(b)?;
+                    rc(c)?;
+                }
+                // the map is `b`, the key `c`, and `a` says whether the key was there
+                Op::MapRemoveP => {
+                    prim(a, 1)?;
+                    rc(b)?;
+                    prim(c, 1)?;
+                }
+                Op::MapRemoveR => {
+                    prim(a, 1)?;
+                    rc(b)?;
+                    rc(c)?;
+                }
+                Op::MapLen => {
+                    prim(a, 1)?;
+                    rc(b)?;
+                }
+                Op::MapKeys | Op::MapValues => {
+                    rc(a)?;
+                    rc(b)?;
+                }
                 Op::CallClosure => {
                     // the callee is only known at run time: the argument area must fit the
                     // frame, `b` is the closure's rc register and `c` its type

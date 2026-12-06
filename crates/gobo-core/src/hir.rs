@@ -306,6 +306,23 @@ pub enum HKind {
     },
     /// Call a closure value.
     CallClosure(Box<HExpr>, Vec<HExpr>),
+    /// `{ k: v, .. }` (the expression's type is the map type; `{}` for an empty one).
+    MapLit(Vec<(HExpr, HExpr)>),
+    /// An empty `Set<T>`.
+    SetNew,
+    /// `m.get(k)`: `V?`.
+    MapGet(Box<HExpr>, Box<HExpr>),
+    /// `m.contains(k)` for a map or a set.
+    MapHas(Box<HExpr>, Box<HExpr>),
+    MapLen(Box<HExpr>),
+    /// `m.keys()` (also `s.to_list()`): `[K]` in insertion order.
+    MapKeys(Box<HExpr>),
+    /// `m.values()`: `[V]` in insertion order.
+    MapValues(Box<HExpr>),
+    /// `m.insert(k, v)` (a map) or `s.insert(x)` (a set: no value) on a place.
+    MapInsert(Place, Box<HExpr>, Option<Box<HExpr>>),
+    /// `m.remove(k)` on a place: whether the key was there.
+    MapRemove(Place, Box<HExpr>),
     /// Placeholder after a reported error.
     Error,
 }

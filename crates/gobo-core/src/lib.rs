@@ -127,6 +127,12 @@ fn sort_by<T, K: Ord>(xs: [T], key: fn(T) -> K) -> [T] {
     }
     out
 }
+/// A set of the distinct elements of `xs`, in the order they first appear.
+fn set<T: Hash>(xs: [T]) -> Set<T> {
+    var s: Set<T> = {}
+    for x in xs { s.insert(x) }
+    s
+}
 fn first_where<T>(xs: [T], pred: fn(T) -> bool) -> T? {
     for x in xs { if pred(x) { return Some(x) } }
     none

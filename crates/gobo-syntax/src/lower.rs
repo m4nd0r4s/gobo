@@ -455,6 +455,16 @@ impl Cx<'_> {
             K::LiteralExpr => self.literal(n),
             K::PathExpr => ExprKind::Path(path_of(n)),
             K::UnitExpr => ExprKind::Unit,
+            K::MapExpr => {
+                let items: Vec<Node<'_>> = nodes().collect();
+                ExprKind::MapLit(
+                    items
+                        .chunks(2)
+                        .filter(|c| c.len() == 2)
+                        .map(|c| (self.expr(c[0]), self.expr(c[1])))
+                        .collect(),
+                )
+            }
             K::TupleExpr => ExprKind::Tuple(nodes().map(|e| self.expr(e)).collect()),
             K::TryExpr => match nodes().next() {
                 Some(e) => ExprKind::Try(Box::new(self.expr(e))),
@@ -681,11 +691,22 @@ impl Cx<'_> {
 
         let mut it = nodes();
         match (it.next(), it.next().filter(|b| b.kind() == K::Block)) {
-            (Some(i), Some(b)) => ExprKind::For {
-                var: ident(n),
-                iter: Box::new(self.expr(i)),
-                body: self.block(b),
-            },
+            (Some(i), Some(b)) => {
+                let mut ids = n
+                    .child_tokens()
+                    .filter(|t| t.kind() == K::Ident)
+                    .map(|t| Ident {
+                        name: t.text().to_string(),
+                        span: t.span(),
+                    });
+                let var = ids.next().unwrap_or_else(|| ident(n));
+                ExprKind::For {
+                    var,
+                    var2: ids.next(),
+                    iter: Box::new(self.expr(i)),
+                    body: self.block(b),
+                }
+            }
             _ => ExprKind::Error,
         }
     }

@@ -401,6 +401,18 @@ fn const_value(tys: &Types<'_>, hir: &Hir, e: &HExpr, want: Ty) -> Option<Value>
             }
         }
         HKind::Unit => Value::Tuple(vec![]),
+        HKind::SetNew => Value::Set(vec![]),
+        HKind::MapLit(es) => {
+            let (kt, vt) = match e.ty {
+                Ty::Map(i) => hir.tab.map_kv(i),
+                _ => (Ty::Error, Ty::Error),
+            };
+            let mut out = Vec::new();
+            for (k, v) in es {
+                out.push((const_value(tys, hir, k, kt)?, const_value(tys, hir, v, vt)?));
+            }
+            Value::Map(out)
+        }
         HKind::Int(v) => Value::Int(*v),
         HKind::Float(v) => Value::Float(*v),
         HKind::Bool(v) => Value::Bool(*v),

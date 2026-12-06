@@ -8,6 +8,7 @@ use gobo_syntax::{Diagnostic, Span};
 use std::collections::HashMap;
 
 mod closure;
+mod coll;
 mod generic;
 mod pat;
 
@@ -963,6 +964,14 @@ impl Checker<'_> {
                     }
                     return self.result_ty(a, b);
                 }
+                if n == "Map" && args.len() == 2 {
+                    let (k, v) = (self.resolve_type(&args[0]), self.resolve_type(&args[1]));
+                    return self.map_ty(k, v, t.span);
+                }
+                if n == "Set" && args.len() == 1 {
+                    let e = self.resolve_type(&args[0]);
+                    return self.set_ty(e, t.span);
+                }
                 self.err(
                     Diagnostic::error(
                         "E0122",
@@ -1238,7 +1247,10 @@ impl Checker<'_> {
     fn is_const(e: &HExpr) -> bool {
         match &e.kind {
             HKind::Int(_) | HKind::Float(_) | HKind::Bool(_) | HKind::Str(_) | HKind::None => true,
-            HKind::Unit => true,
+            HKind::Unit | HKind::SetNew => true,
+            HKind::MapLit(es) => es
+                .iter()
+                .all(|(k, v)| Self::is_const(k) && Self::is_const(v)),
             HKind::EnumNew { fields, .. } => fields.iter().all(|(_, v)| Self::is_const(v)),
             HKind::Unary(UnOp::Neg, x) | HKind::Some(x) | HKind::Cast(x) => Self::is_const(x),
             HKind::List(xs) => xs.iter().all(Self::is_const),
@@ -1928,6 +1940,14 @@ impl Checker<'_> {
                 }
             },
             ExprKind::Unit => hx(Ty::Unit, HKind::Unit, span),
+            ExprKind::MapLit(entries) => self.map_lit(entries, expect, span),
+            ExprKind::Block(b)
+                if b.stmts.is_empty()
+                    && b.tail.is_none()
+                    && matches!(expect, Some(Ty::Map(_) | Ty::Set(_))) =>
+            {
+                self.empty_collection(expect.unwrap(), span).unwrap()
+            }
             ExprKind::Tuple(items) => self.tuple_expr(items, expect, span),
             ExprKind::Try(inner) => self.try_expr(inner, span),
             ExprKind::Match { scrut, arms } => self.match_expr(scrut, arms, expect, span),
@@ -1974,6 +1994,9 @@ impl Checker<'_> {
             }
             ExprKind::Index(base, idx) => {
                 let b = self.expr(base, None);
+                if matches!(b.ty, Ty::Map(_)) {
+                    return self.map_index(b, idx, span);
+                }
                 let i = self.expr(idx, Some(Ty::Int));
                 let i = self.coerce(i, Ty::Int, "index");
                 match b.ty {
@@ -1981,6 +2004,7 @@ impl Checker<'_> {
                         let el = self.tab.elem(k);
                         hx(el, HKind::Index(Box::new(b), Box::new(i)), span)
                     }
+                    Ty::Map(_) => self.map_index(b, idx, span),
                     Ty::Error => hx(Ty::Error, HKind::Error, span),
                     other => {
                         let n = self.ty_name(other);
@@ -2157,7 +2181,12 @@ impl Checker<'_> {
                 then,
                 els,
             } => self.if_let(pat, scrut, then, els.as_deref(), expect, span),
-            ExprKind::For { var, iter, body } => self.for_loop(var, iter, body, span),
+            ExprKind::For {
+                var,
+                var2,
+                iter,
+                body,
+            } => self.for_loop(var, var2.as_ref(), iter, body, span),
             ExprKind::Range(..) => {
                 self.err(Diagnostic::error(
                     "E0151",
@@ -2244,6 +2273,7 @@ impl Checker<'_> {
     fn for_loop(
         &mut self,
         var: &ast::Ident,
+        var2: Option<&ast::Ident>,
         iter: &ast::Expr,
         body: &ast::Block,
         span: Span,
@@ -2253,6 +2283,8 @@ impl Checker<'_> {
         let int_lit = |v: i64, sp: Span| hx(Ty::Int, HKind::Int(v), sp);
         let (idx, end, elem_of): (LocalId, HExpr, Option<(LocalId, Ty)>);
         let mut inclusive_range = false;
+        // a map being iterated: its hidden local, its type and its value type
+        let mut map_info: Option<(LocalId, Ty, Ty)> = None;
         match &iter.kind {
             ExprKind::Range(lo, hi, inclusive) => {
                 inclusive_range = *inclusive;
@@ -2269,6 +2301,27 @@ impl Checker<'_> {
             }
             _ => {
                 let it = self.expr(iter, None);
+                // maps and sets iterate over their keys, in insertion order
+                let it = match it.ty {
+                    Ty::Map(i) => {
+                        let (k, v) = self.tab.map_kv(i);
+                        let ml = self.hidden("$map", it.ty, false);
+                        let mty = it.ty;
+                        stmts.push(HStmt::Let(ml, it));
+                        map_info = Some((ml, mty, v));
+                        let lt = self.tab.list(k);
+                        hx(
+                            lt,
+                            HKind::MapKeys(Box::new(hx(mty, HKind::Local(ml), span))),
+                            span,
+                        )
+                    }
+                    Ty::Set(i) => {
+                        let lt = self.tab.list(self.tab.set_elem(i));
+                        hx(lt, HKind::MapKeys(Box::new(it)), span)
+                    }
+                    _ => it,
+                };
                 match it.ty {
                     Ty::List(k) => {
                         let et = self.tab.elem(k);
@@ -2302,7 +2355,7 @@ impl Checker<'_> {
                                 format!("cannot loop over a value of type `{n}`"),
                                 it.span,
                             )
-                            .with_help("loop over a range `0..n` or a list"),
+                            .with_help("loop over a range `0..n`, a list, a map or a set"),
                         );
                         self.scope.truncate(mark);
                         return hx(Ty::Error, HKind::Error, span);
@@ -2325,21 +2378,59 @@ impl Checker<'_> {
         );
         // body: let var = $i (or $list[$i]); { body }; $i += 1
         let inner_mark = self.scope.len();
-        let (vty, init) = match elem_of {
-            None => (Ty::Int, hx(Ty::Int, HKind::Local(idx), span)),
-            Some((lst, et)) => (
-                et,
-                hx(
-                    et,
-                    HKind::Index(
-                        Box::new(hx(self.locals[lst as usize].ty, HKind::Local(lst), span)),
-                        Box::new(hx(Ty::Int, HKind::Local(idx), span)),
+        let at = |this: &Self, lst: LocalId| {
+            hx(
+                this.tab_elem_of(this.locals[lst as usize].ty),
+                HKind::Index(
+                    Box::new(hx(this.locals[lst as usize].ty, HKind::Local(lst), span)),
+                    Box::new(hx(Ty::Int, HKind::Local(idx), span)),
+                ),
+                span,
+            )
+        };
+        if var2.is_some() && (elem_of.is_none() || (map_info.is_none() && elem_of.is_none())) {
+            self.err(Diagnostic::error(
+                "E0153",
+                "two loop variables need a map (`for (k, v) in m`) or a list (`for (i, x) in xs`)",
+                span,
+            ));
+        }
+        if map_info.is_some() && var2.is_none() {
+            self.err(
+                Diagnostic::error("E0153", "a map loop needs two names", var.span)
+                    .with_help("write `for (key, value) in map { .. }`, or loop over `map.keys()`"),
+            );
+        }
+        let (vty, init, second) = match (elem_of, var2.is_some(), map_info) {
+            (None, ..) => (Ty::Int, hx(Ty::Int, HKind::Local(idx), span), None),
+            (Some((lst, et)), false, _) => (et, at(self, lst), None),
+            (Some((lst, et)), true, None) => (
+                Ty::Int,
+                hx(Ty::Int, HKind::Local(idx), span),
+                Some((et, at(self, lst))),
+            ),
+            (Some((lst, et)), true, Some((ml, mty, vt))) => {
+                let opt = self.tab.opt(vt);
+                let get = hx(
+                    opt,
+                    HKind::MapGet(
+                        Box::new(hx(mty, HKind::Local(ml), span)),
+                        Box::new(at(self, lst)),
                     ),
                     span,
-                ),
-            ),
+                );
+                (
+                    et,
+                    at(self, lst),
+                    Some((vt, hx(vt, HKind::Unwrap(Box::new(get)), span))),
+                )
+            }
         };
         let v = self.declare(&var.name, vty, false, var.span);
+        let second_local = match (&second, var2) {
+            (Some((t, _)), Some(n2)) => Some(self.declare(&n2.name, *t, false, n2.span)),
+            _ => None,
+        };
         let b = self.block(body, None);
         if !matches!(b.ty, Ty::Unit | Ty::Never | Ty::Error) {
             let n = self.ty_name(b.ty);
@@ -2376,7 +2467,15 @@ impl Checker<'_> {
         let loop_body = hx(
             Ty::Unit,
             HKind::Block(
-                vec![HStmt::Let(v, init), HStmt::Expr(b), HStmt::Expr(bump)],
+                {
+                    let mut ss = vec![HStmt::Let(v, init)];
+                    if let (Some(l2), Some((_, init2))) = (second_local, second) {
+                        ss.push(HStmt::Let(l2, init2));
+                    }
+                    ss.push(HStmt::Expr(b));
+                    ss.push(HStmt::Expr(bump));
+                    ss
+                },
                 None,
             ),
             span,
@@ -2388,6 +2487,14 @@ impl Checker<'_> {
         )));
         self.scope.truncate(mark);
         hx(Ty::Unit, HKind::Block(stmts, None), span)
+    }
+
+    /// The element type of a list type (`Error` for anything else).
+    fn tab_elem_of(&self, t: Ty) -> Ty {
+        match t {
+            Ty::List(k) => self.tab.elem(k),
+            _ => Ty::Error,
+        }
     }
 
     fn hidden(&mut self, name: &str, ty: Ty, mutable: bool) -> LocalId {
@@ -2796,6 +2903,11 @@ impl Checker<'_> {
 
     fn assign(&mut self, op: Option<BinOp>, lhs: &ast::Expr, rhs: &ast::Expr, span: Span) -> HExpr {
         let unit_err = hx(Ty::Error, HKind::Error, span);
+        if let ExprKind::Index(base, key) = &lhs.kind
+            && let Some(h) = self.map_assign(op, base, key, rhs, span)
+        {
+            return h;
+        }
         let Some(place) = self.place(lhs) else {
             // still check the right side for its own errors
             self.expr(rhs, None);
@@ -3239,6 +3351,9 @@ impl Checker<'_> {
             && self.tab.enums[en as usize].result.is_some()
         {
             return self.result_method(b, m, args, span);
+        }
+        if let Some(h) = self.coll_method(&b, base, m, args, span) {
+            return h;
         }
         let name = m.name.as_str();
         let known = matches!(

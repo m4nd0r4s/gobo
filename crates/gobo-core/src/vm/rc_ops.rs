@@ -300,6 +300,268 @@ rc_ops! {
     };
 }
 
+// ---- maps and sets -----------------------------------------------------------------------
+
+#[inline(always)]
+unsafe fn map_of(slot: usize) -> Result<*mut MapObj, Trap> {
+    unsafe { Ok(expect(slot, KIND_MAP)? as *mut MapObj) }
+}
+
+/// The index key of a word operand or a string operand.
+#[inline(always)]
+unsafe fn key_w(p: *mut u64, r: usize) -> HKey {
+    unsafe { HKey::W(*p.add(r)) }
+}
+#[inline(always)]
+unsafe fn key_s(rcb: *mut usize, r: usize) -> Result<HKey, Trap> {
+    unsafe {
+        let s = expect(*rcb.add(r), KIND_STR)?;
+        Ok(str_key(s as usize))
+    }
+}
+
+/// Insert or update. `kw`: word key (else the string in rc register `kreg`), `val`: where the
+/// value comes from. The key and an rc value are **moved** out of their registers.
+unsafe fn map_set(
+    p: *mut u64,
+    rcb: *mut usize,
+    ins: u32,
+    key_is_str: bool,
+    val_is_rc: bool,
+) -> RcR {
+    unsafe {
+        let slot = rcb.add(a_of(ins));
+        let m = unique(slot, KIND_MAP)? as *mut MapObj;
+        let fl = (*m).flags();
+        if (fl & MAP_KEY_STR != 0) != key_is_str
+            || (fl & MAP_VAL_RC != 0) != val_is_rc
+            || fl & MAP_SET != 0
+        {
+            return Err(Trap::BadObject);
+        }
+        let hk = if key_is_str {
+            key_s(rcb, b_of(ins))?
+        } else {
+            key_w(p, b_of(ins))
+        };
+        let new_val: u64 = if val_is_rc {
+            *rcb.add(c_of(ins)) as u64
+        } else {
+            *p.add(c_of(ins))
+        };
+        match (*m).find(&hk) {
+            Some(i) => {
+                let old = std::mem::replace(&mut (*m).vals[i], new_val);
+                if val_is_rc {
+                    *rcb.add(c_of(ins)) = 0;
+                    release(old as usize);
+                }
+                if key_is_str {
+                    // the key stays; the new key pointer is not needed
+                    let kp = rcb.add(b_of(ins));
+                    let old_k = *kp;
+                    *kp = 0;
+                    release(old_k);
+                }
+            }
+            None => {
+                if (*m).keys.len() >= MAX_LIST_LEN {
+                    return Err(Trap::OutOfMemory);
+                }
+                let pos = (*m).keys.len() as u32;
+                (*m).index.insert(hk, pos);
+                if key_is_str {
+                    let kp = rcb.add(b_of(ins));
+                    (*m).keys.push(*kp as u64);
+                    *kp = 0;
+                } else {
+                    (*m).keys.push(*p.add(b_of(ins)));
+                }
+                (*m).vals.push(new_val);
+                if val_is_rc {
+                    *rcb.add(c_of(ins)) = 0;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+unsafe fn set_add(p: *mut u64, rcb: *mut usize, ins: u32, key_is_str: bool) -> RcR {
+    unsafe {
+        let slot = rcb.add(a_of(ins));
+        let m = unique(slot, KIND_MAP)? as *mut MapObj;
+        let fl = (*m).flags();
+        if (fl & MAP_KEY_STR != 0) != key_is_str || fl & MAP_SET == 0 {
+            return Err(Trap::BadObject);
+        }
+        let hk = if key_is_str {
+            key_s(rcb, b_of(ins))?
+        } else {
+            key_w(p, b_of(ins))
+        };
+        if (*m).find(&hk).is_none() {
+            if (*m).keys.len() >= MAX_LIST_LEN {
+                return Err(Trap::OutOfMemory);
+            }
+            let pos = (*m).keys.len() as u32;
+            (*m).index.insert(hk, pos);
+            if key_is_str {
+                let kp = rcb.add(b_of(ins));
+                (*m).keys.push(*kp as u64);
+                *kp = 0;
+            } else {
+                (*m).keys.push(*p.add(b_of(ins)));
+            }
+        } else if key_is_str {
+            let kp = rcb.add(b_of(ins));
+            let old = *kp;
+            *kp = 0;
+            release(old);
+        }
+        Ok(())
+    }
+}
+
+/// `a`: the destination, `b`: the map, `c`: the key.
+unsafe fn map_get(
+    p: *mut u64,
+    rcb: *mut usize,
+    ins: u32,
+    key_is_str: bool,
+    val_is_rc: bool,
+) -> RcR {
+    unsafe {
+        let m = map_of(*rcb.add(b_of(ins)))?;
+        let fl = (*m).flags();
+        if (fl & MAP_KEY_STR != 0) != key_is_str
+            || (fl & MAP_VAL_RC != 0) != val_is_rc
+            || fl & MAP_SET != 0
+        {
+            return Err(Trap::BadObject);
+        }
+        let hk = if key_is_str {
+            key_s(rcb, c_of(ins))?
+        } else {
+            key_w(p, c_of(ins))
+        };
+        let found = (*m).find(&hk).map(|i| (*m).vals[i]);
+        if val_is_rc {
+            let v = found.unwrap_or(0) as usize;
+            retain(v);
+            put(rcb.add(a_of(ins)), v);
+        } else {
+            match found {
+                Some(v) => {
+                    *p.add(a_of(ins)) = 1;
+                    *p.add(a_of(ins) + 1) = v;
+                }
+                None => *p.add(a_of(ins)) = 0,
+            }
+        }
+        Ok(())
+    }
+}
+
+unsafe fn map_has(p: *mut u64, rcb: *mut usize, ins: u32, key_is_str: bool) -> RcR {
+    unsafe {
+        let m = map_of(*rcb.add(b_of(ins)))?;
+        if ((*m).flags() & MAP_KEY_STR != 0) != key_is_str {
+            return Err(Trap::BadObject);
+        }
+        let hk = if key_is_str {
+            key_s(rcb, c_of(ins))?
+        } else {
+            key_w(p, c_of(ins))
+        };
+        *p.add(a_of(ins)) = (*m).find(&hk).is_some() as u64;
+        Ok(())
+    }
+}
+
+/// Remove a key; `a` receives whether it was present.
+unsafe fn map_remove(p: *mut u64, rcb: *mut usize, ins: u32, key_is_str: bool) -> RcR {
+    unsafe {
+        let slot = rcb.add(b_of(ins));
+        let m = unique(slot, KIND_MAP)? as *mut MapObj;
+        let fl = (*m).flags();
+        if (fl & MAP_KEY_STR != 0) != key_is_str {
+            return Err(Trap::BadObject);
+        }
+        let hk = if key_is_str {
+            key_s(rcb, c_of(ins))?
+        } else {
+            key_w(p, c_of(ins))
+        };
+        match (*m).find(&hk) {
+            Some(i) => {
+                let (k, v) = (*m).remove_at(i, &hk);
+                if fl & MAP_KEY_STR != 0 {
+                    release(k as usize);
+                }
+                if let Some(v) = v
+                    && fl & MAP_VAL_RC != 0
+                {
+                    release(v as usize);
+                }
+                *p.add(a_of(ins)) = 1;
+            }
+            None => *p.add(a_of(ins)) = 0,
+        }
+        Ok(())
+    }
+}
+
+rc_ops! {
+    rc_map_new => |p, rcb, out, ins, f| {
+        put(rcb.add(a_of(ins)), new_map(b_of(ins) as u32) as usize);
+        Ok(())
+    };
+    rc_map_set_pp => |p, rcb, out, ins, f| map_set(p, rcb, ins, false, false);
+    rc_map_set_pr => |p, rcb, out, ins, f| map_set(p, rcb, ins, false, true);
+    rc_map_set_rp => |p, rcb, out, ins, f| map_set(p, rcb, ins, true, false);
+    rc_map_set_rr => |p, rcb, out, ins, f| map_set(p, rcb, ins, true, true);
+    rc_set_add_p => |p, rcb, out, ins, f| set_add(p, rcb, ins, false);
+    rc_set_add_r => |p, rcb, out, ins, f| set_add(p, rcb, ins, true);
+    rc_map_get_pp => |p, rcb, out, ins, f| map_get(p, rcb, ins, false, false);
+    rc_map_get_pr => |p, rcb, out, ins, f| map_get(p, rcb, ins, false, true);
+    rc_map_get_rp => |p, rcb, out, ins, f| map_get(p, rcb, ins, true, false);
+    rc_map_get_rr => |p, rcb, out, ins, f| map_get(p, rcb, ins, true, true);
+    rc_map_has_p => |p, rcb, out, ins, f| map_has(p, rcb, ins, false);
+    rc_map_has_r => |p, rcb, out, ins, f| map_has(p, rcb, ins, true);
+    rc_map_remove_p => |p, rcb, out, ins, f| map_remove(p, rcb, ins, false);
+    rc_map_remove_r => |p, rcb, out, ins, f| map_remove(p, rcb, ins, true);
+    rc_map_len => |p, rcb, out, ins, f| {
+        let m = map_of(*rcb.add(b_of(ins)))?;
+        *p.add(a_of(ins)) = (*m).keys.len() as u64;
+        Ok(())
+    };
+    rc_map_keys => |p, rcb, out, ins, f| {
+        let m = map_of(*rcb.add(b_of(ins)))?;
+        let str_keys = (*m).flags() & MAP_KEY_STR != 0;
+        let l = new_list(if str_keys { KIND_LIST_R } else { KIND_LIST_P }, (*m).keys.len());
+        if str_keys {
+            for &k in (*m).keys.iter() { retain(k as usize); }
+        }
+        (*(l as *mut ListObj)).data.extend_from_slice(&(*m).keys);
+        put(rcb.add(a_of(ins)), l as usize);
+        Ok(())
+    };
+    rc_map_values => |p, rcb, out, ins, f| {
+        let m = map_of(*rcb.add(b_of(ins)))?;
+        let fl = (*m).flags();
+        if fl & MAP_SET != 0 { return Err(Trap::BadObject); }
+        let vrc = fl & MAP_VAL_RC != 0;
+        let l = new_list(if vrc { KIND_LIST_R } else { KIND_LIST_P }, (*m).vals.len());
+        if vrc {
+            for &v in (*m).vals.iter() { retain(v as usize); }
+        }
+        (*(l as *mut ListObj)).data.extend_from_slice(&(*m).vals);
+        put(rcb.add(a_of(ins)), l as usize);
+        Ok(())
+    };
+}
+
 macro_rules! rc_op_list {
     ($cb:ident) => {
         $cb! {
@@ -338,6 +600,24 @@ macro_rules! rc_op_list {
             StrFromB str_from_b h_str_from_b;
             IsNull is_null h_is_null;
             UnwrapR unwrap_r h_unwrap_r;
+            MapNew rc_map_new h_map_new;
+            MapSetPP rc_map_set_pp h_map_set_pp;
+            MapSetPR rc_map_set_pr h_map_set_pr;
+            MapSetRP rc_map_set_rp h_map_set_rp;
+            MapSetRR rc_map_set_rr h_map_set_rr;
+            SetAddP rc_set_add_p h_set_add_p;
+            SetAddR rc_set_add_r h_set_add_r;
+            MapGetPP rc_map_get_pp h_map_get_pp;
+            MapGetPR rc_map_get_pr h_map_get_pr;
+            MapGetRP rc_map_get_rp h_map_get_rp;
+            MapGetRR rc_map_get_rr h_map_get_rr;
+            MapHasP rc_map_has_p h_map_has_p;
+            MapHasR rc_map_has_r h_map_has_r;
+            MapRemoveP rc_map_remove_p h_map_remove_p;
+            MapRemoveR rc_map_remove_r h_map_remove_r;
+            MapLen rc_map_len h_map_len;
+            MapKeys rc_map_keys h_map_keys;
+            MapValues rc_map_values h_map_values;
         }
     };
 }
@@ -395,6 +675,24 @@ macro_rules! rc_pat {
             | Op::StrFromB
             | Op::IsNull
             | Op::UnwrapR
+            | Op::MapNew
+            | Op::MapSetPP
+            | Op::MapSetPR
+            | Op::MapSetRP
+            | Op::MapSetRR
+            | Op::SetAddP
+            | Op::SetAddR
+            | Op::MapGetPP
+            | Op::MapGetPR
+            | Op::MapGetRP
+            | Op::MapGetRR
+            | Op::MapHasP
+            | Op::MapHasR
+            | Op::MapRemoveP
+            | Op::MapRemoveR
+            | Op::MapLen
+            | Op::MapKeys
+            | Op::MapValues
     };
 }
 pub(super) use rc_pat;

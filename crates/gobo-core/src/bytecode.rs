@@ -53,6 +53,10 @@ ops! {
     StrK, StrCat, StrEq, StrLen, StrFromI, StrFromF, StrFromB,
     // options of rc values: null is `none`
     IsNull, UnwrapR, AssertSome,
+    // maps and sets (`P`/`R`: a word or an object pointer, key first then value)
+    MapNew, MapSetPP, MapSetPR, MapSetRP, MapSetRR, SetAddP, SetAddR,
+    MapGetPP, MapGetPR, MapGetRP, MapGetRR, MapHasP, MapHasR, MapRemoveP, MapRemoveR,
+    MapLen, MapKeys, MapValues,
     // conditional jumps on an rc register (a = rc register, sbx = offset)
     JmpNull, JmpNotNull,
 }
