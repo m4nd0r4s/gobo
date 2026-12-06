@@ -36,10 +36,6 @@ fn ident(n: Node<'_>) -> Ident {
     }
 }
 
-fn first_non_trivia(n: Node<'_>) -> Span {
-    n.child_tokens().next().map_or(n.span(), |t| t.span())
-}
-
 impl Cx<'_> {
     fn struct_decl(&mut self, n: Node<'_>, data: bool) -> StructDecl {
         let fields = n
