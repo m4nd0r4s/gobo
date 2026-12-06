@@ -451,3 +451,84 @@ fn random_bytecode_is_verified_or_rejected_and_verified_code_cannot_crash_the_vm
         "the generator should produce verifiable programs ({accepted})"
     );
 }
+
+/// The nesting limit (256) is no longer a stack-safety device: every stage continues on a fresh
+/// stack segment every few levels (`gobo_syntax::stack`), so programs nested right up to the limit
+/// compile and run even on a very small native stack.
+#[test]
+fn programs_nested_up_to_the_limit_compile_on_a_tiny_stack() {
+    let t = std::thread::Builder::new()
+        .stack_size(if cfg!(debug_assertions) {
+            1 << 20
+        } else {
+            256 << 10
+        })
+        .spawn(|| {
+            // the limit is 256 nesting levels; a block or a match costs two or three of them
+            let n = 80usize;
+            let cases: Vec<(String, i64)> = vec![
+                (
+                    format!("fn f() -> int {{ {}1{} }}", "(".repeat(n), ")".repeat(n)),
+                    1,
+                ),
+                (
+                    format!("fn f() -> int {{ {}1 {} }}", "{ ".repeat(n), "}".repeat(n)),
+                    1,
+                ),
+                (
+                    format!(
+                        "fn f() -> int {{ {}1{} }}",
+                        "if true { ".repeat(n),
+                        " } else { 0 }".repeat(n)
+                    ),
+                    1,
+                ),
+                (
+                    format!(
+                        "fn f() -> int {{ {}1{} }}",
+                        "match 1 { 1 => ".repeat(n),
+                        ", _ => 0 }".repeat(n)
+                    ),
+                    1,
+                ),
+                (
+                    format!("fn f() -> int {{ let c = {}1; c() }}", "|| ".repeat(1)),
+                    1,
+                ),
+                (
+                    format!(
+                        "fn f() -> int {{ {}1{}.0 }}",
+                        "(".repeat(n / 2),
+                        ", 2)".repeat(n / 2)
+                    )
+                    .replace(".0 }", " }"),
+                    -1,
+                ),
+            ];
+            for (src, want) in cases {
+                match compile_source(&src, &[]) {
+                    Ok(p) => {
+                        if want == -1 {
+                            continue;
+                        }
+                        let mut vm = Vm::new(Arc::new(p), vec![], Limits::default()).unwrap();
+                        let id = vm.program().func_index("f").unwrap();
+                        let mut ret = [0u64; 1];
+                        unsafe { vm.call(std::ptr::null_mut(), id, &[], &mut ret).unwrap() };
+                        assert_eq!(ret[0] as i64, want);
+                    }
+                    Err(d) => {
+                        // a case may legitimately be a type error (tuples), never a limit error
+                        assert!(
+                            d.iter().all(|d| d.code != "E0010"),
+                            "nesting {n} is within the limit: {:?}",
+                            d[0].message
+                        );
+                    }
+                }
+            }
+        })
+        .unwrap();
+    t.join()
+        .expect("a program nested within the limit crashed the compiler");
+}

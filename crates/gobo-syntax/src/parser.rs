@@ -8,7 +8,7 @@ use crate::lexer::{Token, lex};
 use crate::{Diagnostic, Span, SyntaxKind, SyntaxKind as K};
 
 /// Maximum nesting of blocks and expressions (a compiler-DoS limit, see proposal §9).
-pub const MAX_DEPTH: u32 = 64;
+pub const MAX_DEPTH: u32 = 256;
 /// Maximum length of a left-nested chain (`a + b + c ...`, `a.b.c ...`, `f(x)(y) ...`).
 pub const MAX_CHAIN: u32 = 256;
 
@@ -757,7 +757,7 @@ impl<'a> Parser<'a> {
             self.leave();
             return;
         }
-        self.ty_inner();
+        crate::stack::segmented(self.depth, self, |p| p.ty_inner());
         self.leave();
     }
 
@@ -1003,7 +1003,7 @@ impl<'a> Parser<'a> {
             self.leave();
             return;
         }
-        self.expr_inner(min_bp);
+        crate::stack::segmented(self.depth, self, |p| p.expr_inner(min_bp));
         self.leave();
     }
 
@@ -1444,6 +1444,11 @@ impl<'a> Parser<'a> {
             self.leave();
             return;
         }
+        crate::stack::segmented(self.depth, self, |p| p.pat_body());
+        self.leave();
+    }
+
+    fn pat_body(&mut self) {
         let cp = self.checkpoint();
         self.pat_atom();
         if self.at(K::Pipe) {
@@ -1453,7 +1458,6 @@ impl<'a> Parser<'a> {
             }
             self.finish();
         }
-        self.leave();
     }
 
     #[inline(never)]

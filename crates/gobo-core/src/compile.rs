@@ -144,6 +144,8 @@ struct FnCompiler<'a> {
     max: u32,
     rc_next: u32,
     rc_max: u32,
+    /// Nesting depth of the walk (it moves to a fresh stack segment every few levels).
+    depth: u32,
 }
 
 fn cmp_negate(op: BinOp) -> BinOp {
@@ -177,6 +179,7 @@ impl<'a> FnCompiler<'a> {
             max: 0,
             rc_next: 0,
             rc_max: 0,
+            depth: 0,
         }
     }
 
@@ -493,6 +496,12 @@ impl<'a> FnCompiler<'a> {
     }
 
     fn expr_to(&mut self, e: &HExpr, dst: u8) {
+        self.depth += 1;
+        gobo_syntax::stack::segmented(self.depth, self, |s| s.expr_to_impl(e, dst));
+        self.depth -= 1;
+    }
+
+    fn expr_to_impl(&mut self, e: &HExpr, dst: u8) {
         self.cur_span = e.span.start;
         let w = self.width(e.ty);
         match &e.kind {
@@ -860,6 +869,12 @@ impl<'a> FnCompiler<'a> {
 
     /// Evaluate an rc-shaped expression into the rc register `rdst` (releasing its old value).
     fn rc_to(&mut self, e: &HExpr, rdst: u8) {
+        self.depth += 1;
+        gobo_syntax::stack::segmented(self.depth, self, |s| s.rc_to_impl(e, rdst));
+        self.depth -= 1;
+    }
+
+    fn rc_to_impl(&mut self, e: &HExpr, rdst: u8) {
         self.cur_span = e.span.start;
         match &e.kind {
             HKind::Local(l) => {

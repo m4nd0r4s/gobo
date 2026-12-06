@@ -5,7 +5,7 @@ use crate::green::{Node, SyntaxTree};
 use crate::{Diagnostic, Span, SyntaxKind as K};
 
 pub fn lower(tree: &SyntaxTree, diags: &mut Vec<Diagnostic>) -> Module {
-    let mut cx = Cx { diags };
+    let mut cx = Cx { diags, depth: 0 };
     let mut items = Vec::new();
     for n in tree.root().child_nodes() {
         match n.kind() {
@@ -126,6 +126,8 @@ pub fn lower(tree: &SyntaxTree, diags: &mut Vec<Diagnostic>) -> Module {
 
 struct Cx<'d> {
     diags: &'d mut Vec<Diagnostic>,
+    /// Nesting depth of the walk (it moves to a fresh stack segment every few levels).
+    depth: u32,
 }
 
 /// The `a::b::C` of a path-like node: its direct identifier tokens joined by `::`.
@@ -373,6 +375,13 @@ impl Cx<'_> {
     }
 
     fn ty(&mut self, n: Node<'_>) -> TypeExpr {
+        self.depth += 1;
+        let r = crate::stack::segmented(self.depth, self, |s| s.ty_impl(n));
+        self.depth -= 1;
+        r
+    }
+
+    fn ty_impl(&mut self, n: Node<'_>) -> TypeExpr {
         let span = trimmed(n);
         let kind = match n.kind() {
             K::TypeRef => match n.child_token(K::Ident) {
@@ -418,6 +427,13 @@ impl Cx<'_> {
     }
 
     fn block(&mut self, n: Node<'_>) -> Block {
+        self.depth += 1;
+        let r = crate::stack::segmented(self.depth, self, |s| s.block_impl(n));
+        self.depth -= 1;
+        r
+    }
+
+    fn block_impl(&mut self, n: Node<'_>) -> Block {
         let mut stmts = Vec::new();
         let mut tail = None;
         let items: Vec<Node<'_>> = n.child_nodes().collect();
@@ -463,6 +479,13 @@ impl Cx<'_> {
     }
 
     fn expr(&mut self, n: Node<'_>) -> Expr {
+        self.depth += 1;
+        let r = crate::stack::segmented(self.depth, self, |s| s.expr_impl(n));
+        self.depth -= 1;
+        r
+    }
+
+    fn expr_impl(&mut self, n: Node<'_>) -> Expr {
         let span = trimmed(n);
         let nodes = || n.child_nodes();
         let kind = match n.kind() {
@@ -852,6 +875,13 @@ impl Cx<'_> {
     }
 
     fn pat(&mut self, n: Node<'_>) -> Pat {
+        self.depth += 1;
+        let r = crate::stack::segmented(self.depth, self, |s| s.pat_impl(n));
+        self.depth -= 1;
+        r
+    }
+
+    fn pat_impl(&mut self, n: Node<'_>) -> Pat {
         let span = trimmed(n);
         let nodes = || n.child_nodes();
         let kind = match n.kind() {

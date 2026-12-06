@@ -80,6 +80,7 @@ pub fn check_with(
         ctxs: Vec::new(),
         extra_fns: Vec::new(),
         closure_count: 0,
+        depth: 0,
     };
     let fns = cx.run(module);
     if cx.diags.is_empty() {
@@ -165,6 +166,8 @@ struct Checker<'h> {
     /// Bodies of the closures met so far, with their function ids.
     extra_fns: Vec<(u32, HirFn)>,
     closure_count: u32,
+    /// Nesting depth of the walk (it moves to a fresh stack segment every few levels).
+    depth: u32,
 }
 
 /// A value a closure captured (by value, when the closure was created).
@@ -1988,6 +1991,13 @@ impl Checker<'_> {
     // ---- blocks and statements ----------------------------------------------------------
 
     fn block(&mut self, b: &ast::Block, expect: Option<Ty>) -> HExpr {
+        self.depth += 1;
+        let r = gobo_syntax::stack::segmented(self.depth, self, |s| s.block_impl(b, expect));
+        self.depth -= 1;
+        r
+    }
+
+    fn block_impl(&mut self, b: &ast::Block, expect: Option<Ty>) -> HExpr {
         let mark = self.scope.len();
         let mut stmts = Vec::new();
         let mut last_diverges = false;
@@ -2036,6 +2046,13 @@ impl Checker<'_> {
     // ---- expressions --------------------------------------------------------------------
 
     fn expr(&mut self, e: &ast::Expr, expect: Option<Ty>) -> HExpr {
+        self.depth += 1;
+        let r = gobo_syntax::stack::segmented(self.depth, self, |s| s.expr_impl(e, expect));
+        self.depth -= 1;
+        r
+    }
+
+    fn expr_impl(&mut self, e: &ast::Expr, expect: Option<Ty>) -> HExpr {
         let span = e.span;
         match &e.kind {
             ExprKind::Error => hx(Ty::Error, HKind::Error, span),
