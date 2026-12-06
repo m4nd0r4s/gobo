@@ -12,6 +12,13 @@ pub fn lower(tree: &SyntaxTree, diags: &mut Vec<Diagnostic>) -> Module {
             K::FnDef => items.push(Item::Fn(cx.fn_decl(n))),
             K::StructDef => items.push(Item::Struct(cx.struct_decl(n, false))),
             K::DataDef => items.push(Item::Struct(cx.struct_decl(n, true))),
+            K::EcsTypeDef => items.push(Item::Ecs(cx.ecs_decl(n))),
+            K::BehaviourDef => items.push(Item::Behaviour(cx.behaviour_decl(n))),
+            K::SystemDef => {
+                let mut f = cx.fn_decl(n);
+                f.name = ident_nth(n, 1);
+                items.push(Item::System(f));
+            }
             K::ValidateDef => items.push(Item::Validate(cx.validate_decl(n))),
             K::EnumDef => items.push(Item::Enum(cx.enum_decl(n))),
             K::TraitDef => items.push(Item::Trait(TraitDecl {
@@ -155,7 +162,78 @@ fn ident(n: Node<'_>) -> Ident {
     }
 }
 
+/// The `k`-th identifier token directly under `n` (contextual keywords are identifiers too).
+fn ident_nth(n: Node<'_>, k: usize) -> Ident {
+    match n.child_tokens().filter(|t| t.kind() == K::Ident).nth(k) {
+        Some(t) => Ident {
+            name: t.text().to_string(),
+            span: t.span(),
+        },
+        None => Ident {
+            name: "<missing>".into(),
+            span: Span::new(n.span().start, n.span().start),
+        },
+    }
+}
+
 impl Cx<'_> {
+    fn ecs_decl(&mut self, n: Node<'_>) -> EcsDecl {
+        let kind = match n.child_token(K::Ident).map(|t| t.text()) {
+            Some("event") => EcsKind::Event,
+            Some("message") => EcsKind::Message,
+            Some("resource") => EcsKind::Resource,
+            _ => EcsKind::Component,
+        };
+        let mut decl = self.struct_decl(n, false);
+        decl.name = ident_nth(n, 1);
+        EcsDecl { kind, decl }
+    }
+
+    fn behaviour_decl(&mut self, n: Node<'_>) -> BehaviourDecl {
+        let requires = n.child_node(K::RequiresClause).map_or_else(Vec::new, |r| {
+            r.child_tokens()
+                .filter(|t| t.kind() == K::Ident)
+                .skip(1)
+                .map(|t| Ident {
+                    name: t.text().to_string(),
+                    span: t.span(),
+                })
+                .collect()
+        });
+        let mut fields = Vec::new();
+        let mut hooks = Vec::new();
+        let mut fns = Vec::new();
+        let sd = self.struct_decl(n, false);
+        fields.extend(sd.fields);
+        for c in n.child_nodes() {
+            match c.kind() {
+                K::FnDef => fns.push(self.fn_decl(c)),
+                K::HookDef => {
+                    let f = self.fn_decl(c);
+                    hooks.push(HookDecl {
+                        name: ident_nth(c, 1),
+                        params: f.params,
+                        body: f.body,
+                        attrs: f.attrs,
+                        doc: f.doc,
+                        span: f.span,
+                    });
+                }
+                _ => {}
+            }
+        }
+        BehaviourDecl {
+            name: ident_nth(n, 1),
+            requires,
+            fields,
+            hooks,
+            fns,
+            attrs: sd.attrs,
+            doc: sd.doc,
+            span: sd.span,
+        }
+    }
+
     fn struct_decl(&mut self, n: Node<'_>, data: bool) -> StructDecl {
         let fields = n
             .child_nodes()
@@ -172,6 +250,7 @@ impl Cx<'_> {
                         .find(|c| is_type(c.kind()))
                         .map_or_else(|| err_ty(f), |t| self.ty(t)),
                     export: f.child_token(K::ExportKw).is_some(),
+                    state: f.child_token(K::VarKw).is_some(),
                     default,
                     attrs: self.attrs(f),
                     doc: doc_of(f),
@@ -599,6 +678,11 @@ impl Cx<'_> {
                 Some(b) => ExprKind::Loop(self.block(b)),
                 None => ExprKind::Error,
             },
+            K::QueryExpr => ExprKind::Query(self.query_expr(n)),
+            K::RemovedExpr => match nodes().find(|c| is_type(c.kind())) {
+                Some(t) => ExprKind::Removed(self.ty(t)),
+                None => ExprKind::Error,
+            },
             K::BreakExpr => ExprKind::Break,
             K::ContinueExpr => ExprKind::Continue,
             K::ForExpr => self.lower_for_expr(n),
@@ -669,8 +753,59 @@ impl Cx<'_> {
             Some(K::SlashEq) => Some(BinOp::Div),
             _ => None,
         };
+        let assign_ne = n.child_tokens().any(|t| t.kind() == K::QuestionEq);
         let mut it = nodes();
         match (it.next(), it.next()) {
+            (Some(l), Some(r)) if assign_ne => {
+                // `a ?= b` is `{ let $ne = b; if a != $ne { a = $ne } }`
+                let (lhs, rhs) = (self.expr(l), self.expr(r));
+                let sp = trimmed(n);
+                let tmp = |span| Expr {
+                    kind: ExprKind::Path("$ne".to_string()),
+                    span,
+                };
+                let assign = Expr {
+                    kind: ExprKind::Assign {
+                        op: None,
+                        lhs: Box::new(lhs.clone()),
+                        rhs: Box::new(tmp(sp)),
+                    },
+                    span: sp,
+                };
+                let cond = Expr {
+                    kind: ExprKind::Binary(BinOp::Ne, Box::new(lhs), Box::new(tmp(sp))),
+                    span: sp,
+                };
+                let then = Block {
+                    stmts: vec![Stmt::Expr(assign)],
+                    tail: None,
+                    span: sp,
+                };
+                ExprKind::Block(Block {
+                    stmts: vec![
+                        Stmt::Let(LetStmt {
+                            mutable: false,
+                            name: Ident {
+                                name: "$ne".to_string(),
+                                span: sp,
+                            },
+                            ty: None,
+                            init: rhs,
+                            span: sp,
+                        }),
+                        Stmt::Expr(Expr {
+                            kind: ExprKind::If {
+                                cond: Box::new(cond),
+                                then,
+                                els: None,
+                            },
+                            span: sp,
+                        }),
+                    ],
+                    tail: None,
+                    span: sp,
+                })
+            }
             (Some(l), Some(r)) => ExprKind::Assign {
                 op,
                 lhs: Box::new(self.expr(l)),
@@ -769,6 +904,40 @@ impl Cx<'_> {
     }
 
     /// `while let P = e { body }` is `loop { match e { P => { body }, _ => break } }`.
+    fn query_expr(&mut self, n: Node<'_>) -> QueryExpr {
+        // `mut` before a type is an identifier token directly in the node
+        let mut items = Vec::new();
+        let mut mutable = false;
+        let mut filters = Vec::new();
+        for c in n.children() {
+            if c.is_token() {
+                if c.kind() == K::Ident && c.text() == "mut" {
+                    mutable = true;
+                }
+            } else if is_type(c.kind()) {
+                items.push(QueryItem {
+                    mutable,
+                    ty: self.ty(c),
+                });
+                mutable = false;
+            } else if c.kind() == K::QueryFilter {
+                filters.push(QueryFilter {
+                    kind: ident(c),
+                    types: c
+                        .child_nodes()
+                        .filter(|t| is_type(t.kind()))
+                        .map(|t| self.ty(t))
+                        .collect(),
+                });
+            }
+        }
+        QueryExpr {
+            items,
+            filters,
+            span: trimmed(n),
+        }
+    }
+
     #[inline(never)]
     fn lower_while_let(&mut self, n: Node<'_>) -> ExprKind {
         let lc = n.child_node(K::LetCond).unwrap();
@@ -848,9 +1017,28 @@ impl Cx<'_> {
                         span: t.span(),
                     });
                 let var = ids.next().unwrap_or_else(|| ident(n));
+                let mut vars: Vec<(Ident, bool)> = Vec::new();
+                let mut next_var = false;
+                for t in n.child_tokens() {
+                    match t.kind() {
+                        K::VarKw => next_var = true,
+                        K::Ident => {
+                            vars.push((
+                                Ident {
+                                    name: t.text().to_string(),
+                                    span: t.span(),
+                                },
+                                next_var,
+                            ));
+                            next_var = false;
+                        }
+                        _ => {}
+                    }
+                }
                 ExprKind::For {
                     var,
                     var2: ids.next(),
+                    vars,
                     iter: Box::new(self.expr(i)),
                     body: self.block(b),
                 }

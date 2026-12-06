@@ -423,6 +423,7 @@ fn leaked_cycles_are_bounded_by_the_budget() {
         structs: vec![],
         tab: Default::default(),
         strings: vec![],
+        ecs: Default::default(),
     };
     let before = live_objects();
     let mut vm = Vm::new(Arc::new(prog), vec![], budget_limits(200)).unwrap();

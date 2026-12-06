@@ -355,6 +355,35 @@ impl<'a> Parser<'a> {
                 self.finish();
             }
             K::Ident
+                if !self.interface
+                    && matches!(self.text(), "component" | "event" | "message" | "resource")
+                    && self.tok(1).kind == K::Ident
+                    && self.tok(2).kind == K::LBrace =>
+            {
+                self.start_at(cp, K::EcsTypeDef);
+                self.struct_inner();
+                self.finish();
+            }
+            K::Ident
+                if !self.interface
+                    && self.text() == "behaviour"
+                    && self.tok(1).kind == K::Ident =>
+            {
+                self.start_at(cp, K::BehaviourDef);
+                self.behaviour_inner();
+                self.finish();
+            }
+            K::Ident
+                if !self.interface
+                    && self.text() == "system"
+                    && self.tok(1).kind == K::Ident
+                    && self.tok(2).kind == K::LParen =>
+            {
+                self.start_at(cp, K::SystemDef);
+                self.fn_def_with(false);
+                self.finish();
+            }
+            K::Ident
                 if self.text() == "test"
                     && matches!(self.tok(1).kind, K::StringLit | K::StrBegin)
                     && self.checkpoint() == cp =>
@@ -472,11 +501,73 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// `behaviour Name requires A, B { fields, `on` hooks, `fn`s }`
+    fn behaviour_inner(&mut self) {
+        self.bump(); // `behaviour`
+        self.expect(K::Ident, "a behaviour name");
+        if self.at(K::Ident) && self.text() == "requires" {
+            self.start(K::RequiresClause);
+            self.bump();
+            self.expect(K::Ident, "a component name");
+            while self.eat(K::Comma) {
+                self.expect(K::Ident, "a component name");
+            }
+            self.finish();
+        }
+        if self.expect(K::LBrace, "`{`") {
+            while !self.at(K::RBrace) && !self.at_eof() {
+                let before = self.pos;
+                let cp = self.checkpoint();
+                self.attrs();
+                match self.cur() {
+                    K::FnKw => {
+                        self.start_at(cp, K::FnDef);
+                        self.fn_def_with(false);
+                        self.finish();
+                    }
+                    K::Ident if self.text() == "on" && self.tok(1).kind == K::Ident => {
+                        self.start_at(cp, K::HookDef);
+                        self.bump(); // `on`
+                        self.bump(); // the hook name
+                        self.param_list();
+                        if self.at(K::LBrace) {
+                            self.block();
+                        } else {
+                            self.error_here(
+                                "E0002",
+                                format!(
+                                    "expected `{{` to start the hook body, found {}",
+                                    describe(self.cur())
+                                ),
+                            );
+                        }
+                        self.finish();
+                    }
+                    K::StructKw | K::DataKw | K::EnumKw | K::ImplKw | K::TraitKw | K::UseKw => {
+                        break; // an unclosed behaviour: let the item loop recover
+                    }
+                    _ => self.field_body(cp),
+                }
+                if self.pos == before {
+                    self.err_bump("unexpected token");
+                }
+            }
+            self.expect(K::RBrace, "`}` to close the behaviour");
+        }
+    }
+
     fn field_def(&mut self) {
         let cp = self.checkpoint();
         self.attrs();
+        self.field_body(cp);
+    }
+
+    /// A field, its attributes (already consumed from `cp`) included.
+    fn field_body(&mut self, cp: usize) {
         self.start_at(cp, K::FieldDef);
-        self.eat(K::ExportKw);
+        if !self.eat(K::ExportKw) {
+            self.eat(K::VarKw);
+        }
         if self.expect(K::Ident, "a field name") && self.expect(K::Colon, "`:` and a type") {
             self.ty();
             if self.at(K::Eq) && !self.nl_before() {
@@ -998,7 +1089,7 @@ impl<'a> Parser<'a> {
         if !self.nl_before()
             && matches!(
                 self.cur(),
-                K::Eq | K::PlusEq | K::MinusEq | K::StarEq | K::SlashEq
+                K::Eq | K::PlusEq | K::MinusEq | K::StarEq | K::SlashEq | K::QuestionEq
             )
         {
             self.start_at(cp, K::AssignExpr);
@@ -1298,6 +1389,14 @@ impl<'a> Parser<'a> {
                 self.start(K::LiteralExpr);
                 self.bump();
                 self.finish();
+            }
+            K::Ident
+                if self.tok(1).kind == K::Lt
+                    && self.tok(2).kind == K::Ident
+                    && matches!(self.text(), "query" | "removed")
+                    && matches!(self.tok(3).kind, K::Comma | K::Gt | K::Ident | K::Lt) =>
+            {
+                self.query_expr()
             }
             K::Ident => self.path_or_struct_lit(),
             K::LParen => self.paren_expr(),
@@ -1639,12 +1738,16 @@ impl<'a> Parser<'a> {
         self.start(K::ForExpr);
         self.bump();
         if self.eat(K::LParen) {
-            // `for (k, v) in map`
+            // `for (k, v) in map`, and `for (var health, regen, e) in query<..>`
+            self.eat(K::VarKw);
             self.expect(K::Ident, "a loop variable");
-            self.expect(K::Comma, "`,`");
-            self.expect(K::Ident, "a loop variable");
+            while self.eat(K::Comma) {
+                self.eat(K::VarKw);
+                self.expect(K::Ident, "a loop variable");
+            }
             self.expect(K::RParen, "`)`");
         } else {
+            self.eat(K::VarKw);
             self.expect(K::Ident, "a loop variable");
         }
         self.expect(K::InKw, "`in`");
@@ -1659,6 +1762,59 @@ impl<'a> Parser<'a> {
         }
         self.no_struct = saved;
         self.block_or_error();
+        self.finish();
+    }
+
+    /// `query<mut A, B, Entity, Option<C>>(with: X, without: (Y, Z))` and `removed<C>()`.
+    fn query_expr(&mut self) {
+        let removed = self.text() == "removed";
+        self.start(if removed {
+            K::RemovedExpr
+        } else {
+            K::QueryExpr
+        });
+        self.bump();
+        self.bump(); // `<`
+        loop {
+            if self.at(K::Ident) && self.text() == "mut" && self.tok(1).kind == K::Ident {
+                self.bump();
+            }
+            self.ty();
+            if !self.eat(K::Comma) || removed {
+                break;
+            }
+        }
+        self.expect(K::Gt, "`>` to close the query's component list");
+        if self.at(K::LParen) && !self.nl_before() {
+            self.bump();
+            while !self.at(K::RParen) && !self.at_eof() {
+                let before = self.pos;
+                if removed {
+                    break;
+                }
+                self.start(K::QueryFilter);
+                self.expect(
+                    K::Ident,
+                    "a filter name (`with`, `without`, `changed`, `added`, `any_of`)",
+                );
+                if self.expect(K::Colon, "`:` and a component type") {
+                    if self.eat(K::LParen) {
+                        self.ty();
+                        while self.eat(K::Comma) {
+                            self.ty();
+                        }
+                        self.expect(K::RParen, "`)`");
+                    } else {
+                        self.ty();
+                    }
+                }
+                self.finish();
+                if !self.eat(K::Comma) || self.pos == before {
+                    break;
+                }
+            }
+            self.expect(K::RParen, "`)`");
+        }
         self.finish();
     }
 

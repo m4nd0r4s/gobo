@@ -96,6 +96,7 @@ pub fn lex(src: &str, diags: &mut Vec<Diagnostic>) -> Vec<Token> {
                     b"||" => (K::PipePipe, 2),
                     b"->" => (K::Arrow, 2),
                     b"??" => (K::QuestionQuestion, 2),
+                    b"?=" => (K::QuestionEq, 2),
                     b".." => (K::DotDot, 2),
                     b"==" => (K::EqEq, 2),
                     b"!=" => (K::NotEq, 2),

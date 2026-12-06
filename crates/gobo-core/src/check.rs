@@ -98,6 +98,7 @@ pub fn check_with(
                 .cloned()
                 .chain(cx.host_extra.iter().cloned())
                 .collect(),
+            ecs: Default::default(),
         })
     } else {
         Err(cx.diags)
@@ -208,6 +209,11 @@ fn edit_distance(a: &str, b: &str) -> usize {
         prev = cur;
     }
     prev[b.len()]
+}
+
+/// The candidate closest to `name`, if one is close enough (for "did you mean").
+pub fn suggest_name<'a>(name: &str, cands: impl Iterator<Item = &'a str>) -> Option<String> {
+    suggest(name, cands)
 }
 
 fn suggest<'a>(name: &str, cands: impl Iterator<Item = &'a str>) -> Option<String> {
@@ -2385,11 +2391,23 @@ impl Checker<'_> {
                 then,
                 els,
             } => self.if_let(pat, scrut, then, els.as_deref(), expect, span),
+            ExprKind::Query(_) | ExprKind::Removed(_) => {
+                self.err(
+                    Diagnostic::error(
+                        "E0222",
+                        "a query or `removed<..>()` can only be the iterable of a `for` inside a `system`",
+                        span,
+                    )
+                    .with_help("write `for (var a, b) in query<mut A, B>() { .. }` in a `system`"),
+                );
+                hx(Ty::Error, HKind::Error, span)
+            }
             ExprKind::For {
                 var,
                 var2,
                 iter,
                 body,
+                ..
             } => self.for_loop(var, var2.as_ref(), iter, body, span),
             ExprKind::Range(..) => {
                 self.err(Diagnostic::error(

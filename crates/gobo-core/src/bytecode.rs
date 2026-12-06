@@ -137,6 +137,8 @@ pub struct Program {
     pub tab: TyTable,
     /// String literals, loaded by `StrK`.
     pub strings: Vec<String>,
+    /// The ECS side: behaviours and their hooks, components, systems, queries.
+    pub ecs: crate::ecs::EcsInfo,
 }
 
 impl Program {

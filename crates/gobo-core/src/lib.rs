@@ -7,6 +7,7 @@ pub mod bytecode;
 pub mod check;
 pub mod compile;
 pub mod disasm;
+pub mod ecs;
 pub mod exhaust;
 pub mod hir;
 pub mod repl;
@@ -223,7 +224,25 @@ pub fn check_source_with(
         module.items.extend(ip.module.items);
         module.items.extend(user);
     }
-    check::check_with(
+    // behaviours, components, systems and queries become structs, impls and functions
+    let ds = ecs::desugar(module, prelude_items);
+    if ds
+        .diags
+        .iter()
+        .any(|d| d.severity == gobo_syntax::Severity::Error)
+    {
+        return Err(ds.diags);
+    }
+    let mut module = ds.module;
+    // the host functions queries call are part of the interface
+    let at = module.items.len() - ds.host_items;
+    let host_items: Vec<_> = module.items.split_off(at);
+    let iface_end = prelude_items + interface_items;
+    let tail: Vec<_> = module.items.split_off(iface_end);
+    module.items.extend(host_items);
+    module.items.extend(tail);
+    interface_items += ds.host_items;
+    let mut hir = check::check_with(
         &module,
         host,
         check::CheckOpts {
@@ -231,7 +250,13 @@ pub fn check_source_with(
             interface_items,
             bodies,
         },
-    )
+    )?;
+    let post = ecs::validate(&hir, &ds.info);
+    if !post.is_empty() {
+        return Err(post);
+    }
+    hir.ecs = ds.info;
+    Ok(hir)
 }
 
 /// Check declarations only (types, defaults, attributes, signatures): what the type table needs.

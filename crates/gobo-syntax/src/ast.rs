@@ -22,8 +22,78 @@ pub enum Item {
     Impl(ImplDecl),
     Use(UseDecl),
     Test(TestDecl),
+    /// `behaviour Door requires Transform { .. }` (desugared by `gobo_core::ecs`).
+    Behaviour(BehaviourDecl),
+    /// `component`, `event`, `message` and `resource` declarations.
+    Ecs(EcsDecl),
+    /// `system name(dt: float) { .. }`: a function the script stage runs every frame.
+    System(FnDecl),
     /// `module game` (an interface file): the host functions that follow live in `game`.
     Module(Ident),
+}
+
+/// `behaviour Name requires A, B { export x: T = v, var y: T, on update(dt: float) { .. } }`
+#[derive(Clone, Debug)]
+pub struct BehaviourDecl {
+    pub name: Ident,
+    /// The components the behaviour needs on its entity (`requires A, B`).
+    pub requires: Vec<Ident>,
+    /// `export` and `var` fields, in declaration order.
+    pub fields: Vec<FieldDecl>,
+    pub hooks: Vec<HookDecl>,
+    /// Helper functions; one with a `self` parameter sees the fields by their bare names.
+    pub fns: Vec<FnDecl>,
+    pub attrs: Vec<Attr>,
+    pub doc: String,
+    pub span: Span,
+}
+
+/// `on update(dt: float) { .. }`; `@editor` and the like are attributes.
+#[derive(Clone, Debug)]
+pub struct HookDecl {
+    pub name: Ident,
+    pub params: Vec<Param>,
+    pub body: Block,
+    pub attrs: Vec<Attr>,
+    pub doc: String,
+    pub span: Span,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EcsKind {
+    Component,
+    Event,
+    Message,
+    Resource,
+}
+
+/// `component Health { max: float = 100.0 }` and its siblings: plain data with a role.
+#[derive(Clone, Debug)]
+pub struct EcsDecl {
+    pub kind: EcsKind,
+    pub decl: StructDecl,
+}
+
+/// `query<mut Health, Regen, Entity, Option<C>>(without: Dead, changed: Health)`.
+#[derive(Clone, Debug)]
+pub struct QueryExpr {
+    pub items: Vec<QueryItem>,
+    pub filters: Vec<QueryFilter>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct QueryItem {
+    pub mutable: bool,
+    /// `Entity`, a component type, or `Option<C>` (a `TypeKind::Generic("Option", ..)`).
+    pub ty: TypeExpr,
+}
+
+/// `with: A`, `without: (A, B)`, `changed: A`, `added: A`, `any_of: (A, B)`.
+#[derive(Clone, Debug)]
+pub struct QueryFilter {
+    pub kind: Ident,
+    pub types: Vec<TypeExpr>,
 }
 
 /// `enum Mood { Idle, Chasing(target: Entity), Searching { last_seen: Vec3 } }`
@@ -113,6 +183,8 @@ pub struct FieldDecl {
     pub ty: TypeExpr,
     /// `export`: serialized in scenes and shown in Details.
     pub export: bool,
+    /// `var` (a behaviour's runtime state: kept across hot reloads, not saved in scenes).
+    pub state: bool,
     /// `= value`
     pub default: Option<Expr>,
     pub attrs: Vec<Attr>,
@@ -289,11 +361,17 @@ pub enum ExprKind {
         var: Ident,
         /// The second name of `for (a, b) in ..`.
         var2: Option<Ident>,
+        /// Every name of `for (a, var b, c) in query<..>` with its `var` flag.
+        vars: Vec<(Ident, bool)>,
         iter: Box<Expr>,
         body: Block,
     },
     /// `loop { .. }`
     Loop(Block),
+    /// `query<..>(..)`: only valid as the iterable of a `for` inside a `system` or behaviour hook.
+    Query(QueryExpr),
+    /// `removed<C>()`: the entities that lost `C` since this system last ran.
+    Removed(TypeExpr),
     /// The `else` block of `let .. else`: it must not fall through (type `!`).
     MustDiverge(Box<Expr>),
     /// `break` and `continue` (they leave or restart the innermost loop).

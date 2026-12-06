@@ -395,6 +395,7 @@ fn random_bytecode_is_verified_or_rejected_and_verified_code_cannot_crash_the_vm
             structs: vec![],
             tab: Default::default(),
             strings: vec!["a".into(), "bc".into()],
+            ecs: Default::default(),
         };
         let r = std::panic::catch_unwind(|| verify(&prog));
         let ok = match r {

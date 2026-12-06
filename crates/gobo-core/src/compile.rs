@@ -121,6 +121,7 @@ pub fn compile_with(hir: &Hir, opts: Options) -> Result<Program, Vec<Diagnostic>
             structs: hir.structs.clone(),
             tab: hir.tab.clone(),
             strings: hir.strings.clone(),
+            ecs: hir.ecs.clone(),
         })
     } else {
         Err(errors)

@@ -38,7 +38,7 @@ fuzz_target!(|data: &[u8]| {
         host: vec![],
         structs: vec![],
         tab: Default::default(),
-        strings: vec!["a".into(), "bc".into()],
+        strings: vec!["a".into(), "bc".into()], ecs: Default::default(),
     };
     if gobo_core::verify::verify(&prog).is_ok() {
         for d in [Dispatch::Match, Dispatch::Threaded] {

@@ -58,6 +58,7 @@ kinds!(
     SlashEq,
     Question,
     QuestionQuestion,
+    QuestionEq,
     DotDot,
     DotDotEq,
     FatArrow,
@@ -157,6 +158,14 @@ kinds!(
     LoopExpr,
     BreakExpr,
     ContinueExpr,
+    BehaviourDef,
+    EcsTypeDef,
+    SystemDef,
+    HookDef,
+    RequiresClause,
+    QueryExpr,
+    QueryFilter,
+    RemovedExpr,
     ErrorNode,
 );
 

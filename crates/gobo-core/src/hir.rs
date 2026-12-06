@@ -21,6 +21,8 @@ pub struct Hir {
     pub prelude_fns: usize,
     pub fns: Vec<HirFn>,
     pub host: Vec<HostSig>,
+    /// Behaviours, components, events, systems and queries (see [`crate::ecs`]).
+    pub ecs: crate::ecs::EcsInfo,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

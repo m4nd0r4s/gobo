@@ -29,8 +29,10 @@ pub enum Item<'t> {
 impl<'t> Module<'t> {
     pub fn items(&self) -> impl Iterator<Item = Item<'t>> + 't {
         self.0.child_nodes().filter_map(|n| match n.kind() {
-            K::FnDef => Some(Item::Fn(FnDef(n))),
-            K::StructDef | K::DataDef => Some(Item::Type(TypeDef(n))),
+            K::FnDef | K::SystemDef => Some(Item::Fn(FnDef(n))),
+            K::StructDef | K::DataDef | K::BehaviourDef | K::EcsTypeDef => {
+                Some(Item::Type(TypeDef(n)))
+            }
             K::ValidateDef => Some(Item::Validate(n)),
             K::EnumDef => Some(Item::Enum(n)),
             K::TraitDef | K::ImplDef | K::UseDecl | K::TestDef => Some(Item::Other(n)),
@@ -52,6 +54,10 @@ impl<'t> Module<'t> {
 }
 
 fn name_token<'t>(n: Node<'t>) -> Option<Node<'t>> {
+    // `behaviour Door` and `component Health` start with a contextual keyword (an identifier)
+    if matches!(n.kind(), K::BehaviourDef | K::EcsTypeDef | K::SystemDef) {
+        return n.child_tokens().filter(|t| t.kind() == K::Ident).nth(1);
+    }
     n.child_token(K::Ident)
 }
 

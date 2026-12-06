@@ -1,0 +1,304 @@
+//! L2: behaviours, components, systems and queries desugar into the language the checker has.
+use gobo_core::compile_with_interface;
+use gobo_core::ecs::{HookKind, QItemKind};
+use gobo_core::vm::{Limits, Vm};
+use std::sync::Arc;
+
+const IFACE: &str = "\
+@component struct Transform { translation: Vec3, rotation: Quat, scale: Vec3 }
+";
+
+const DOOR: &str = r#"
+component Health { max: float = 100.0, current: float = 100.0 }
+component Regen { per_second: float = 2.0 }
+component Dead { }
+event Interacted { by: Entity }
+event Damaged { amount: float }
+
+/// A hinged door.
+@after(Mover)
+behaviour Door requires Transform {
+    @range(0, 180) export open_angle: float = 90.0
+    export locked: bool = false
+    var openness: float = 0.0
+    var target: float = 0.0
+
+    on update(dt: float) {
+        openness = approach(openness, target, 2.0 * dt)
+        self.entity.rotation = Quat { x: 0.0, y: openness * open_angle, z: 0.0, w: 1.0 }
+    }
+
+    on event(e: Interacted) {
+        if locked { return }
+        target = if target == 0.0 { 1.0 } else { 0.0 }
+    }
+
+    on start() { openness = 0.25 }
+}
+
+behaviour Mover requires Transform {
+    export speed: float = 2.0
+    on update(dt: float) {
+        self.entity.pos = self.entity.pos + Vec3(speed * dt, 0.0, 0.0)
+    }
+}
+
+@schedule(Update)
+system regenerate(dt: float) {
+    for (var health, regen) in query<mut Health, Regen>(without: Dead) {
+        health.current = min(health.max, health.current + regen.per_second * dt)
+    }
+}
+
+@schedule(Update) @after(regenerate)
+system reap() {
+    for (e, health) in query<Entity, Health>(without: Dead, changed: Health) {
+        if health.current <= 0.0 { let gone = e }
+    }
+    for e in removed<Dead>() { let back = e }
+}
+"#;
+
+fn compile(src: &str) -> Result<gobo_core::bytecode::Program, Vec<(String, String)>> {
+    compile_with_interface(src, IFACE, &[]).map_err(|d| {
+        d.into_iter()
+            .map(|d| (d.code.to_string(), d.message))
+            .collect()
+    })
+}
+
+fn errors(src: &str) -> Vec<(String, String)> {
+    match compile(src) {
+        Ok(_) => panic!("expected errors"),
+        Err(e) => e,
+    }
+}
+
+fn has_error(src: &str, code: &str, needle: &str) {
+    let es = errors(src);
+    assert!(
+        es.iter().any(|(c, m)| c == code && m.contains(needle)),
+        "wanted {code} containing `{needle}`, got {es:?}"
+    );
+}
+
+#[test]
+fn the_table_describes_behaviours_hooks_systems_and_queries() {
+    let prog = compile(DOOR).unwrap_or_else(|e| panic!("{e:?}"));
+    let ecs = &prog.ecs;
+    let door = ecs.behaviour("Door").unwrap();
+    assert_eq!(door.requires, ["Transform"]);
+    assert_eq!(door.after, ["Mover"]);
+    let kinds: Vec<_> = door.hooks.iter().map(|h| h.kind).collect();
+    assert_eq!(
+        kinds,
+        [HookKind::Update, HookKind::Event, HookKind::Start],
+        "hooks in source order"
+    );
+    let ev = &door.hooks[1];
+    assert_eq!(ev.ty.as_deref(), Some("Interacted"));
+    assert_eq!(ev.func, "Door::on_event$Interacted");
+    assert!(prog.func_index(&ev.func).is_some(), "the hook is compiled");
+    assert_eq!(ecs.systems.len(), 2);
+    assert_eq!(ecs.systems[0].name, "regenerate");
+    assert!(ecs.systems[0].dt && !ecs.systems[1].dt);
+    assert_eq!(ecs.systems[1].after, ["regenerate"]);
+    let q = &ecs.queries[0];
+    assert_eq!(q.items.len(), 2);
+    assert!(q.items[0].mutable && !q.items[1].mutable);
+    assert_eq!(q.items[0].kind, QItemKind::Component("Health".into()));
+    assert_eq!(
+        q.filters,
+        [("without".to_string(), vec!["Dead".to_string()])]
+    );
+    assert_eq!(ecs.queries[1].items[0].kind, QItemKind::Entity);
+    assert_eq!(ecs.removed.len(), 1);
+    // the row of a query is a flat struct of its items
+    let row = prog.structs.iter().find(|s| s.name == q.row).unwrap();
+    assert!(!row.heap);
+    assert_eq!(row.fields.len(), 2);
+}
+
+#[test]
+fn a_behaviour_hook_runs_in_bulk_on_a_flat_instance() {
+    let src = r#"
+behaviour Counter {
+    export step: int = 2
+    var n: int = 0
+    var ticks: int = 0
+    on update(dt: float) {
+        n += step
+        ticks += 1
+        if n > 5 { n = 0 }
+    }
+}
+"#;
+    let prog = compile(src).unwrap_or_else(|e| panic!("{e:?}"));
+    let sid = prog
+        .structs
+        .iter()
+        .position(|s| s.name == "Counter")
+        .unwrap();
+    let info = prog.structs[sid].clone();
+    let off = |n: &str| info.fields.iter().find(|f| f.name == n).unwrap().offset as usize;
+    let stride = info.width as usize;
+    assert_eq!(stride, 4, "entity, step, n, ticks");
+    let f = prog.func_index("Counter::on_update").unwrap();
+    let mut vm = Vm::new(Arc::new(prog), vec![], Limits::default()).unwrap();
+    let mut data = vec![0u64; stride * 3];
+    for (i, inst) in data.chunks_mut(stride).enumerate() {
+        inst[off("step")] = (i as i64 + 1) as u64;
+    }
+    for _ in 0..4 {
+        unsafe {
+            vm.call_batch(
+                std::ptr::null_mut(),
+                f,
+                &mut data,
+                stride,
+                &[(1.0f64 / 60.0).to_bits()],
+            )
+            .unwrap();
+        }
+    }
+    let n: Vec<i64> = data.chunks(stride).map(|c| c[off("n")] as i64).collect();
+    // step 1: 1,2,3,4; step 2: 2,4,6->0,2; step 3: 3,6->0,3,0
+    assert_eq!(n, [4, 2, 0]);
+    assert!(data.chunks(stride).all(|c| c[off("ticks")] == 4));
+}
+
+#[test]
+fn self_entity_pos_needs_transform_and_says_how_to_fix_it() {
+    let src = "behaviour B { on update(dt: float) { self.entity.pos = Vec3(0.0, 0.0, 0.0) } }";
+    has_error(src, "E0221", "needs the entity's `Transform`");
+    let es = gobo_core::compile_with_interface(src, IFACE, &[]).unwrap_err();
+    assert!(
+        es[0]
+            .help
+            .as_deref()
+            .unwrap_or("")
+            .contains("requires Transform")
+    );
+}
+
+#[test]
+fn hook_signatures_and_names_are_checked() {
+    has_error("behaviour B { on update() { } }", "E0225", "dt: float");
+    has_error(
+        "behaviour B { on jump() { } }",
+        "E0225",
+        "not a behaviour hook",
+    );
+    has_error(
+        "behaviour B { on event(e: Nope) { } }",
+        "E0225",
+        "takes one event value",
+    );
+    has_error(
+        "behaviour B { on start() { }\n on start() { } }",
+        "E0225",
+        "declared twice",
+    );
+    has_error("behaviour B requires Nope { }", "E0220", "not a component");
+}
+
+#[test]
+fn state_must_be_plain_data() {
+    has_error(
+        "behaviour B { export name: string = \"x\" }",
+        "E0226",
+        "must be plain data",
+    );
+    has_error(
+        "component C { names: [string] }",
+        "E0226",
+        "component `C` must be plain data",
+    );
+}
+
+#[test]
+fn query_diagnostics() {
+    let head = "component A { x: float = 0.0 }\ncomponent B { y: float = 0.0 }\n";
+    has_error(
+        &format!("{head}system s() {{ for (a, b) in query<A>() {{ }} }}"),
+        "E0224",
+        "2 variables",
+    );
+    has_error(
+        &format!("{head}system s() {{ for a in query<mut A>() {{ }} }}"),
+        "E0224",
+        "write `var a`",
+    );
+    has_error(
+        &format!("{head}system s() {{ for var a in query<A>() {{ }} }}"),
+        "E0224",
+        "not `mut`",
+    );
+    has_error(
+        &format!("{head}system s() {{ for a in query<A>(near: A) {{ }} }}"),
+        "E0222",
+        "not a query filter",
+    );
+    has_error(
+        &format!("{head}fn f() {{ for a in query<A>() {{ }} }}"),
+        "E0222",
+        "inside a `system`",
+    );
+}
+
+#[test]
+fn bare_fields_are_shadowed_by_locals_and_parameters() {
+    let src = r#"
+behaviour B {
+    var x: int = 1
+    var total: int = 0
+    on update(dt: float) {
+        let x = 10          // a local named like a field wins
+        total += x
+        for x in 0..3 { total += x }
+        let f = |x: int| x + 1
+        total += f(1)
+    }
+}
+"#;
+    let prog = compile(src).unwrap_or_else(|e| panic!("{e:?}"));
+    let info = prog.structs[prog.structs.iter().position(|s| s.name == "B").unwrap()].clone();
+    let off = info
+        .fields
+        .iter()
+        .find(|f| f.name == "total")
+        .unwrap()
+        .offset as usize;
+    let f = prog.func_index("B::on_update").unwrap();
+    let stride = info.width as usize;
+    let mut vm = Vm::new(Arc::new(prog), vec![], Limits::default()).unwrap();
+    let mut data = vec![0u64; stride];
+    unsafe {
+        vm.call_batch(
+            std::ptr::null_mut(),
+            f,
+            &mut data,
+            stride,
+            &[0f64.to_bits()],
+        )
+        .unwrap();
+    }
+    assert_eq!(data[off] as i64, 10 + 1 + 2 + 2);
+}
+
+#[test]
+fn assign_if_different() {
+    let src = r#"
+fn f(x: int) -> int {
+    var a = 5
+    a ?= x
+    a
+}
+"#;
+    let prog = compile(src).unwrap();
+    let mut vm = Vm::new(Arc::new(prog), vec![], Limits::default()).unwrap();
+    let id = vm.program().func_index("f").unwrap();
+    let mut r = [0u64; 1];
+    unsafe { vm.call(std::ptr::null_mut(), id, &[9], &mut r).unwrap() };
+    assert_eq!(r[0], 9);
+}

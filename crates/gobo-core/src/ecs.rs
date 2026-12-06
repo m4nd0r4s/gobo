@@ -1,0 +1,1524 @@
+//! The ECS vocabulary (L2): `behaviour`, `component`, `event`, `message`, `resource`, `system`
+//! and `query<..>`, desugared **before** type checking into the language the checker already
+//! has (structs, `impl` methods, functions, host-function declarations), plus an [`EcsInfo`]
+//! table the host reads by name.
+//!
+//! * `behaviour Door requires Transform { export a: T, var b: U, on update(dt: float) { .. } }`
+//!   becomes `struct Door { entity: Entity, transform: Transform, a: T, b: U }` and an
+//!   `impl Door` whose hooks are methods `on_update(var self, dt: float)`. Inside a hook a bare
+//!   `a` means `self.a`; `self.entity.pos` means `self.transform.translation` and needs
+//!   `requires Transform`. The host copies the instance (a flat run of slots) in, runs the hook
+//!   and copies it back, so a hook costs no host call for its own state or its required
+//!   components.
+//! * `for (var h, r) in query<mut Health, Regen>(without: Dead) { .. }` becomes one host call
+//!   that fills a list of rows (`[$RowN]`, a flat struct per entity), a loop over the list in
+//!   which the loop names stand for the row's cells, and one host call that writes the changed
+//!   cells back. The whole query costs two host calls, not two per entity.
+//! * Everything else (`event`, `message`, `resource`, `component`) is a plain struct with a role.
+use crate::hir::Hir;
+use gobo_syntax::ast::*;
+use gobo_syntax::{Diagnostic, Span};
+use std::collections::{HashMap, HashSet};
+
+/// The module of the host functions queries call (`ecs$q::fetch_3`): not a name a script can
+/// write, so it cannot clash with user code.
+pub const QUERY_MODULE: &str = "ecs$q";
+
+/// Attributes the pass consumes (the checker never sees them).
+const ROLE_ATTRS: [&str; 4] = ["component", "event", "message", "resource"];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum HookKind {
+    Start,
+    Update,
+    FixedUpdate,
+    LateUpdate,
+    Enable,
+    Disable,
+    Destroy,
+    Event,
+    Message,
+    Change,
+    Reload,
+    Edit,
+}
+
+impl HookKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            HookKind::Start => "start",
+            HookKind::Update => "update",
+            HookKind::FixedUpdate => "fixed_update",
+            HookKind::LateUpdate => "late_update",
+            HookKind::Enable => "enable",
+            HookKind::Disable => "disable",
+            HookKind::Destroy => "destroy",
+            HookKind::Event => "event",
+            HookKind::Message => "message",
+            HookKind::Change => "change",
+            HookKind::Reload => "reload",
+            HookKind::Edit => "edit",
+        }
+    }
+    fn from_name(n: &str) -> Option<HookKind> {
+        Some(match n {
+            "start" => HookKind::Start,
+            "update" => HookKind::Update,
+            "fixed_update" => HookKind::FixedUpdate,
+            "late_update" => HookKind::LateUpdate,
+            "enable" => HookKind::Enable,
+            "disable" => HookKind::Disable,
+            "destroy" => HookKind::Destroy,
+            "event" => HookKind::Event,
+            "message" => HookKind::Message,
+            "change" => HookKind::Change,
+            "reload" => HookKind::Reload,
+            "edit" => HookKind::Edit,
+            _ => return None,
+        })
+    }
+}
+
+/// One hook of a behaviour: which one, the compiled function that implements it, and the type
+/// it is about (the event, message or component) where it has one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HookInfo {
+    pub kind: HookKind,
+    /// The function in the program (`Door::on_update`).
+    pub func: String,
+    /// `@editor on update(..)`: also runs in the Edit World.
+    pub editor: bool,
+    /// The event, message or component type of `on event(e: E)`, `on message(m: M)` and
+    /// `on change(c: C, of: field)`.
+    pub ty: Option<String>,
+    /// `of: field` of `on change`: the `Entity` field whose component is watched.
+    pub of: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct BehaviourInfo {
+    pub name: String,
+    /// `requires A, B`, in order; each is a typed field of the instance, named by
+    /// [`snake_case`].
+    pub requires: Vec<String>,
+    pub hooks: Vec<HookInfo>,
+    /// `@before(Other)` / `@after(Other)`: the order of this type's hooks among the others.
+    pub before: Vec<String>,
+    pub after: Vec<String>,
+    pub doc: String,
+    pub span: Span,
+}
+
+/// A `component`, `event`, `message` or `resource` (or one a host declared in its interface).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TypeInfo {
+    pub name: String,
+    /// Declared by the host's interface (`@component struct Health { .. }`), not by a script.
+    pub host: bool,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SystemInfo {
+    pub name: String,
+    pub schedule: String,
+    pub before: Vec<String>,
+    pub after: Vec<String>,
+    /// The system takes `dt: float`.
+    pub dt: bool,
+    pub queries: Vec<usize>,
+    pub removed: Vec<usize>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum QItemKind {
+    Entity,
+    Component(String),
+    /// `Option<C>`: the row holds `C?`.
+    Optional(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct QItem {
+    pub kind: QItemKind,
+    pub mutable: bool,
+}
+
+/// A query of a script system. The row is the flat struct `row` with one field `f0`, `f1`, ..
+/// per item, in order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct QueryInfo {
+    pub id: usize,
+    pub system: String,
+    pub items: Vec<QItem>,
+    /// `(filter, component names)`: `with`, `without`, `changed`, `added`, `any_of`.
+    pub filters: Vec<(String, Vec<String>)>,
+    pub row: String,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct RemovedInfo {
+    pub id: usize,
+    pub system: String,
+    pub component: String,
+    pub span: Span,
+}
+
+/// Everything the host needs to know about the ECS side of a program, by name.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EcsInfo {
+    pub behaviours: Vec<BehaviourInfo>,
+    pub components: Vec<TypeInfo>,
+    pub events: Vec<TypeInfo>,
+    pub messages: Vec<TypeInfo>,
+    pub resources: Vec<TypeInfo>,
+    pub systems: Vec<SystemInfo>,
+    pub queries: Vec<QueryInfo>,
+    pub removed: Vec<RemovedInfo>,
+}
+
+impl EcsInfo {
+    pub fn behaviour(&self, name: &str) -> Option<&BehaviourInfo> {
+        self.behaviours.iter().find(|b| b.name == name)
+    }
+    pub fn is_empty(&self) -> bool {
+        self.behaviours.is_empty()
+            && self.components.is_empty()
+            && self.events.is_empty()
+            && self.messages.is_empty()
+            && self.resources.is_empty()
+            && self.systems.is_empty()
+    }
+}
+
+/// `PlayerInput` -> `player_input`: the name of the field a required component gets.
+pub fn snake_case(s: &str) -> String {
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if c.is_uppercase() {
+            if i > 0 {
+                out.push('_');
+            }
+            out.extend(c.to_lowercase());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+// ---- small AST constructors ---------------------------------------------------------------
+
+fn ident(name: &str, span: Span) -> Ident {
+    Ident {
+        name: name.to_string(),
+        span,
+    }
+}
+fn path(name: &str, span: Span) -> Expr {
+    Expr {
+        kind: ExprKind::Path(name.to_string()),
+        span,
+    }
+}
+fn int(v: i64, span: Span) -> Expr {
+    Expr {
+        kind: ExprKind::Int(v),
+        span,
+    }
+}
+fn field(base: Expr, name: &str, span: Span) -> Expr {
+    Expr {
+        kind: ExprKind::Field(Box::new(base), ident(name, span)),
+        span,
+    }
+}
+fn named(name: &str, span: Span) -> TypeExpr {
+    TypeExpr {
+        kind: TypeKind::Named(name.to_string()),
+        span,
+    }
+}
+fn list_of(t: TypeExpr) -> TypeExpr {
+    let span = t.span;
+    TypeExpr {
+        kind: TypeKind::List(Box::new(t)),
+        span,
+    }
+}
+fn param(name: &str, ty: TypeExpr, span: Span) -> Param {
+    Param {
+        var: false,
+        name: ident(name, span),
+        ty,
+    }
+}
+fn empty_block(span: Span) -> Block {
+    Block {
+        stmts: vec![],
+        tail: None,
+        span,
+    }
+}
+fn host_fn(name: &str, params: Vec<Param>, ret: Option<TypeExpr>, span: Span) -> Item {
+    Item::Fn(FnDecl {
+        name: ident(name, span),
+        generics: vec![],
+        has_body: false,
+        params,
+        ret,
+        body: empty_block(span),
+        span,
+        attrs: vec![],
+        doc: String::new(),
+    })
+}
+
+fn type_name(t: &TypeExpr) -> Option<&str> {
+    match &t.kind {
+        TypeKind::Named(n) => Some(n),
+        _ => None,
+    }
+}
+
+fn attr_path_args(a: &Attr) -> Vec<String> {
+    a.args
+        .iter()
+        .filter_map(|e| match &e.kind {
+            ExprKind::Path(p) => Some(p.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+// ---- name substitution with scopes ----------------------------------------------------------
+
+/// Replaces free occurrences of names by expressions, honouring the scopes the language has
+/// (parameters, `let`, loop variables, pattern bindings, closure parameters).
+struct Subst {
+    map: HashMap<String, Expr>,
+    scopes: Vec<HashSet<String>>,
+    /// `Some(requires_transform)` inside a behaviour: `self.entity.pos` is rewritten.
+    entity_props: Option<bool>,
+    errors: Vec<Diagnostic>,
+}
+
+fn pat_names(p: &Pat, out: &mut HashSet<String>) {
+    match &p.kind {
+        PatKind::Bind(n) => {
+            out.insert(n.clone());
+        }
+        PatKind::Variant(_, ps) | PatKind::Tuple(ps) | PatKind::Or(ps) => {
+            for q in ps {
+                pat_names(q, out);
+            }
+        }
+        PatKind::Struct { fields, .. } => {
+            for (n, q) in fields {
+                match q {
+                    Some(q) => pat_names(q, out),
+                    None => {
+                        out.insert(n.name.clone());
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+impl Subst {
+    fn bound(&self, n: &str) -> bool {
+        self.scopes.iter().any(|s| s.contains(n))
+    }
+    fn push(&mut self, names: impl IntoIterator<Item = String>) {
+        self.scopes.push(names.into_iter().collect());
+    }
+    fn block(&mut self, b: &mut Block) {
+        self.scopes.push(HashSet::new());
+        for s in &mut b.stmts {
+            match s {
+                Stmt::Let(l) => {
+                    self.expr(&mut l.init);
+                    if let Some(top) = self.scopes.last_mut() {
+                        top.insert(l.name.name.clone());
+                    }
+                }
+                Stmt::Expr(e) => self.expr(e),
+            }
+        }
+        if let Some(t) = &mut b.tail {
+            self.expr(t);
+        }
+        self.scopes.pop();
+    }
+
+    fn expr(&mut self, e: &mut Expr) {
+        let span = e.span;
+        match &mut e.kind {
+            ExprKind::Path(n) => {
+                if !n.contains("::")
+                    && !self.bound(n)
+                    && let Some(r) = self.map.get(n.as_str())
+                {
+                    let mut r = r.clone();
+                    set_span(&mut r, span);
+                    *e = r;
+                }
+            }
+            ExprKind::Interp(parts) => {
+                for p in parts {
+                    if let InterpPart::Expr(x) = p {
+                        self.expr(x);
+                    }
+                }
+            }
+            ExprKind::Unary(_, a) | ExprKind::Cast(a, _) | ExprKind::Try(a) => self.expr(a),
+            ExprKind::Binary(_, a, b) | ExprKind::Index(a, b) | ExprKind::Range(a, b, _) => {
+                self.expr(a);
+                self.expr(b);
+            }
+            ExprKind::Assign { lhs, rhs, .. } => {
+                self.expr(lhs);
+                self.expr(rhs);
+            }
+            ExprKind::Call { callee, args } => {
+                // a function name is never a field
+                if !matches!(callee.kind, ExprKind::Path(_)) {
+                    self.expr(callee);
+                }
+                for a in args {
+                    self.expr(&mut a.expr);
+                }
+            }
+            ExprKind::Field(b, _) => {
+                self.expr(b);
+                self.entity_prop(e);
+            }
+            ExprKind::If { cond, then, els } => {
+                self.expr(cond);
+                self.block(then);
+                if let Some(x) = els {
+                    self.expr(x);
+                }
+            }
+            ExprKind::While { cond, body } => {
+                self.expr(cond);
+                self.block(body);
+            }
+            ExprKind::IfLet {
+                pat,
+                scrut,
+                then,
+                els,
+            } => {
+                self.expr(scrut);
+                let mut names = HashSet::new();
+                pat_names(pat, &mut names);
+                self.scopes.push(names);
+                self.block(then);
+                self.scopes.pop();
+                if let Some(x) = els {
+                    self.expr(x);
+                }
+            }
+            ExprKind::For {
+                var,
+                var2,
+                vars,
+                iter,
+                body,
+            } => {
+                self.expr(iter);
+                let mut names: Vec<String> = vec![var.name.clone()];
+                names.extend(var2.iter().map(|v| v.name.clone()));
+                names.extend(vars.iter().map(|(v, _)| v.name.clone()));
+                self.push(names);
+                self.block(body);
+                self.scopes.pop();
+            }
+            ExprKind::Loop(b) => self.block(b),
+            ExprKind::Return(Some(x)) => self.expr(x),
+            ExprKind::Block(b) => self.block(b),
+            ExprKind::StructLit { fields, .. } => {
+                for (_, v) in fields {
+                    self.expr(v);
+                }
+            }
+            ExprKind::List(xs) | ExprKind::Tuple(xs) => {
+                for x in xs {
+                    self.expr(x);
+                }
+            }
+            ExprKind::MapLit(kv) => {
+                for (k, v) in kv {
+                    self.expr(k);
+                    self.expr(v);
+                }
+            }
+            ExprKind::Match { scrut, arms } => {
+                self.expr(scrut);
+                for arm in arms {
+                    let mut names = HashSet::new();
+                    pat_names(&arm.pat, &mut names);
+                    self.scopes.push(names);
+                    if let Some(g) = &mut arm.guard {
+                        self.expr(g);
+                    }
+                    self.expr(&mut arm.body);
+                    self.scopes.pop();
+                }
+            }
+            ExprKind::Closure { params, body, .. } => {
+                self.push(params.iter().map(|p| p.name.name.clone()));
+                self.expr(body);
+                self.scopes.pop();
+            }
+            ExprKind::MustDiverge(x) => self.expr(x),
+            ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Str(_)
+            | ExprKind::Unit
+            | ExprKind::Break
+            | ExprKind::Continue
+            | ExprKind::Return(None)
+            | ExprKind::Query(_)
+            | ExprKind::Removed(_)
+            | ExprKind::Error => {}
+        }
+    }
+
+    /// `self.entity.pos` -> `self.transform.translation` (needs `requires Transform`).
+    fn entity_prop(&mut self, e: &mut Expr) {
+        let Some(has_transform) = self.entity_props else {
+            return;
+        };
+        let span = e.span;
+        let ExprKind::Field(base, prop) = &e.kind else {
+            return;
+        };
+        let ExprKind::Field(inner, mid) = &base.kind else {
+            return;
+        };
+        if mid.name != "entity" || !matches!(&inner.kind, ExprKind::Path(p) if p == "self") {
+            return;
+        }
+        let target = match prop.name.as_str() {
+            "pos" => "translation",
+            "rotation" => "rotation",
+            "scale" => "scale",
+            _ => return,
+        };
+        if !has_transform {
+            self.errors.push(
+                Diagnostic::error(
+                    "E0221",
+                    format!(
+                        "`self.entity.{}` needs the entity's `Transform`: this behaviour does not require it",
+                        prop.name
+                    ),
+                    span,
+                )
+                .with_help("add `requires Transform` to the behaviour, then use `self.transform` or `self.entity.pos`"),
+            );
+            return;
+        }
+        let tr = field(path("self", span), "transform", span);
+        *e = field(tr, target, span);
+    }
+}
+
+fn set_span(e: &mut Expr, span: Span) {
+    e.span = span;
+    match &mut e.kind {
+        ExprKind::Field(b, f) => {
+            f.span = span;
+            set_span(b, span);
+        }
+        ExprKind::Index(a, b) => {
+            set_span(a, span);
+            set_span(b, span);
+        }
+        _ => {}
+    }
+}
+
+// ---- the pass ---------------------------------------------------------------------------------
+
+struct Pass {
+    info: EcsInfo,
+    diags: Vec<Diagnostic>,
+    /// Names of components, events and messages (script-declared and host-declared).
+    components: HashSet<String>,
+    events: HashSet<String>,
+    messages: HashSet<String>,
+    /// Items synthesized for the host interface (module marker, fetch/commit/removed).
+    host_items: Vec<Item>,
+    extra_structs: Vec<Item>,
+    cur_system: String,
+    cur_queries: Vec<usize>,
+    cur_removed: Vec<usize>,
+}
+
+/// The result of [`desugar`].
+pub struct Desugared {
+    pub module: Module,
+    pub info: EcsInfo,
+    pub diags: Vec<Diagnostic>,
+    /// Host-function declarations the pass added at the end of the module: they belong with
+    /// the interface items.
+    pub host_items: usize,
+}
+
+/// Rewrite the ECS items of `module` (every item after `skip`, the prelude) into plain ones.
+pub fn desugar(module: Module, skip: usize) -> Desugared {
+    let mut p = Pass {
+        info: EcsInfo::default(),
+        diags: Vec::new(),
+        components: HashSet::new(),
+        events: HashSet::new(),
+        messages: HashSet::new(),
+        host_items: Vec::new(),
+        extra_structs: Vec::new(),
+        cur_system: String::new(),
+        cur_queries: Vec::new(),
+        cur_removed: Vec::new(),
+    };
+    // 1. the names of the ECS types
+    for it in module.items.iter().skip(skip) {
+        match it {
+            Item::Ecs(d) => {
+                let ti = TypeInfo {
+                    name: d.decl.name.name.clone(),
+                    host: false,
+                    span: d.decl.name.span,
+                };
+                match d.kind {
+                    EcsKind::Component => {
+                        p.components.insert(ti.name.clone());
+                        p.info.components.push(ti);
+                    }
+                    EcsKind::Event => {
+                        p.events.insert(ti.name.clone());
+                        p.info.events.push(ti);
+                    }
+                    EcsKind::Message => {
+                        p.messages.insert(ti.name.clone());
+                        p.info.messages.push(ti);
+                    }
+                    EcsKind::Resource => p.info.resources.push(ti),
+                }
+            }
+            Item::Struct(s) => {
+                // host types: `@component struct Transform { .. }` in the interface
+                for a in &s.attrs {
+                    let ti = TypeInfo {
+                        name: s.name.name.clone(),
+                        host: true,
+                        span: s.name.span,
+                    };
+                    match a.name.name.as_str() {
+                        "component" => {
+                            p.components.insert(ti.name.clone());
+                            p.info.components.push(ti);
+                        }
+                        "event" => {
+                            p.events.insert(ti.name.clone());
+                            p.info.events.push(ti);
+                        }
+                        "message" => {
+                            p.messages.insert(ti.name.clone());
+                            p.info.messages.push(ti);
+                        }
+                        "resource" => p.info.resources.push(ti),
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    // 2. the items
+    let mut out: Vec<Item> = Vec::with_capacity(module.items.len());
+    for (i, it) in module.items.into_iter().enumerate() {
+        if i < skip {
+            out.push(it);
+            continue;
+        }
+        match it {
+            Item::Ecs(d) => out.push(Item::Struct(d.decl)),
+            Item::Struct(mut st) => {
+                st.attrs
+                    .retain(|a| !ROLE_ATTRS.contains(&a.name.name.as_str()));
+                out.push(Item::Struct(st));
+            }
+            Item::Behaviour(b) => p.behaviour(b, &mut out),
+            Item::System(f) => out.push(Item::Fn(p.system(f))),
+            other => out.push(other),
+        }
+    }
+    let n_host = p.host_items.len();
+    out.append(&mut p.extra_structs);
+    let mut module = Module { items: out };
+    module.items.append(&mut p.host_items);
+    Desugared {
+        module,
+        info: p.info,
+        diags: p.diags,
+        host_items: n_host,
+    }
+}
+
+impl Pass {
+    fn err(&mut self, code: &'static str, msg: impl Into<String>, span: Span, help: &str) {
+        let d = Diagnostic::error(code, msg, span);
+        self.diags.push(if help.is_empty() {
+            d
+        } else {
+            d.with_help(help)
+        });
+    }
+
+    fn behaviour(&mut self, b: BehaviourDecl, out: &mut Vec<Item>) {
+        let span = b.span;
+        let name = b.name.name.clone();
+        // the struct: entity, the required components, then the declared fields
+        let mut fields = vec![FieldDecl {
+            name: ident("entity", b.name.span),
+            ty: named("Entity", b.name.span),
+            export: false,
+            state: true,
+            default: None,
+            attrs: vec![],
+            doc: "The entity this behaviour is attached to.".to_string(),
+            span: b.name.span,
+        }];
+        let mut requires = Vec::new();
+        for r in &b.requires {
+            if !self.components.contains(&r.name) {
+                let known: Vec<&str> = self.components.iter().map(String::as_str).collect();
+                let help = match crate::check::suggest_name(&r.name, known.iter().copied()) {
+                    Some(s) => format!("did you mean `{s}`?"),
+                    None => "declare it with `component`, or have the host declare it with `@component` in its interface".to_string(),
+                };
+                self.err(
+                    "E0220",
+                    format!("`{}` is not a component", r.name),
+                    r.span,
+                    &help,
+                );
+                continue;
+            }
+            if requires.contains(&r.name) {
+                self.err(
+                    "E0220",
+                    format!("`{}` is required twice", r.name),
+                    r.span,
+                    "",
+                );
+                continue;
+            }
+            requires.push(r.name.clone());
+            fields.push(FieldDecl {
+                name: ident(&snake_case(&r.name), r.span),
+                ty: named(&r.name, r.span),
+                export: false,
+                state: true,
+                default: None,
+                attrs: vec![],
+                doc: format!(
+                    "The required component `{}` (copied in for each hook).",
+                    r.name
+                ),
+                span: r.span,
+            });
+        }
+        let mut field_names: HashSet<String> = fields.iter().map(|f| f.name.name.clone()).collect();
+        for f in &b.fields {
+            if !field_names.insert(f.name.name.clone()) {
+                self.err(
+                    "E0120",
+                    format!("field `{}` is declared twice in `{name}`", f.name.name),
+                    f.name.span,
+                    "`entity` and the names of required components are taken",
+                );
+                continue;
+            }
+            fields.push(f.clone());
+        }
+        let has_transform = requires.iter().any(|r| r == "Transform");
+        out.push(Item::Struct(StructDecl {
+            name: b.name.clone(),
+            fields: fields.clone(),
+            span,
+            data: true,
+            attrs: vec![],
+            doc: b.doc.clone(),
+        }));
+        // bare field names inside hooks and helper methods
+        let mut map = HashMap::new();
+        for f in &fields {
+            map.insert(
+                f.name.name.clone(),
+                field(path("self", f.name.span), &f.name.name, f.name.span),
+            );
+        }
+        let new_subst = |map: &HashMap<String, Expr>| Subst {
+            map: map.clone(),
+            scopes: Vec::new(),
+            entity_props: Some(has_transform),
+            errors: Vec::new(),
+        };
+        let mut methods: Vec<FnDecl> = Vec::new();
+        let mut hooks: Vec<HookInfo> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        for h in &b.hooks {
+            let Some(kind) = HookKind::from_name(&h.name.name) else {
+                self.err(
+                    "E0225",
+                    format!("`{}` is not a behaviour hook", h.name.name),
+                    h.name.span,
+                    "the hooks are start, update, fixed_update, late_update, enable, disable, destroy, event, message, change, reload and edit",
+                );
+                continue;
+            };
+            let editor = h.attrs.iter().any(|a| a.name.name == "editor");
+            let mut ps: Vec<Param> = Vec::new();
+            let mut ty_name: Option<String> = None;
+            let mut of: Option<String> = None;
+            let bad = |this: &mut Pass, sig: &str| {
+                this.err(
+                    "E0225",
+                    format!(
+                        "`on {}` has the signature `on {}({sig})`",
+                        kind.name(),
+                        kind.name()
+                    ),
+                    h.name.span,
+                    "",
+                );
+            };
+            match kind {
+                HookKind::Start | HookKind::Destroy | HookKind::Enable | HookKind::Disable => {
+                    if !h.params.is_empty() {
+                        bad(self, "");
+                        continue;
+                    }
+                }
+                HookKind::Update | HookKind::FixedUpdate | HookKind::LateUpdate => {
+                    if h.params.len() != 1 || type_name(&h.params[0].ty) != Some("float") {
+                        bad(self, "dt: float");
+                        continue;
+                    }
+                    ps.push(h.params[0].clone());
+                }
+                HookKind::Edit => {
+                    if h.params.len() != 1 || type_name(&h.params[0].ty) != Some("int") {
+                        bad(self, "field: int");
+                        continue;
+                    }
+                    ps.push(h.params[0].clone());
+                }
+                HookKind::Reload => {
+                    if h.params.len() > 1 {
+                        bad(self, "report: ReloadReport");
+                        continue;
+                    }
+                    ps.extend(h.params.iter().cloned());
+                    ty_name = h
+                        .params
+                        .first()
+                        .and_then(|p| type_name(&p.ty).map(String::from));
+                }
+                HookKind::Event | HookKind::Message => {
+                    let set = if kind == HookKind::Event {
+                        &self.events
+                    } else {
+                        &self.messages
+                    };
+                    let ok = h.params.len() == 1
+                        && type_name(&h.params[0].ty).is_some_and(|n| set.contains(n));
+                    if !ok {
+                        let (what, noun) = if kind == HookKind::Event {
+                            ("e: SomeEvent", "event")
+                        } else {
+                            ("m: SomeMessage", "message")
+                        };
+                        self.err(
+                            "E0225",
+                            format!(
+                                "`on {}` takes one {noun} value: `on {}({what})`",
+                                kind.name(),
+                                kind.name()
+                            ),
+                            h.name.span,
+                            &format!("declare it with `{noun} Name {{ .. }}`"),
+                        );
+                        continue;
+                    }
+                    ty_name = type_name(&h.params[0].ty).map(String::from);
+                    ps.push(h.params[0].clone());
+                }
+                HookKind::Change => {
+                    let ok = !h.params.is_empty()
+                        && h.params.len() <= 2
+                        && type_name(&h.params[0].ty).is_some_and(|n| self.components.contains(n))
+                        && (h.params.len() == 1 || h.params[1].name.name == "of");
+                    if !ok {
+                        bad(self, "c: Component, of: entity_field");
+                        continue;
+                    }
+                    ty_name = type_name(&h.params[0].ty).map(String::from);
+                    ps.push(h.params[0].clone());
+                    if let Some(o) = h.params.get(1) {
+                        let f = type_name(&o.ty).unwrap_or("").to_string();
+                        let is_entity = fields
+                            .iter()
+                            .any(|x| x.name.name == f && type_name(&x.ty) == Some("Entity"));
+                        if !is_entity {
+                            self.err(
+                                "E0225",
+                                format!("`of: {f}` must name an `Entity` field of `{name}`"),
+                                o.name.span,
+                                "",
+                            );
+                            continue;
+                        }
+                        of = Some(f);
+                    }
+                }
+            }
+            let fn_name = match kind {
+                HookKind::Event | HookKind::Message => {
+                    format!("on_{}${}", kind.name(), ty_name.clone().unwrap_or_default())
+                }
+                HookKind::Change => format!(
+                    "on_change${}${}",
+                    ty_name.clone().unwrap_or_default(),
+                    of.clone().unwrap_or_default()
+                ),
+                _ => format!("on_{}{}", kind.name(), if editor { "$editor" } else { "" }),
+            };
+            if !seen.insert(fn_name.clone()) {
+                self.err(
+                    "E0225",
+                    format!("`on {}` is declared twice in `{name}`", kind.name()),
+                    h.name.span,
+                    "a behaviour has one handler per hook (and one per event, message or watched component)",
+                );
+                continue;
+            }
+            let mut body = h.body.clone();
+            let mut sub = new_subst(&map);
+            sub.push(
+                ps.iter()
+                    .map(|p| p.name.name.clone())
+                    .chain(["self".to_string()]),
+            );
+            sub.block(&mut body);
+            self.diags.append(&mut sub.errors);
+            let mut params = vec![Param {
+                var: true,
+                name: ident("self", h.name.span),
+                ty: TypeExpr {
+                    kind: TypeKind::Infer,
+                    span: h.name.span,
+                },
+            }];
+            params.extend(ps);
+            methods.push(FnDecl {
+                name: ident(&fn_name, h.name.span),
+                generics: vec![],
+                has_body: true,
+                params,
+                ret: None,
+                body,
+                span: h.span,
+                attrs: vec![],
+                doc: h.doc.clone(),
+            });
+            hooks.push(HookInfo {
+                kind,
+                func: format!("{name}::{fn_name}"),
+                editor,
+                ty: ty_name,
+                of,
+            });
+        }
+        for f in &b.fns {
+            let mut f = f.clone();
+            if f.params.iter().any(|p| p.name.name == "self") {
+                let mut sub = new_subst(&map);
+                sub.push(f.params.iter().map(|p| p.name.name.clone()));
+                sub.block(&mut f.body);
+                self.diags.append(&mut sub.errors);
+            }
+            methods.push(f);
+        }
+        out.push(Item::Impl(ImplDecl {
+            trait_name: None,
+            ty: named(&name, b.name.span),
+            methods,
+            span,
+        }));
+        let mut before = Vec::new();
+        let mut after = Vec::new();
+        for a in &b.attrs {
+            match a.name.name.as_str() {
+                "before" => before.extend(attr_path_args(a)),
+                "after" => after.extend(attr_path_args(a)),
+                _ => {}
+            }
+        }
+        self.info.behaviours.push(BehaviourInfo {
+            name,
+            requires,
+            hooks,
+            before,
+            after,
+            doc: b.doc.clone(),
+            span,
+        });
+    }
+
+    fn system(&mut self, mut f: FnDecl) -> FnDecl {
+        let name = f.name.name.clone();
+        let dt = match f.params.as_slice() {
+            [] => false,
+            [p] if type_name(&p.ty) == Some("float") => true,
+            _ => {
+                self.err(
+                    "E0225",
+                    format!(
+                        "a `system` takes no parameter or `dt: float`: `system {name}(dt: float)`"
+                    ),
+                    f.name.span,
+                    "a system reads the world through `query<..>`, not through parameters",
+                );
+                false
+            }
+        };
+        let (mut schedule, mut before, mut after) = ("Update".to_string(), vec![], vec![]);
+        for a in &f.attrs {
+            match a.name.name.as_str() {
+                "schedule" => {
+                    if let Some(s) = attr_path_args(a).into_iter().next() {
+                        if [
+                            "First",
+                            "PreUpdate",
+                            "Update",
+                            "PostUpdate",
+                            "FixedUpdate",
+                            "Last",
+                        ]
+                        .contains(&s.as_str())
+                        {
+                            schedule = s;
+                        } else {
+                            self.err(
+                                "E0225",
+                                format!("`{s}` is not a script schedule"),
+                                a.span,
+                                "use First, PreUpdate, Update, PostUpdate, FixedUpdate or Last",
+                            );
+                        }
+                    }
+                }
+                "before" => before.extend(attr_path_args(a)),
+                "after" => after.extend(attr_path_args(a)),
+                _ => {}
+            }
+        }
+        self.cur_system = name.clone();
+        self.cur_queries.clear();
+        self.cur_removed.clear();
+        let mut body = std::mem::replace(&mut f.body, empty_block(f.span));
+        self.rewrite_block(&mut body);
+        f.body = body;
+        f.attrs.clear();
+        self.info.systems.push(SystemInfo {
+            name,
+            schedule,
+            before,
+            after,
+            dt,
+            queries: std::mem::take(&mut self.cur_queries),
+            removed: std::mem::take(&mut self.cur_removed),
+            span: f.span,
+        });
+        f
+    }
+
+    // ---- queries: find `for .. in query<..>` and `removed<C>()` -------------------------------
+
+    fn rewrite_block(&mut self, b: &mut Block) {
+        for s in &mut b.stmts {
+            match s {
+                Stmt::Let(l) => self.rewrite(&mut l.init),
+                Stmt::Expr(e) => self.rewrite(e),
+            }
+        }
+        if let Some(t) = &mut b.tail {
+            self.rewrite(t);
+        }
+    }
+
+    fn rewrite(&mut self, e: &mut Expr) {
+        let span = e.span;
+        // children first, so nested queries get their own ids in source order
+        match &mut e.kind {
+            ExprKind::Interp(parts) => {
+                for p in parts {
+                    if let InterpPart::Expr(x) = p {
+                        self.rewrite(x);
+                    }
+                }
+            }
+            ExprKind::Unary(_, a) | ExprKind::Cast(a, _) | ExprKind::Try(a) => self.rewrite(a),
+            ExprKind::MustDiverge(a) => self.rewrite(a),
+            ExprKind::Binary(_, a, b) | ExprKind::Index(a, b) | ExprKind::Range(a, b, _) => {
+                self.rewrite(a);
+                self.rewrite(b);
+            }
+            ExprKind::Assign { lhs, rhs, .. } => {
+                self.rewrite(lhs);
+                self.rewrite(rhs);
+            }
+            ExprKind::Call { callee, args } => {
+                self.rewrite(callee);
+                for a in args {
+                    self.rewrite(&mut a.expr);
+                }
+            }
+            ExprKind::Field(b, _) => self.rewrite(b),
+            ExprKind::If { cond, then, els } => {
+                self.rewrite(cond);
+                self.rewrite_block(then);
+                if let Some(x) = els {
+                    self.rewrite(x);
+                }
+            }
+            ExprKind::While { cond, body } => {
+                self.rewrite(cond);
+                self.rewrite_block(body);
+            }
+            ExprKind::IfLet {
+                scrut, then, els, ..
+            } => {
+                self.rewrite(scrut);
+                self.rewrite_block(then);
+                if let Some(x) = els {
+                    self.rewrite(x);
+                }
+            }
+            ExprKind::Loop(b) | ExprKind::Block(b) => self.rewrite_block(b),
+            ExprKind::Return(Some(x)) => self.rewrite(x),
+            ExprKind::StructLit { fields, .. } => {
+                for (_, v) in fields {
+                    self.rewrite(v);
+                }
+            }
+            ExprKind::List(xs) | ExprKind::Tuple(xs) => {
+                for x in xs {
+                    self.rewrite(x);
+                }
+            }
+            ExprKind::MapLit(kv) => {
+                for (k, v) in kv {
+                    self.rewrite(k);
+                    self.rewrite(v);
+                }
+            }
+            ExprKind::Match { scrut, arms } => {
+                self.rewrite(scrut);
+                for arm in arms {
+                    if let Some(g) = &mut arm.guard {
+                        self.rewrite(g);
+                    }
+                    self.rewrite(&mut arm.body);
+                }
+            }
+            ExprKind::Closure { body, .. } => self.rewrite(body),
+            ExprKind::For { body, iter, .. } => {
+                if !matches!(iter.kind, ExprKind::Query(_)) {
+                    self.rewrite(iter);
+                }
+                self.rewrite_block(body);
+            }
+            _ => {}
+        }
+        match &mut e.kind {
+            ExprKind::For { .. } => {
+                let ExprKind::For {
+                    var,
+                    var2,
+                    vars,
+                    iter,
+                    body,
+                } = std::mem::replace(&mut e.kind, ExprKind::Error)
+                else {
+                    unreachable!()
+                };
+                if let ExprKind::Query(q) = iter.kind {
+                    *e = self.query_loop(q, vars, body, span);
+                } else {
+                    e.kind = ExprKind::For {
+                        var,
+                        var2,
+                        vars,
+                        iter,
+                        body,
+                    };
+                }
+            }
+            ExprKind::Removed(t) => {
+                let comp = type_name(t).unwrap_or("").to_string();
+                if !self.components.contains(&comp) {
+                    self.err(
+                        "E0222",
+                        format!("`{comp}` is not a component"),
+                        t.span,
+                        "`removed<C>()` takes a component type",
+                    );
+                    e.kind = ExprKind::Error;
+                    return;
+                }
+                let id = self.info.removed.len();
+                self.info.removed.push(RemovedInfo {
+                    id,
+                    system: self.cur_system.clone(),
+                    component: comp,
+                    span,
+                });
+                self.cur_removed.push(id);
+                self.declare_host(vec![host_fn(
+                    &format!("removed_{id}"),
+                    vec![param("id", named("int", span), span)],
+                    Some(list_of(named("Entity", span))),
+                    span,
+                )]);
+                e.kind = ExprKind::Call {
+                    callee: Box::new(path(&format!("{QUERY_MODULE}::removed_{id}"), span)),
+                    args: vec![Arg {
+                        var: false,
+                        expr: int(id as i64, span),
+                    }],
+                };
+            }
+            _ => {}
+        }
+    }
+
+    fn declare_host(&mut self, items: Vec<Item>) {
+        if self.host_items.is_empty() {
+            self.host_items
+                .push(Item::Module(ident(QUERY_MODULE, Span::new(0, 0))));
+        }
+        self.host_items.extend(items);
+    }
+
+    fn query_loop(
+        &mut self,
+        q: QueryExpr,
+        vars: Vec<(Ident, bool)>,
+        body: Block,
+        span: Span,
+    ) -> Expr {
+        let id = self.info.queries.len();
+        let mut items = Vec::new();
+        let mut row_fields = Vec::new();
+        let mut ok = true;
+        for (k, it) in q.items.iter().enumerate() {
+            let (kind, ty) = match &it.ty.kind {
+                TypeKind::Named(n) if n == "Entity" => {
+                    (QItemKind::Entity, named("Entity", it.ty.span))
+                }
+                TypeKind::Named(n) if self.components.contains(n) => {
+                    (QItemKind::Component(n.clone()), named(n, it.ty.span))
+                }
+                TypeKind::Generic(g, args)
+                    if g == "Option"
+                        && args.len() == 1
+                        && type_name(&args[0]).is_some_and(|n| self.components.contains(n)) =>
+                {
+                    let n = type_name(&args[0]).unwrap_or("").to_string();
+                    (
+                        QItemKind::Optional(n.clone()),
+                        TypeExpr {
+                            kind: TypeKind::Option(Box::new(named(&n, it.ty.span))),
+                            span: it.ty.span,
+                        },
+                    )
+                }
+                _ => {
+                    self.err(
+                        "E0222",
+                        "a query item is `Entity`, a component, or `Option<Component>`",
+                        it.ty.span,
+                        "write `query<mut Health, Entity, Option<Regen>>`",
+                    );
+                    ok = false;
+                    continue;
+                }
+            };
+            if it.mutable && !matches!(kind, QItemKind::Component(_) | QItemKind::Optional(_)) {
+                self.err("E0222", "`mut` applies to components", it.ty.span, "");
+                ok = false;
+            }
+            row_fields.push(FieldDecl {
+                name: ident(&format!("f{k}"), it.ty.span),
+                ty,
+                export: false,
+                state: false,
+                default: None,
+                attrs: vec![],
+                doc: String::new(),
+                span: it.ty.span,
+            });
+            items.push(QItem {
+                kind,
+                mutable: it.mutable,
+            });
+        }
+        let mut filters = Vec::new();
+        for f in &q.filters {
+            let kind = f.kind.name.as_str();
+            if !["with", "without", "changed", "added", "any_of"].contains(&kind) {
+                self.err(
+                    "E0222",
+                    format!("`{kind}` is not a query filter"),
+                    f.kind.span,
+                    "the filters are with, without, changed, added and any_of",
+                );
+                ok = false;
+                continue;
+            }
+            let mut names = Vec::new();
+            for t in &f.types {
+                match type_name(t) {
+                    Some(n) if self.components.contains(n) => names.push(n.to_string()),
+                    _ => {
+                        self.err("E0222", "a filter takes component types", t.span, "");
+                        ok = false;
+                    }
+                }
+            }
+            filters.push((kind.to_string(), names));
+        }
+        if vars.len() != items.len() && ok {
+            self.err(
+                "E0224",
+                format!(
+                    "the query has {} items but the loop names {} variables",
+                    items.len(),
+                    vars.len()
+                ),
+                span,
+                "write one name per query item: `for (e, var health, regen) in query<Entity, mut Health, Regen>()`",
+            );
+            ok = false;
+        }
+        if !ok {
+            return Expr {
+                kind: ExprKind::Error,
+                span,
+            };
+        }
+        for ((v, var_flag), it) in vars.iter().zip(&items) {
+            if it.mutable && !var_flag {
+                self.err(
+                    "E0224",
+                    format!("`{}` is a `mut` item: write `var {}`", v.name, v.name),
+                    v.span,
+                    "`var` marks the bindings that write back to the component",
+                );
+            }
+            if !it.mutable && *var_flag {
+                self.err(
+                    "E0224",
+                    format!("`{}` is not `mut` in the query", v.name),
+                    v.span,
+                    "write `mut` before the component in `query<..>` to write it",
+                );
+            }
+        }
+        let row = format!("$Row{id}");
+        self.extra_structs.push(Item::Struct(StructDecl {
+            name: ident(&row, span),
+            fields: row_fields,
+            span,
+            data: false,
+            attrs: vec![],
+            doc: String::new(),
+        }));
+        let any_mut = items.iter().any(|i| i.mutable);
+        let mut fetch_params = vec![param("id", named("int", span), span)];
+        let rows_ty = list_of(named(&row, span));
+        self.declare_host(vec![host_fn(
+            &format!("fetch_{id}"),
+            fetch_params.clone(),
+            Some(rows_ty.clone()),
+            span,
+        )]);
+        if any_mut {
+            fetch_params.push(param("rows", rows_ty, span));
+            self.declare_host(vec![host_fn(
+                &format!("commit_{id}"),
+                fetch_params,
+                None,
+                span,
+            )]);
+        }
+        self.info.queries.push(QueryInfo {
+            id,
+            system: self.cur_system.clone(),
+            items: items.clone(),
+            filters,
+            row,
+            span,
+        });
+        self.cur_queries.push(id);
+        // the loop: `for $i in 0..$q.len() { body }` with the loop names standing for the cells
+        let (qn, iname) = (format!("$q{id}"), format!("$i{id}"));
+        let cell = |k: usize| {
+            field(
+                Expr {
+                    kind: ExprKind::Index(Box::new(path(&qn, span)), Box::new(path(&iname, span))),
+                    span,
+                },
+                &format!("f{k}"),
+                span,
+            )
+        };
+        let mut sub = Subst {
+            map: vars
+                .iter()
+                .enumerate()
+                .map(|(k, (v, _))| (v.name.clone(), cell(k)))
+                .collect(),
+            scopes: Vec::new(),
+            entity_props: None,
+            errors: Vec::new(),
+        };
+        let mut body = body;
+        sub.block(&mut body);
+        let len = Expr {
+            kind: ExprKind::Call {
+                callee: Box::new(field(path(&qn, span), "len", span)),
+                args: vec![],
+            },
+            span,
+        };
+        let for_loop = Expr {
+            kind: ExprKind::For {
+                var: ident(&iname, span),
+                var2: None,
+                vars: vec![],
+                iter: Box::new(Expr {
+                    kind: ExprKind::Range(Box::new(int(0, span)), Box::new(len), false),
+                    span,
+                }),
+                body,
+            },
+            span,
+        };
+        let fetch = Expr {
+            kind: ExprKind::Call {
+                callee: Box::new(path(&format!("{QUERY_MODULE}::fetch_{id}"), span)),
+                args: vec![Arg {
+                    var: false,
+                    expr: int(id as i64, span),
+                }],
+            },
+            span,
+        };
+        let mut stmts = vec![
+            Stmt::Let(LetStmt {
+                mutable: any_mut,
+                name: ident(&qn, span),
+                ty: None,
+                init: fetch,
+                span,
+            }),
+            Stmt::Expr(for_loop),
+        ];
+        if any_mut {
+            stmts.push(Stmt::Expr(Expr {
+                kind: ExprKind::Call {
+                    callee: Box::new(path(&format!("{QUERY_MODULE}::commit_{id}"), span)),
+                    args: vec![
+                        Arg {
+                            var: false,
+                            expr: int(id as i64, span),
+                        },
+                        Arg {
+                            var: false,
+                            expr: path(&qn, span),
+                        },
+                    ],
+                },
+                span,
+            }));
+        }
+        Expr {
+            kind: ExprKind::Block(Block {
+                stmts,
+                tail: None,
+                span,
+            }),
+            span,
+        }
+    }
+}
+
+// ---- after the checker --------------------------------------------------------------------
+
+/// Checks that need types: behaviour state, components, events and messages are **plain data**
+/// (every field prim-shaped), because the host copies them as runs of slots.
+pub fn validate(hir: &Hir, info: &EcsInfo) -> Vec<Diagnostic> {
+    let mut out = Vec::new();
+    let tys = crate::ty::Types {
+        structs: &hir.structs,
+        tab: &hir.tab,
+    };
+    let mut check = |name: &str, what: &str, span: Span| {
+        let Some(sid) = hir.structs.iter().position(|s| s.name == name) else {
+            return;
+        };
+        if hir.structs[sid].heap {
+            let bad = hir.structs[sid]
+                .fields
+                .iter()
+                .find(|f| tys.is_rc(f.ty))
+                .map(|f| (f.name.clone(), tys.name(f.ty)));
+            let detail = match bad {
+                Some((f, t)) => format!("field `{f}` has the heap type `{t}`"),
+                None => "it has a heap-shaped field".to_string(),
+            };
+            out.push(
+                Diagnostic::error(
+                    "E0226",
+                    format!("{what} `{name}` must be plain data: {detail}"),
+                    span,
+                )
+                .with_help("strings, lists, maps, payload enums, `Curve` and `Gradient` do not fit a component or a behaviour yet; keep them in a `data` asset (`Asset<T>`) or compute them in a hook"),
+            );
+        }
+    };
+    for b in &info.behaviours {
+        check(&b.name, "behaviour", b.span);
+    }
+    for c in info.components.iter().filter(|c| !c.host) {
+        check(&c.name, "component", c.span);
+    }
+    for e in info.events.iter().filter(|c| !c.host) {
+        check(&e.name, "event", e.span);
+    }
+    for m in info.messages.iter().filter(|c| !c.host) {
+        check(&m.name, "message", m.span);
+    }
+    out
+}
