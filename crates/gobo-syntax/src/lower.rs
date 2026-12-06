@@ -13,6 +13,97 @@ pub fn lower(tree: &SyntaxTree, diags: &mut Vec<Diagnostic>) -> Module {
             K::StructDef => items.push(Item::Struct(cx.struct_decl(n, false))),
             K::DataDef => items.push(Item::Struct(cx.struct_decl(n, true))),
             K::ValidateDef => items.push(Item::Validate(cx.validate_decl(n))),
+            K::EnumDef => items.push(Item::Enum(cx.enum_decl(n))),
+            K::TraitDef => items.push(Item::Trait(TraitDecl {
+                name: ident(n),
+                methods: n
+                    .child_nodes()
+                    .filter(|c| c.kind() == K::FnDef)
+                    .map(|f| cx.fn_decl(f))
+                    .collect(),
+                span: trimmed(n),
+                doc: doc_of(n),
+            })),
+            K::ImplDef => {
+                let mut tys = n.child_nodes().filter(|c| is_type(c.kind()));
+                let first = tys.next();
+                let second = tys.next();
+                let (trait_name, ty) = match (first, second) {
+                    (Some(a), Some(b)) => (
+                        Some(Ident {
+                            name: path_of(a),
+                            span: trimmed(a),
+                        }),
+                        cx.ty(b),
+                    ),
+                    (Some(a), None) => (None, cx.ty(a)),
+                    _ => (None, err_ty(n)),
+                };
+                items.push(Item::Impl(ImplDecl {
+                    trait_name,
+                    ty,
+                    methods: n
+                        .child_nodes()
+                        .filter(|c| c.kind() == K::FnDef)
+                        .map(|f| cx.fn_decl(f))
+                        .collect(),
+                    span: trimmed(n),
+                }));
+            }
+            K::UseDecl => {
+                let toks: Vec<_> = n.child_tokens().collect();
+                let mut path = Vec::new();
+                let mut names = Vec::new();
+                let mut in_braces = false;
+                for t in &toks {
+                    match t.kind() {
+                        K::LBrace => in_braces = true,
+                        K::Ident => {
+                            let id = Ident {
+                                name: t.text().to_string(),
+                                span: t.span(),
+                            };
+                            if in_braces {
+                                names.push(id);
+                            } else {
+                                path.push(id);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if names.is_empty()
+                    && path.len() > 1
+                    && let Some(last) = path.pop()
+                {
+                    names.push(last);
+                }
+                items.push(Item::Use(UseDecl {
+                    path,
+                    names,
+                    span: trimmed(n),
+                }));
+            }
+            K::TestDef => {
+                let name = n
+                    .child_tokens()
+                    .find(|t| matches!(t.kind(), K::StringLit | K::StrBegin))
+                    .map(|t| t.text().trim_matches(|c| c == '"' || c == '{').to_string())
+                    .unwrap_or_default();
+                let body = match n.child_node(K::Block) {
+                    Some(b) => cx.block(b),
+                    None => Block {
+                        stmts: vec![],
+                        tail: None,
+                        span: n.span(),
+                    },
+                };
+                items.push(Item::Test(TestDecl {
+                    name,
+                    body,
+                    span: trimmed(n),
+                }));
+            }
             _ => {}
         }
     }
@@ -21,6 +112,18 @@ pub fn lower(tree: &SyntaxTree, diags: &mut Vec<Diagnostic>) -> Module {
 
 struct Cx<'d> {
     diags: &'d mut Vec<Diagnostic>,
+}
+
+/// The `a::b::C` of a path-like node: its direct identifier tokens joined by `::`.
+fn path_of(n: Node<'_>) -> String {
+    let mut s = String::new();
+    for t in n.child_tokens().filter(|t| t.kind() == K::Ident) {
+        if !s.is_empty() {
+            s.push_str("::");
+        }
+        s.push_str(t.text());
+    }
+    s
 }
 
 fn ident(n: Node<'_>) -> Ident {
@@ -65,6 +168,58 @@ impl Cx<'_> {
             fields,
             span: trimmed(n),
             data,
+            attrs: self.attrs(n),
+            doc: doc_of(n),
+        }
+    }
+
+    fn enum_decl(&mut self, n: Node<'_>) -> EnumDecl {
+        let variants = n
+            .child_nodes()
+            .filter(|c| c.kind() == K::VariantDef)
+            .map(|v| {
+                // `(name: T, T)` and `{ name: T }`: identifiers followed by a colon name a field
+                let toks: Vec<_> = v.children().collect();
+                let mut fields = Vec::new();
+                let named = v.child_token(K::LBrace).is_some();
+                let mut pending: Option<Ident> = None;
+                let mut idx = 0usize;
+                for (i, c) in toks.iter().enumerate() {
+                    if c.is_token() && c.kind() == K::Ident && i > 0 {
+                        // the variant's own name is the first identifier token
+                        let next_colon = toks[i + 1..]
+                            .iter()
+                            .find(|x| !x.kind().is_trivia())
+                            .is_some_and(|x| x.is_token() && x.kind() == K::Colon);
+                        if next_colon {
+                            pending = Some(Ident {
+                                name: c.text().to_string(),
+                                span: c.span(),
+                            });
+                        }
+                    } else if !c.is_token() && is_type(c.kind()) {
+                        let name = pending.take().unwrap_or_else(|| Ident {
+                            name: idx.to_string(),
+                            span: trimmed(*c),
+                        });
+                        idx += 1;
+                        fields.push((name, self.ty(*c)));
+                    }
+                }
+                VariantDecl {
+                    name: ident(v),
+                    fields,
+                    named,
+                    attrs: self.attrs(v),
+                    doc: doc_of(v),
+                    span: trimmed(v),
+                }
+            })
+            .collect();
+        EnumDecl {
+            name: ident(n),
+            variants,
+            span: trimmed(n),
             attrs: self.attrs(n),
             doc: doc_of(n),
         }
@@ -135,13 +290,19 @@ impl Cx<'_> {
         let mut params = Vec::new();
         if let Some(pl) = n.child_node(K::ParamList) {
             for p in pl.child_nodes().filter(|c| c.kind() == K::Param) {
+                let name = ident(p);
+                let ty = match p.child_nodes().next() {
+                    Some(t) => self.ty(t),
+                    None if name.name == "self" => TypeExpr {
+                        kind: TypeKind::Infer,
+                        span: name.span,
+                    },
+                    None => err_ty(p),
+                };
                 params.push(Param {
                     var: p.child_token(K::VarKw).is_some(),
-                    name: ident(p),
-                    ty: p
-                        .child_nodes()
-                        .next()
-                        .map_or_else(|| err_ty(p), |t| self.ty(t)),
+                    name,
+                    ty,
                 });
             }
         }
@@ -157,8 +318,37 @@ impl Cx<'_> {
                 span: n.span(),
             },
         };
+        let generics = n.child_node(K::GenericParams).map_or_else(Vec::new, |g| {
+            g.child_nodes()
+                .filter(|c| c.kind() == K::GenericParam)
+                .map(|c| {
+                    let mut ids = c.child_tokens().filter(|t| t.kind() == K::Ident);
+                    let name = ids.next().map_or_else(
+                        || Ident {
+                            name: "<missing>".into(),
+                            span: trimmed(c),
+                        },
+                        |t| Ident {
+                            name: t.text().to_string(),
+                            span: t.span(),
+                        },
+                    );
+                    TypeParam {
+                        name,
+                        bounds: ids
+                            .map(|t| Ident {
+                                name: t.text().to_string(),
+                                span: t.span(),
+                            })
+                            .collect(),
+                    }
+                })
+                .collect()
+        });
         FnDecl {
             name: ident(n),
+            generics,
+            has_body: n.child_node(K::Block).is_some(),
             params,
             ret,
             body,
@@ -172,14 +362,34 @@ impl Cx<'_> {
         let span = trimmed(n);
         let kind = match n.kind() {
             K::TypeRef => match n.child_token(K::Ident) {
-                Some(t) if n.child_token(K::Lt).is_some() => TypeKind::Generic(
-                    t.text().to_string(),
-                    n.child_nodes().map(|c| self.ty(c)).collect(),
-                ),
-                Some(t) => TypeKind::Named(t.text().to_string()),
+                Some(_) if n.child_token(K::Lt).is_some() => {
+                    TypeKind::Generic(path_of(n), n.child_nodes().map(|c| self.ty(c)).collect())
+                }
+                Some(_) => TypeKind::Named(path_of(n)),
                 None if n.child_token(K::LParen).is_some() => TypeKind::Unit,
                 None => TypeKind::Error,
             },
+            K::TupleType => {
+                let mut parts: Vec<TypeExpr> = n.child_nodes().map(|c| self.ty(c)).collect();
+                if parts.len() == 1 && n.child_token(K::Comma).is_none() {
+                    // `(T)` is `T`
+                    return parts.pop().unwrap();
+                }
+                TypeKind::Tuple(parts)
+            }
+            K::FnType => {
+                let mut parts: Vec<TypeExpr> = n.child_nodes().map(|c| self.ty(c)).collect();
+                let ret = if n.child_token(K::Arrow).is_some() {
+                    parts.pop()
+                } else {
+                    None
+                };
+                let ret = ret.unwrap_or(TypeExpr {
+                    kind: TypeKind::Unit,
+                    span,
+                });
+                TypeKind::Fn(parts, Box::new(ret))
+            }
             K::ListType => match n.child_nodes().next() {
                 Some(inner) => TypeKind::List(Box::new(self.ty(inner))),
                 None => TypeKind::Error,
@@ -243,7 +453,13 @@ impl Cx<'_> {
         let nodes = || n.child_nodes();
         let kind = match n.kind() {
             K::LiteralExpr => self.literal(n),
-            K::PathExpr => ExprKind::Path(ident(n).name),
+            K::PathExpr => ExprKind::Path(path_of(n)),
+            K::UnitExpr => ExprKind::Unit,
+            K::TupleExpr => ExprKind::Tuple(nodes().map(|e| self.expr(e)).collect()),
+            K::TryExpr => match nodes().next() {
+                Some(e) => ExprKind::Try(Box::new(self.expr(e))),
+                None => ExprKind::Error,
+            },
             K::ParenExpr => {
                 return match nodes().next() {
                     Some(inner) => Expr {
@@ -253,222 +469,427 @@ impl Cx<'_> {
                     None => err_expr(n),
                 };
             }
-            K::UnaryExpr => {
-                let op = match n.child_tokens().next().map(|t| t.kind()) {
-                    Some(K::NotKw) => UnOp::Not,
-                    _ => UnOp::Neg,
-                };
-                match nodes().next() {
-                    Some(e) => ExprKind::Unary(op, Box::new(self.expr(e))),
-                    None => ExprKind::Error,
-                }
-            }
-            K::BinExpr => {
-                let op = match n.child_tokens().next().map(|t| t.kind()) {
-                    Some(K::Plus) => BinOp::Add,
-                    Some(K::Minus) => BinOp::Sub,
-                    Some(K::Star) => BinOp::Mul,
-                    Some(K::Slash) => BinOp::Div,
-                    Some(K::Percent) => BinOp::Rem,
-                    Some(K::EqEq) => BinOp::Eq,
-                    Some(K::NotEq) => BinOp::Ne,
-                    Some(K::Lt) => BinOp::Lt,
-                    Some(K::Le) => BinOp::Le,
-                    Some(K::Gt) => BinOp::Gt,
-                    Some(K::Ge) => BinOp::Ge,
-                    Some(K::AndKw) => BinOp::And,
-                    Some(K::QuestionQuestion) => BinOp::Coalesce,
-                    _ => BinOp::Or,
-                };
-                let mut it = nodes();
-                match (it.next(), it.next()) {
-                    (Some(l), Some(r)) => {
-                        ExprKind::Binary(op, Box::new(self.expr(l)), Box::new(self.expr(r)))
-                    }
-                    _ => ExprKind::Error,
-                }
-            }
-            K::AssignExpr => {
-                let op = match n.child_tokens().next().map(|t| t.kind()) {
-                    Some(K::PlusEq) => Some(BinOp::Add),
-                    Some(K::MinusEq) => Some(BinOp::Sub),
-                    Some(K::StarEq) => Some(BinOp::Mul),
-                    Some(K::SlashEq) => Some(BinOp::Div),
-                    _ => None,
-                };
-                let mut it = nodes();
-                match (it.next(), it.next()) {
-                    (Some(l), Some(r)) => ExprKind::Assign {
-                        op,
-                        lhs: Box::new(self.expr(l)),
-                        rhs: Box::new(self.expr(r)),
-                    },
-                    _ => ExprKind::Error,
-                }
-            }
-            K::CallExpr => {
-                let callee = nodes().next();
-                let args = n.child_node(K::ArgList).map_or_else(Vec::new, |al| {
-                    al.child_nodes()
-                        .filter(|a| a.kind() == K::Arg)
-                        .filter_map(|a| {
-                            let e = a.child_nodes().next()?;
-                            Some(Arg {
-                                var: a.child_token(K::VarKw).is_some(),
-                                expr: self.expr(e),
-                            })
-                        })
-                        .collect()
-                });
-                match callee {
-                    Some(c) => ExprKind::Call {
-                        callee: Box::new(self.expr(c)),
-                        args,
-                    },
-                    None => ExprKind::Error,
-                }
-            }
+            K::UnaryExpr => self.lower_unary(n),
+            K::BinExpr => self.lower_binary(n),
+            K::AssignExpr => self.lower_assign(n),
+            K::CallExpr => self.lower_call(n),
             K::FieldExpr => match nodes().next() {
-                Some(b) => ExprKind::Field(Box::new(self.expr(b)), ident(n)),
+                Some(b) => {
+                    let name = n
+                        .child_tokens()
+                        .find(|t| matches!(t.kind(), K::Ident | K::IntLit))
+                        .map_or_else(
+                            || ident(n),
+                            |t| Ident {
+                                name: t.text().to_string(),
+                                span: t.span(),
+                            },
+                        );
+                    ExprKind::Field(Box::new(self.expr(b)), name)
+                }
                 None => ExprKind::Error,
             },
-            K::IndexExpr => {
-                let mut it = nodes();
-                match (it.next(), it.next()) {
-                    (Some(b), Some(i)) => {
-                        ExprKind::Index(Box::new(self.expr(b)), Box::new(self.expr(i)))
-                    }
-                    _ => ExprKind::Error,
-                }
-            }
-            K::CastExpr => {
-                let mut it = nodes();
-                match (it.next(), it.next()) {
-                    (Some(b), Some(t)) => ExprKind::Cast(Box::new(self.expr(b)), self.ty(t)),
-                    _ => ExprKind::Error,
-                }
-            }
-            K::IfExpr if n.child_node(K::LetCond).is_some() => {
-                let lc = n.child_node(K::LetCond).unwrap();
-                let idents: Vec<_> = lc.child_tokens().filter(|t| t.kind() == K::Ident).collect();
-                let scrut = lc.child_nodes().next();
-                let then = n.child_nodes().find(|b| b.kind() == K::Block);
-                let els = n
-                    .child_node(K::ElseBranch)
-                    .and_then(|e| e.child_nodes().next());
-                match (idents.get(1), scrut, then) {
-                    (Some(name), Some(s), Some(t)) => {
-                        if idents[0].text() != "Some" {
-                            self.diags.push(
-                                Diagnostic::error(
-                                    "E0014",
-                                    "only `Some(name)` patterns are supported in `if let`",
-                                    idents[0].span(),
-                                )
-                                .with_help("write `if let Some(x) = value { .. }`"),
-                            );
-                        }
-                        ExprKind::IfLet {
-                            name: Ident {
-                                name: name.text().to_string(),
-                                span: name.span(),
-                            },
-                            scrut: Box::new(self.expr(s)),
-                            then: self.block(t),
-                            els: els.map(|e| Box::new(self.expr(e))),
-                        }
-                    }
-                    _ => ExprKind::Error,
-                }
-            }
-            K::IfExpr => {
-                let mut it = nodes();
-                let cond = it.next();
-                let then = it.next().filter(|b| b.kind() == K::Block);
-                let els = n
-                    .child_node(K::ElseBranch)
-                    .and_then(|e| e.child_nodes().next());
-                match (cond, then) {
-                    (Some(c), Some(t)) => ExprKind::If {
-                        cond: Box::new(self.expr(c)),
-                        then: self.block(t),
-                        els: els.map(|e| Box::new(self.expr(e))),
-                    },
-                    _ => ExprKind::Error,
-                }
-            }
-            K::WhileExpr => {
-                let mut it = nodes();
-                match (it.next(), it.next().filter(|b| b.kind() == K::Block)) {
-                    (Some(c), Some(b)) => ExprKind::While {
-                        cond: Box::new(self.expr(c)),
-                        body: self.block(b),
-                    },
-                    _ => ExprKind::Error,
-                }
-            }
-            K::ForExpr => {
-                let mut it = nodes();
-                match (it.next(), it.next().filter(|b| b.kind() == K::Block)) {
-                    (Some(i), Some(b)) => ExprKind::For {
-                        var: ident(n),
-                        iter: Box::new(self.expr(i)),
-                        body: self.block(b),
-                    },
-                    _ => ExprKind::Error,
-                }
-            }
-            K::RangeExpr => {
-                let mut it = nodes();
-                match (it.next(), it.next()) {
-                    (Some(lo), Some(hi)) => {
-                        ExprKind::Range(Box::new(self.expr(lo)), Box::new(self.expr(hi)))
-                    }
-                    _ => ExprKind::Error,
-                }
-            }
-            K::InterpExpr => {
-                let mut parts = Vec::new();
-                for c in n.children() {
-                    if c.is_token() {
-                        let t = c.text();
-                        let inner = match c.kind() {
-                            K::StrBegin => t.strip_prefix('"').and_then(|t| t.strip_suffix('{')),
-                            K::StrMid => t.strip_prefix('}').and_then(|t| t.strip_suffix('{')),
-                            K::StrEnd => t.strip_prefix('}').and_then(|t| t.strip_suffix('"')),
-                            _ => None,
-                        };
-                        if let Some(s) = inner {
-                            let s = self.unescape(s, c.span());
-                            if !s.is_empty() {
-                                parts.push(InterpPart::Text(s));
-                            }
-                        }
-                    } else if !c.kind().is_trivia() {
-                        parts.push(InterpPart::Expr(self.expr(c)));
-                    }
-                }
-                ExprKind::Interp(parts)
-            }
+            K::IndexExpr => self.lower_index(n),
+            K::CastExpr => self.lower_cast(n),
+            K::IfExpr if n.child_node(K::LetCond).is_some() => self.lower_if_let(n),
+            K::IfExpr => self.lower_if_expr(n),
+            K::WhileExpr => self.lower_while_expr(n),
+            K::ForExpr => self.lower_for_expr(n),
+            K::RangeExpr => self.lower_range(n),
+            K::InterpExpr => self.lower_interp(n),
             K::ReturnExpr => ExprKind::Return(nodes().next().map(|e| Box::new(self.expr(e)))),
             K::Block => ExprKind::Block(self.block(n)),
-            K::StructLit => {
-                let fields = nodes()
-                    .filter(|f| f.kind() == K::StructLitField)
-                    .filter_map(|f| {
-                        let v = f.child_nodes().next()?;
-                        Some((ident(f), self.expr(v)))
-                    })
-                    .collect();
-                ExprKind::StructLit {
-                    name: ident(n),
-                    fields,
-                }
-            }
+            K::StructLit => self.lower_struct_lit(n),
             K::ListExpr => ExprKind::List(nodes().map(|e| self.expr(e)).collect()),
+            K::MatchExpr => self.lower_match_expr(n),
+            K::ClosureExpr => self.lower_closure(n),
             _ => ExprKind::Error,
         };
         Expr { kind, span }
+    }
+
+    #[inline(never)]
+    fn lower_unary(&mut self, n: Node<'_>) -> ExprKind {
+        let nodes = || n.child_nodes();
+
+        let op = match n.child_tokens().next().map(|t| t.kind()) {
+            Some(K::NotKw) => UnOp::Not,
+            _ => UnOp::Neg,
+        };
+        match nodes().next() {
+            Some(e) => ExprKind::Unary(op, Box::new(self.expr(e))),
+            None => ExprKind::Error,
+        }
+    }
+
+    #[inline(never)]
+    fn lower_binary(&mut self, n: Node<'_>) -> ExprKind {
+        let nodes = || n.child_nodes();
+
+        let op = match n.child_tokens().next().map(|t| t.kind()) {
+            Some(K::Plus) => BinOp::Add,
+            Some(K::Minus) => BinOp::Sub,
+            Some(K::Star) => BinOp::Mul,
+            Some(K::Slash) => BinOp::Div,
+            Some(K::Percent) => BinOp::Rem,
+            Some(K::EqEq) => BinOp::Eq,
+            Some(K::NotEq) => BinOp::Ne,
+            Some(K::Lt) => BinOp::Lt,
+            Some(K::Le) => BinOp::Le,
+            Some(K::Gt) => BinOp::Gt,
+            Some(K::Ge) => BinOp::Ge,
+            Some(K::AndKw) => BinOp::And,
+            Some(K::QuestionQuestion) => BinOp::Coalesce,
+            _ => BinOp::Or,
+        };
+        let mut it = nodes();
+        match (it.next(), it.next()) {
+            (Some(l), Some(r)) => {
+                ExprKind::Binary(op, Box::new(self.expr(l)), Box::new(self.expr(r)))
+            }
+            _ => ExprKind::Error,
+        }
+    }
+
+    #[inline(never)]
+    fn lower_assign(&mut self, n: Node<'_>) -> ExprKind {
+        let nodes = || n.child_nodes();
+
+        let op = match n.child_tokens().next().map(|t| t.kind()) {
+            Some(K::PlusEq) => Some(BinOp::Add),
+            Some(K::MinusEq) => Some(BinOp::Sub),
+            Some(K::StarEq) => Some(BinOp::Mul),
+            Some(K::SlashEq) => Some(BinOp::Div),
+            _ => None,
+        };
+        let mut it = nodes();
+        match (it.next(), it.next()) {
+            (Some(l), Some(r)) => ExprKind::Assign {
+                op,
+                lhs: Box::new(self.expr(l)),
+                rhs: Box::new(self.expr(r)),
+            },
+            _ => ExprKind::Error,
+        }
+    }
+
+    #[inline(never)]
+    fn lower_call(&mut self, n: Node<'_>) -> ExprKind {
+        let nodes = || n.child_nodes();
+
+        let callee = nodes().next();
+        let args = n.child_node(K::ArgList).map_or_else(Vec::new, |al| {
+            al.child_nodes()
+                .filter(|a| a.kind() == K::Arg)
+                .filter_map(|a| {
+                    let e = a.child_nodes().next()?;
+                    Some(Arg {
+                        var: a.child_token(K::VarKw).is_some(),
+                        expr: self.expr(e),
+                    })
+                })
+                .collect()
+        });
+        match callee {
+            Some(c) => ExprKind::Call {
+                callee: Box::new(self.expr(c)),
+                args,
+            },
+            None => ExprKind::Error,
+        }
+    }
+
+    #[inline(never)]
+    fn lower_index(&mut self, n: Node<'_>) -> ExprKind {
+        let nodes = || n.child_nodes();
+
+        let mut it = nodes();
+        match (it.next(), it.next()) {
+            (Some(b), Some(i)) => ExprKind::Index(Box::new(self.expr(b)), Box::new(self.expr(i))),
+            _ => ExprKind::Error,
+        }
+    }
+
+    #[inline(never)]
+    fn lower_cast(&mut self, n: Node<'_>) -> ExprKind {
+        let nodes = || n.child_nodes();
+
+        let mut it = nodes();
+        match (it.next(), it.next()) {
+            (Some(b), Some(t)) => ExprKind::Cast(Box::new(self.expr(b)), self.ty(t)),
+            _ => ExprKind::Error,
+        }
+    }
+
+    #[inline(never)]
+    fn lower_if_let(&mut self, n: Node<'_>) -> ExprKind {
+        let lc = n.child_node(K::LetCond).unwrap();
+        let mut lit = lc.child_nodes();
+        let (pat, scrut) = (lit.next(), lit.next());
+        let then = n.child_nodes().find(|b| b.kind() == K::Block);
+        let els = n
+            .child_node(K::ElseBranch)
+            .and_then(|e| e.child_nodes().next());
+        match (pat, scrut, then) {
+            (Some(p), Some(s), Some(t)) => ExprKind::IfLet {
+                pat: self.pat(p),
+                scrut: Box::new(self.expr(s)),
+                then: self.block(t),
+                els: els.map(|e| Box::new(self.expr(e))),
+            },
+            _ => ExprKind::Error,
+        }
+    }
+
+    #[inline(never)]
+    fn lower_if_expr(&mut self, n: Node<'_>) -> ExprKind {
+        let nodes = || n.child_nodes();
+
+        let mut it = nodes();
+        let cond = it.next();
+        let then = it.next().filter(|b| b.kind() == K::Block);
+        let els = n
+            .child_node(K::ElseBranch)
+            .and_then(|e| e.child_nodes().next());
+        match (cond, then) {
+            (Some(c), Some(t)) => ExprKind::If {
+                cond: Box::new(self.expr(c)),
+                then: self.block(t),
+                els: els.map(|e| Box::new(self.expr(e))),
+            },
+            _ => ExprKind::Error,
+        }
+    }
+
+    #[inline(never)]
+    fn lower_while_expr(&mut self, n: Node<'_>) -> ExprKind {
+        let nodes = || n.child_nodes();
+
+        let mut it = nodes();
+        match (it.next(), it.next().filter(|b| b.kind() == K::Block)) {
+            (Some(c), Some(b)) => ExprKind::While {
+                cond: Box::new(self.expr(c)),
+                body: self.block(b),
+            },
+            _ => ExprKind::Error,
+        }
+    }
+
+    #[inline(never)]
+    fn lower_for_expr(&mut self, n: Node<'_>) -> ExprKind {
+        let nodes = || n.child_nodes();
+
+        let mut it = nodes();
+        match (it.next(), it.next().filter(|b| b.kind() == K::Block)) {
+            (Some(i), Some(b)) => ExprKind::For {
+                var: ident(n),
+                iter: Box::new(self.expr(i)),
+                body: self.block(b),
+            },
+            _ => ExprKind::Error,
+        }
+    }
+
+    #[inline(never)]
+    fn lower_range(&mut self, n: Node<'_>) -> ExprKind {
+        let nodes = || n.child_nodes();
+
+        let mut it = nodes();
+        match (it.next(), it.next()) {
+            (Some(lo), Some(hi)) => ExprKind::Range(
+                Box::new(self.expr(lo)),
+                Box::new(self.expr(hi)),
+                n.child_token(K::DotDotEq).is_some(),
+            ),
+            _ => ExprKind::Error,
+        }
+    }
+
+    #[inline(never)]
+    fn lower_interp(&mut self, n: Node<'_>) -> ExprKind {
+        let mut parts = Vec::new();
+        for c in n.children() {
+            if c.is_token() {
+                let t = c.text();
+                let inner = match c.kind() {
+                    K::StrBegin => t.strip_prefix('"').and_then(|t| t.strip_suffix('{')),
+                    K::StrMid => t.strip_prefix('}').and_then(|t| t.strip_suffix('{')),
+                    K::StrEnd => t.strip_prefix('}').and_then(|t| t.strip_suffix('"')),
+                    _ => None,
+                };
+                if let Some(s) = inner {
+                    let s = self.unescape(s, c.span());
+                    if !s.is_empty() {
+                        parts.push(InterpPart::Text(s));
+                    }
+                }
+            } else if !c.kind().is_trivia() {
+                parts.push(InterpPart::Expr(self.expr(c)));
+            }
+        }
+        ExprKind::Interp(parts)
+    }
+
+    #[inline(never)]
+    fn lower_struct_lit(&mut self, n: Node<'_>) -> ExprKind {
+        let nodes = || n.child_nodes();
+
+        let fields = nodes()
+            .filter(|f| f.kind() == K::StructLitField)
+            .filter_map(|f| {
+                let v = f.child_nodes().next()?;
+                Some((ident(f), self.expr(v)))
+            })
+            .collect();
+        ExprKind::StructLit {
+            name: Ident {
+                name: path_of(n),
+                span: n
+                    .child_tokens()
+                    .find(|t| t.kind() == K::Ident)
+                    .map_or_else(|| trimmed(n), |t| t.span()),
+            },
+            fields,
+        }
+    }
+
+    #[inline(never)]
+    fn lower_match_expr(&mut self, n: Node<'_>) -> ExprKind {
+        let nodes = || n.child_nodes();
+
+        let mut it = nodes();
+        let scrut = it.next();
+        let arms: Vec<MatchArm> = it
+            .filter(|a| a.kind() == K::MatchArm)
+            .filter_map(|a| {
+                let mut parts = a.child_nodes();
+                let pat = parts.next()?;
+                let mut guard = None;
+                let mut body = None;
+                for c in parts {
+                    if c.kind() == K::MatchGuard {
+                        guard = c.child_nodes().next().map(|g| self.expr(g));
+                    } else if body.is_none() {
+                        body = Some(self.expr(c));
+                    }
+                }
+                Some(MatchArm {
+                    pat: self.pat(pat),
+                    guard,
+                    body: body.unwrap_or_else(|| err_expr(a)),
+                    span: trimmed(a),
+                })
+            })
+            .collect();
+        match scrut {
+            Some(s) => ExprKind::Match {
+                scrut: Box::new(self.expr(s)),
+                arms,
+            },
+            None => ExprKind::Error,
+        }
+    }
+
+    #[inline(never)]
+    fn lower_closure(&mut self, n: Node<'_>) -> ExprKind {
+        let nodes = || n.child_nodes();
+
+        let params = nodes()
+            .filter(|c| c.kind() == K::ClosureParam)
+            .map(|p| ClosureParam {
+                name: ident(p),
+                ty: p.child_nodes().next().map(|t| self.ty(t)),
+            })
+            .collect();
+        let ret = n
+            .child_node(K::RetType)
+            .and_then(|r| r.child_nodes().next())
+            .map(|t| self.ty(t));
+        let body = nodes().find(|c| !matches!(c.kind(), K::ClosureParam | K::RetType));
+        match body {
+            Some(b) => ExprKind::Closure {
+                params,
+                ret,
+                body: Box::new(self.expr(b)),
+            },
+            None => ExprKind::Error,
+        }
+    }
+
+    fn pat(&mut self, n: Node<'_>) -> Pat {
+        let span = trimmed(n);
+        let nodes = || n.child_nodes();
+        let kind = match n.kind() {
+            K::PatWild => PatKind::Wild,
+            K::PatBind => PatKind::Bind(ident(n).name),
+            K::PatPath => PatKind::Path(path_of(n)),
+            K::PatVariant => PatKind::Variant(path_of(n), nodes().map(|p| self.pat(p)).collect()),
+            K::PatStruct => PatKind::Struct {
+                path: path_of(n),
+                fields: nodes()
+                    .filter(|f| f.kind() == K::PatField)
+                    .map(|f| (ident(f), f.child_nodes().next().map(|p| self.pat(p))))
+                    .collect(),
+                rest: n.child_token(K::DotDot).is_some(),
+            },
+            K::PatTuple => PatKind::Tuple(nodes().map(|p| self.pat(p)).collect()),
+            K::PatOr => PatKind::Or(nodes().map(|p| self.pat(p)).collect()),
+            K::PatRange => {
+                let mut v = nodes().map(|l| self.pat_int(l));
+                match (v.next(), v.next()) {
+                    (Some(Some(lo)), Some(Some(hi))) => PatKind::Range(lo, hi),
+                    _ => PatKind::Error,
+                }
+            }
+            K::PatLit => {
+                let neg = n.child_token(K::Minus).is_some();
+                match n.child_tokens().find(|t| t.kind() != K::Minus) {
+                    Some(t) => match t.kind() {
+                        K::TrueKw => PatKind::Bool(true),
+                        K::FalseKw => PatKind::Bool(false),
+                        K::StringLit => {
+                            let raw = t.text();
+                            let body = raw
+                                .strip_prefix('"')
+                                .map(|s| s.strip_suffix('"').unwrap_or(s))
+                                .unwrap_or(raw);
+                            PatKind::Str(self.unescape(body, t.span()))
+                        }
+                        K::IntLit => match self.pat_int(n) {
+                            Some(v) => PatKind::Int(v),
+                            None => PatKind::Error,
+                        },
+                        _ => {
+                            self.diags.push(
+                                Diagnostic::error(
+                                    "E0019",
+                                    "float patterns are not supported",
+                                    span,
+                                )
+                                .with_help("compare floats with a guard: `x if x > 0.5 => ..`"),
+                            );
+                            let _ = neg;
+                            PatKind::Error
+                        }
+                    },
+                    None => PatKind::Error,
+                }
+            }
+            _ => PatKind::Error,
+        };
+        Pat { kind, span }
+    }
+
+    fn pat_int(&mut self, n: Node<'_>) -> Option<i64> {
+        let neg = n.child_token(K::Minus).is_some();
+        let t = n.child_tokens().find(|t| t.kind() == K::IntLit)?;
+        let text = t.text().replace('_', "");
+        let v = if let Some(h) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
+            i64::from_str_radix(h, 16).ok()?
+        } else {
+            text.parse::<i64>().ok()?
+        };
+        Some(if neg { -v } else { v })
     }
 
     /// Decode the escapes of a string segment (`\n \t \r \0 \\ \" \{ \}`).
@@ -571,7 +992,10 @@ fn trimmed(n: Node<'_>) -> Span {
 }
 
 fn is_type(k: K) -> bool {
-    matches!(k, K::TypeRef | K::ListType | K::OptionType)
+    matches!(
+        k,
+        K::TypeRef | K::ListType | K::OptionType | K::TupleType | K::FnType
+    )
 }
 
 /// The `///` comment lines in front of a node (before its first token, possibly inside its first

@@ -1,16 +1,20 @@
 /// Every token and node kind of the lossless tree.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-#[repr(u16)]
-pub enum SyntaxKind {
-    // trivia
+macro_rules! kinds {
+    ($($k:ident),* $(,)?) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+        #[repr(u16)]
+        pub enum SyntaxKind { $($k),* }
+        const ALL: &[SyntaxKind] = &[$(SyntaxKind::$k),*];
+    };
+}
+
+kinds!(
     Whitespace,
     Newline,
     Comment,
-    // literals and names
     Ident,
     IntLit,
     FloatLit,
-    // keywords
     FnKw,
     LetKw,
     VarKw,
@@ -25,7 +29,6 @@ pub enum SyntaxKind {
     AndKw,
     OrKw,
     NotKw,
-    // punctuation
     LParen,
     RParen,
     LBrace,
@@ -56,6 +59,11 @@ pub enum SyntaxKind {
     Question,
     QuestionQuestion,
     DotDot,
+    DotDotEq,
+    FatArrow,
+    ColonColon,
+    Pipe,
+    PipePipe,
     StringLit,
     StrBegin,
     StrMid,
@@ -65,11 +73,14 @@ pub enum SyntaxKind {
     ExportKw,
     DataKw,
     ValidateKw,
+    EnumKw,
+    MatchKw,
+    TraitKw,
+    ImplKw,
+    UseKw,
     At,
-    /// A character the lexer does not know.
     ErrorToken,
     Eof,
-    // nodes
     Root,
     FnDef,
     StructDef,
@@ -110,8 +121,36 @@ pub enum SyntaxKind {
     ValidateDef,
     Attr,
     DefaultValue,
+    EnumDef,
+    VariantDef,
+    TraitDef,
+    ImplDef,
+    UseDecl,
+    TestDef,
+    GenericParams,
+    GenericParam,
+    MatchExpr,
+    MatchArm,
+    TupleExpr,
+    UnitExpr,
+    TryExpr,
+    ClosureExpr,
+    ClosureParam,
+    TupleType,
+    FnType,
+    PatWild,
+    PatBind,
+    PatLit,
+    PatRange,
+    PatVariant,
+    PatPath,
+    PatStruct,
+    PatField,
+    PatTuple,
+    PatOr,
+    MatchGuard,
     ErrorNode,
-}
+);
 
 impl SyntaxKind {
     pub fn is_trivia(self) -> bool {
@@ -129,6 +168,11 @@ impl SyntaxKind {
                     | SyntaxKind::ExportKw
                     | SyntaxKind::DataKw
                     | SyntaxKind::ValidateKw
+                    | SyntaxKind::EnumKw
+                    | SyntaxKind::MatchKw
+                    | SyntaxKind::TraitKw
+                    | SyntaxKind::ImplKw
+                    | SyntaxKind::UseKw
             )
     }
     pub fn is_token(self) -> bool {
@@ -140,112 +184,3 @@ impl SyntaxKind {
         ALL[v as usize]
     }
 }
-
-macro_rules! all_kinds {
-    ($($k:ident),* $(,)?) => { const ALL: &[SyntaxKind] = &[$(SyntaxKind::$k),*]; };
-}
-all_kinds!(
-    Whitespace,
-    Newline,
-    Comment,
-    Ident,
-    IntLit,
-    FloatLit,
-    FnKw,
-    LetKw,
-    VarKw,
-    IfKw,
-    ElseKw,
-    WhileKw,
-    ReturnKw,
-    StructKw,
-    TrueKw,
-    FalseKw,
-    AsKw,
-    AndKw,
-    OrKw,
-    NotKw,
-    LParen,
-    RParen,
-    LBrace,
-    RBrace,
-    LBracket,
-    RBracket,
-    Comma,
-    Colon,
-    Semi,
-    Dot,
-    Arrow,
-    Eq,
-    EqEq,
-    NotEq,
-    Lt,
-    Le,
-    Gt,
-    Ge,
-    Plus,
-    Minus,
-    Star,
-    Slash,
-    Percent,
-    PlusEq,
-    MinusEq,
-    StarEq,
-    SlashEq,
-    Question,
-    QuestionQuestion,
-    DotDot,
-    StringLit,
-    StrBegin,
-    StrMid,
-    StrEnd,
-    ForKw,
-    InKw,
-    ExportKw,
-    DataKw,
-    ValidateKw,
-    At,
-    ErrorToken,
-    Eof,
-    Root,
-    FnDef,
-    StructDef,
-    FieldDef,
-    ParamList,
-    Param,
-    TypeRef,
-    ListType,
-    RetType,
-    Block,
-    LetStmt,
-    ExprStmt,
-    ParenExpr,
-    LiteralExpr,
-    PathExpr,
-    UnaryExpr,
-    BinExpr,
-    AssignExpr,
-    CallExpr,
-    ArgList,
-    Arg,
-    FieldExpr,
-    IndexExpr,
-    CastExpr,
-    IfExpr,
-    ElseBranch,
-    WhileExpr,
-    ReturnExpr,
-    StructLit,
-    StructLitField,
-    ListExpr,
-    OptionType,
-    InterpExpr,
-    LetCond,
-    ForExpr,
-    RangeExpr,
-    DataDef,
-    ValidateDef,
-    Attr,
-    DefaultValue,
-    ErrorNode,
-);

@@ -15,6 +15,9 @@ pub fn lex(src: &str, diags: &mut Vec<Diagnostic>) -> Vec<Token> {
     let mut out = Vec::with_capacity(b.len() / 3 + 8);
     let mut i = 0usize;
     let mut nl_pending = false;
+    // end offset of the last significant token, and whether it was a `.` (so `t.0.1` lexes as
+    // `t` `.` `0` `.` `1`, not as the float `0.1`)
+    let mut last_dot_end = usize::MAX;
     // brace depth of every open string interpolation (`"a {x} b"`)
     let mut interp: Vec<u32> = Vec::new();
     while i < b.len() {
@@ -69,6 +72,12 @@ pub fn lex(src: &str, diags: &mut Vec<Diagnostic>) -> Vec<Token> {
                 }
                 keyword(&src[start..i])
             }
+            b'0'..=b'9' if last_dot_end == i => {
+                while i < b.len() && b[i].is_ascii_digit() {
+                    i += 1;
+                }
+                K::IntLit
+            }
             b'0'..=b'9' => {
                 let (k, end) = number(b, i);
                 i = end;
@@ -81,6 +90,10 @@ pub fn lex(src: &str, diags: &mut Vec<Diagnostic>) -> Vec<Token> {
                     &b[i..i + 1]
                 };
                 let (k, n) = match two {
+                    _ if b[i..].starts_with(b"..=") => (K::DotDotEq, 3),
+                    b"=>" => (K::FatArrow, 2),
+                    b"::" => (K::ColonColon, 2),
+                    b"||" => (K::PipePipe, 2),
                     b"->" => (K::Arrow, 2),
                     b"??" => (K::QuestionQuestion, 2),
                     b".." => (K::DotDot, 2),
@@ -113,6 +126,7 @@ pub fn lex(src: &str, diags: &mut Vec<Diagnostic>) -> Vec<Token> {
                         b'%' => (K::Percent, 1),
                         b'?' => (K::Question, 1),
                         b'@' => (K::At, 1),
+                        b'|' => (K::Pipe, 1),
                         _ => (K::ErrorToken, 0),
                     },
                 };
@@ -148,6 +162,7 @@ pub fn lex(src: &str, diags: &mut Vec<Diagnostic>) -> Vec<Token> {
         });
         if significant {
             nl_pending = false;
+            last_dot_end = if kind == K::Dot { i } else { usize::MAX };
         }
     }
     let end = b.len() as u32;
@@ -174,6 +189,11 @@ fn keyword(s: &str) -> SyntaxKind {
         "export" => K::ExportKw,
         "data" => K::DataKw,
         "validate" => K::ValidateKw,
+        "enum" => K::EnumKw,
+        "match" => K::MatchKw,
+        "trait" => K::TraitKw,
+        "impl" => K::ImplKw,
+        "use" => K::UseKw,
         "true" => K::TrueKw,
         "false" => K::FalseKw,
         "as" => K::AsKw,

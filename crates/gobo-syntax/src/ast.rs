@@ -17,6 +17,69 @@ pub enum Item {
     Fn(FnDecl),
     Struct(StructDecl),
     Validate(ValidateDecl),
+    Enum(EnumDecl),
+    Trait(TraitDecl),
+    Impl(ImplDecl),
+    Use(UseDecl),
+    Test(TestDecl),
+}
+
+/// `enum Mood { Idle, Chasing(target: Entity), Searching { last_seen: Vec3 } }`
+#[derive(Clone, Debug)]
+pub struct EnumDecl {
+    pub name: Ident,
+    pub variants: Vec<VariantDecl>,
+    pub span: Span,
+    pub attrs: Vec<Attr>,
+    pub doc: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct VariantDecl {
+    pub name: Ident,
+    /// `(name, type)` per payload field; positional fields are named `0`, `1`, ...
+    pub fields: Vec<(Ident, TypeExpr)>,
+    /// Declared as `Variant { a: T }` (named) rather than `Variant(T)` (positional).
+    pub named: bool,
+    pub attrs: Vec<Attr>,
+    pub doc: String,
+    pub span: Span,
+}
+
+/// `trait Name { fn m(self) -> int }`: method signatures (bodies are default methods).
+#[derive(Clone, Debug)]
+pub struct TraitDecl {
+    pub name: Ident,
+    pub methods: Vec<FnDecl>,
+    pub span: Span,
+    pub doc: String,
+}
+
+/// `impl Type { .. }` or `impl Trait for Type { .. }`.
+#[derive(Clone, Debug)]
+pub struct ImplDecl {
+    pub trait_name: Option<Ident>,
+    pub ty: TypeExpr,
+    pub methods: Vec<FnDecl>,
+    pub span: Span,
+}
+
+/// `use game::play_sound`, `use game::{a, b}`.
+#[derive(Clone, Debug)]
+pub struct UseDecl {
+    /// The module path (`game`, or `a::b`).
+    pub path: Vec<Ident>,
+    /// The imported names; empty for `use a::b` (the last segment is then the imported name).
+    pub names: Vec<Ident>,
+    pub span: Span,
+}
+
+/// `test "adds" { assert_eq(1 + 1, 2) }`
+#[derive(Clone, Debug)]
+pub struct TestDecl {
+    pub name: String,
+    pub body: Block,
+    pub span: Span,
 }
 
 /// `@name` or `@name(args)`.
@@ -55,9 +118,19 @@ pub struct FieldDecl {
     pub span: Span,
 }
 
+/// `<T, U: Ord>`
+#[derive(Clone, Debug)]
+pub struct TypeParam {
+    pub name: Ident,
+    pub bounds: Vec<Ident>,
+}
+
 #[derive(Clone, Debug)]
 pub struct FnDecl {
     pub name: Ident,
+    pub generics: Vec<TypeParam>,
+    /// A trait method may have no body.
+    pub has_body: bool,
     pub params: Vec<Param>,
     pub ret: Option<TypeExpr>,
     pub body: Block,
@@ -81,6 +154,7 @@ pub struct ValidateDecl {
 pub struct Param {
     pub var: bool,
     pub name: Ident,
+    /// `self` has no written type (`TypeKind::Infer`).
     pub ty: TypeExpr,
 }
 
@@ -99,6 +173,12 @@ pub enum TypeKind {
     /// `T?`
     Option(Box<TypeExpr>),
     Unit,
+    /// `(A, B)`
+    Tuple(Vec<TypeExpr>),
+    /// `fn(A, B) -> R`
+    Fn(Vec<TypeExpr>, Box<TypeExpr>),
+    /// The type of `self`: filled in from the `impl`.
+    Infer,
     Error,
 }
 
@@ -195,9 +275,9 @@ pub enum ExprKind {
         cond: Box<Expr>,
         body: Block,
     },
-    /// `if let Some(name) = scrut { then } else { els }`
+    /// `if let pat = scrut { then } else { els }`
     IfLet {
-        name: Ident,
+        pat: Pat,
         scrut: Box<Expr>,
         then: Block,
         els: Option<Box<Expr>>,
@@ -208,8 +288,8 @@ pub enum ExprKind {
         iter: Box<Expr>,
         body: Block,
     },
-    /// `lo..hi` (only as the iterable of a `for`)
-    Range(Box<Expr>, Box<Expr>),
+    /// `lo..hi` or `lo..=hi` (only as the iterable of a `for`); the flag is "inclusive".
+    Range(Box<Expr>, Box<Expr>, bool),
     Return(Option<Box<Expr>>),
     Block(Block),
     StructLit {
@@ -217,7 +297,70 @@ pub enum ExprKind {
         fields: Vec<(Ident, Expr)>,
     },
     List(Vec<Expr>),
+    /// `()`
+    Unit,
+    /// `(a, b)`
+    Tuple(Vec<Expr>),
+    /// `match scrut { pat => body, .. }`
+    Match {
+        scrut: Box<Expr>,
+        arms: Vec<MatchArm>,
+    },
+    /// `expr?` on a `Result` or an option.
+    Try(Box<Expr>),
+    /// `|x, y: int| -> int { .. }`
+    Closure {
+        params: Vec<ClosureParam>,
+        ret: Option<TypeExpr>,
+        body: Box<Expr>,
+    },
     /// A syntax error was already reported; the checker stays quiet about it.
+    Error,
+}
+
+#[derive(Clone, Debug)]
+pub struct ClosureParam {
+    pub name: Ident,
+    pub ty: Option<TypeExpr>,
+}
+
+#[derive(Clone, Debug)]
+pub struct MatchArm {
+    pub pat: Pat,
+    pub guard: Option<Expr>,
+    pub body: Expr,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct Pat {
+    pub kind: PatKind,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub enum PatKind {
+    /// `_`
+    Wild,
+    /// `name`
+    Bind(String),
+    Int(i64),
+    Bool(bool),
+    Str(String),
+    /// `lo..=hi` (both inclusive)
+    Range(i64, i64),
+    /// `Mood::Idle`, `None`
+    Path(String),
+    /// `Some(p)`, `Mood::Chasing(p, q)`
+    Variant(String, Vec<Pat>),
+    /// `Mood::Searching { last_seen: p, other }`; `rest` is a trailing `..`
+    Struct {
+        path: String,
+        fields: Vec<(Ident, Option<Pat>)>,
+        rest: bool,
+    },
+    Tuple(Vec<Pat>),
+    Or(Vec<Pat>),
     Error,
 }
 

@@ -21,6 +21,9 @@ pub enum Item<'t> {
     Fn(FnDef<'t>),
     Type(TypeDef<'t>),
     Validate(Node<'t>),
+    Enum(Node<'t>),
+    /// A trait, impl, use or test.
+    Other(Node<'t>),
 }
 
 impl<'t> Module<'t> {
@@ -29,6 +32,8 @@ impl<'t> Module<'t> {
             K::FnDef => Some(Item::Fn(FnDef(n))),
             K::StructDef | K::DataDef => Some(Item::Type(TypeDef(n))),
             K::ValidateDef => Some(Item::Validate(n)),
+            K::EnumDef => Some(Item::Enum(n)),
+            K::TraitDef | K::ImplDef | K::UseDecl | K::TestDef => Some(Item::Other(n)),
             _ => None,
         })
     }
@@ -133,9 +138,12 @@ impl<'t> FieldDef<'t> {
             .map(Attr)
     }
     pub fn ty(&self) -> Option<Node<'t>> {
-        self.0
-            .child_nodes()
-            .find(|n| matches!(n.kind(), K::TypeRef | K::ListType | K::OptionType))
+        self.0.child_nodes().find(|n| {
+            matches!(
+                n.kind(),
+                K::TypeRef | K::ListType | K::OptionType | K::TupleType | K::FnType
+            )
+        })
     }
     /// The span of the default expression (after `=`), if there is one.
     pub fn default_span(&self) -> Option<Span> {

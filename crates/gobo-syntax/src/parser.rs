@@ -173,6 +173,9 @@ impl<'a> Parser<'a> {
         let i = (self.pos + n).min(self.sig.len() - 1);
         self.tokens[self.sig[i] as usize]
     }
+    fn tok_text(&self, n: usize) -> &'a str {
+        self.tok(n).span.text(self.src)
+    }
     fn cur(&self) -> SyntaxKind {
         self.tok(0).kind
     }
@@ -314,6 +317,41 @@ impl<'a> Parser<'a> {
                 self.validate_inner();
                 self.finish();
             }
+            K::EnumKw => {
+                self.start_at(cp, K::EnumDef);
+                self.enum_inner();
+                self.finish();
+            }
+            K::TraitKw => {
+                self.start_at(cp, K::TraitDef);
+                self.trait_inner();
+                self.finish();
+            }
+            K::ImplKw => {
+                self.start_at(cp, K::ImplDef);
+                self.impl_inner();
+                self.finish();
+            }
+            K::UseKw => {
+                self.start_at(cp, K::UseDecl);
+                self.use_inner();
+                self.finish();
+            }
+            K::Ident
+                if self.text() == "test"
+                    && matches!(self.tok(1).kind, K::StringLit | K::StrBegin)
+                    && self.checkpoint() == cp =>
+            {
+                self.start_at(cp, K::TestDef);
+                self.bump(); // `test`
+                self.bump(); // the name
+                if self.at(K::LBrace) {
+                    self.block();
+                } else {
+                    self.error_here("E0002", "expected `{` to start the test body".into());
+                }
+                self.finish();
+            }
             _ => {
                 if self.checkpoint() != cp {
                     // attributes with nothing to attach to
@@ -358,11 +396,13 @@ impl<'a> Parser<'a> {
         self.diags.push(
             Diagnostic::error(
                 "E0003",
-                format!("expected `fn`, `struct`, `data` or `validate`, found {found}"),
+                format!(
+                    "expected `fn`, `struct`, `data`, `enum`, `trait`, `impl`, `use`, `test` or `validate`, found {found}"
+                ),
                 span,
             )
             .with_help(
-                "only functions, structs, data types and validators can appear at the top level",
+                "only declarations (functions, types, enums, traits, impls, tests, validators) can appear at the top level",
             ),
         );
         self.start(K::ErrorNode);
@@ -370,7 +410,15 @@ impl<'a> Parser<'a> {
         while !self.at_eof()
             && !(matches!(
                 self.cur(),
-                K::FnKw | K::StructKw | K::DataKw | K::ValidateKw | K::At
+                K::FnKw
+                    | K::StructKw
+                    | K::DataKw
+                    | K::ValidateKw
+                    | K::EnumKw
+                    | K::TraitKw
+                    | K::ImplKw
+                    | K::UseKw
+                    | K::At
             ) && self.nl_before())
         {
             self.bump();
@@ -394,6 +442,7 @@ impl<'a> Parser<'a> {
                     || self.at(K::StructKw)
                     || self.at(K::DataKw)
                     || self.at(K::ValidateKw)
+                    || self.at(K::EnumKw)
                 {
                     break; // an unclosed type: let the item loop recover
                 }
@@ -460,8 +509,16 @@ impl<'a> Parser<'a> {
     }
 
     fn fn_def_inner(&mut self) {
+        self.fn_def_with(false);
+    }
+
+    /// `fn name<T: Bound>(params) -> ret { body }`; a trait method may end after the signature.
+    fn fn_def_with(&mut self, allow_no_body: bool) {
         self.bump();
         self.expect(K::Ident, "a function name");
+        if self.at(K::Lt) && !self.nl_before() {
+            self.generic_params();
+        }
         self.param_list();
         if self.at(K::Arrow) {
             self.start(K::RetType);
@@ -471,6 +528,8 @@ impl<'a> Parser<'a> {
         }
         if self.at(K::LBrace) {
             self.block();
+        } else if allow_no_body && (self.nl_before() || self.at(K::RBrace) || self.at(K::Semi)) {
+            self.eat(K::Semi);
         } else {
             self.error_here(
                 "E0002",
@@ -479,6 +538,168 @@ impl<'a> Parser<'a> {
                     describe(self.cur())
                 ),
             );
+        }
+    }
+
+    /// `<T, U: Ord + Eq>`
+    fn generic_params(&mut self) {
+        self.start(K::GenericParams);
+        self.bump(); // `<`
+        while !self.at(K::Gt) && !self.at_eof() {
+            let before = self.pos;
+            self.start(K::GenericParam);
+            self.expect(K::Ident, "a type parameter name");
+            if self.eat(K::Colon) {
+                self.expect(K::Ident, "a trait name");
+                while self.eat(K::Plus) {
+                    self.expect(K::Ident, "a trait name");
+                }
+            }
+            self.finish();
+            if !self.eat(K::Comma) || self.pos == before {
+                break;
+            }
+        }
+        self.expect(K::Gt, "`>` to close the type parameters");
+        self.finish();
+    }
+
+    /// `enum Name { A, B(T, U), C { x: T } }`
+    fn enum_inner(&mut self) {
+        self.bump();
+        self.expect(K::Ident, "an enum name");
+        if self.expect(K::LBrace, "`{`") {
+            while !self.at(K::RBrace) && !self.at_eof() {
+                let before = self.pos;
+                if matches!(
+                    self.cur(),
+                    K::FnKw | K::StructKw | K::DataKw | K::ValidateKw | K::EnumKw
+                ) {
+                    break;
+                }
+                self.variant_def();
+                if self.pos == before {
+                    self.err_bump("unexpected token");
+                }
+            }
+            self.expect(K::RBrace, "`}` to close the enum");
+        }
+    }
+
+    fn variant_def(&mut self) {
+        let cp = self.checkpoint();
+        self.attrs();
+        self.start_at(cp, K::VariantDef);
+        if self.expect(K::Ident, "a variant name") {
+            if self.at(K::LParen) && !self.nl_before() {
+                self.bump();
+                while !self.at(K::RParen) && !self.at_eof() {
+                    let before = self.pos;
+                    // `(T, U)` or `(name: T, other: U)`
+                    if self.at(K::Ident) && self.tok(1).kind == K::Colon {
+                        self.bump();
+                        self.bump();
+                    }
+                    self.ty();
+                    if !self.eat(K::Comma) || self.pos == before {
+                        break;
+                    }
+                }
+                self.expect(K::RParen, "`)` to close the variant");
+            } else if self.at(K::LBrace) && !self.nl_before() {
+                self.bump();
+                while !self.at(K::RBrace) && !self.at_eof() {
+                    let before = self.pos;
+                    self.expect(K::Ident, "a field name");
+                    self.expect(K::Colon, "`:` and a type");
+                    self.ty();
+                    if !self.eat(K::Comma) || self.pos == before {
+                        break;
+                    }
+                }
+                self.expect(K::RBrace, "`}` to close the variant");
+            }
+        }
+        if !self.eat(K::Comma) && !self.at(K::RBrace) && !self.nl_before() {
+            self.error_here(
+                "E0004",
+                format!(
+                    "expected `,` or a newline after the variant, found {}",
+                    describe(self.cur())
+                ),
+            );
+        }
+        self.finish();
+    }
+
+    fn trait_inner(&mut self) {
+        self.bump();
+        self.expect(K::Ident, "a trait name");
+        if self.expect(K::LBrace, "`{`") {
+            self.fn_items("`}` to close the trait", true);
+        }
+    }
+
+    /// `impl Type { .. }` or `impl Trait for Type { .. }`
+    fn impl_inner(&mut self) {
+        self.bump();
+        self.ty();
+        if self.eat(K::ForKw) {
+            self.ty();
+        }
+        if self.expect(K::LBrace, "`{`") {
+            self.fn_items("`}` to close the impl", false);
+        }
+    }
+
+    /// The `fn` items of a trait or impl body, then the closing `}`.
+    fn fn_items(&mut self, close: &str, allow_no_body: bool) {
+        while !self.at(K::RBrace) && !self.at_eof() {
+            let before = self.pos;
+            let cp = self.checkpoint();
+            self.attrs();
+            if self.at(K::FnKw) {
+                self.start_at(cp, K::FnDef);
+                self.fn_def_with(allow_no_body);
+                self.finish();
+            } else if matches!(
+                self.cur(),
+                K::StructKw | K::DataKw | K::ValidateKw | K::EnumKw | K::TraitKw | K::ImplKw
+            ) {
+                break;
+            } else {
+                self.error_here(
+                    "E0003",
+                    format!("expected `fn` here, found {}", describe(self.cur())),
+                );
+                self.err_bump("unexpected token");
+            }
+            if self.pos == before {
+                self.err_bump("unexpected token");
+            }
+        }
+        self.expect(K::RBrace, close);
+    }
+
+    /// `use a::b`, `use a::b::{c, d}`
+    fn use_inner(&mut self) {
+        self.bump();
+        self.expect(K::Ident, "a module name");
+        while self.at(K::ColonColon) {
+            self.bump();
+            if self.at(K::LBrace) {
+                self.bump();
+                while !self.at(K::RBrace) && !self.at_eof() {
+                    let before = self.pos;
+                    self.expect(K::Ident, "a name");
+                    if !self.eat(K::Comma) || self.pos == before {
+                        break;
+                    }
+                }
+                self.expect(K::RBrace, "`}`");
+                break;
+            }
+            self.expect(K::Ident, "a name");
         }
     }
 
@@ -503,7 +724,12 @@ impl<'a> Parser<'a> {
     fn param(&mut self) {
         self.start(K::Param);
         self.eat(K::VarKw);
-        if self.expect(K::Ident, "a parameter name") && self.expect(K::Colon, "`:` and a type") {
+        let is_self = self.at(K::Ident) && self.text() == "self" && self.tok(1).kind != K::Colon;
+        if is_self {
+            self.bump();
+        } else if self.expect(K::Ident, "a parameter name")
+            && self.expect(K::Colon, "`:` and a type")
+        {
             self.ty();
         }
         self.finish();
@@ -564,8 +790,12 @@ impl<'a> Parser<'a> {
             K::Ident => {
                 self.start(K::TypeRef);
                 self.bump();
+                while self.at(K::ColonColon) && !self.nl_before() {
+                    self.bump();
+                    self.expect(K::Ident, "a type name after `::`");
+                }
                 if self.at(K::Lt) && !self.nl_before() {
-                    // `Asset<Audio>`: type arguments
+                    // `Asset<Audio>`, `Map<string, int>`: type arguments
                     self.bump();
                     while !self.at(K::Gt) && !self.at_eof() {
                         let before = self.pos;
@@ -579,9 +809,42 @@ impl<'a> Parser<'a> {
                 self.finish();
             }
             K::LParen => {
-                self.start(K::TypeRef);
+                // `()` is the unit type; `(A, B)` a tuple; `(A)` is just `A`
+                let cp = self.checkpoint();
                 self.bump();
-                self.expect(K::RParen, "`)` (the unit type is `()`)");
+                if self.at(K::RParen) {
+                    self.start_at(cp, K::TypeRef);
+                    self.bump();
+                    self.finish();
+                } else {
+                    self.start_at(cp, K::TupleType);
+                    while !self.at(K::RParen) && !self.at_eof() {
+                        let before = self.pos;
+                        self.ty();
+                        if !self.eat(K::Comma) || self.pos == before {
+                            break;
+                        }
+                    }
+                    self.expect(K::RParen, "`)` to close the tuple type");
+                    self.finish();
+                }
+            }
+            K::FnKw => {
+                self.start(K::FnType);
+                self.bump();
+                if self.expect(K::LParen, "`(`") {
+                    while !self.at(K::RParen) && !self.at_eof() {
+                        let before = self.pos;
+                        self.ty();
+                        if !self.eat(K::Comma) || self.pos == before {
+                            break;
+                        }
+                    }
+                    self.expect(K::RParen, "`)`");
+                }
+                if self.eat(K::Arrow) {
+                    self.ty();
+                }
                 self.finish();
             }
             K::LBracket => {
@@ -749,7 +1012,7 @@ impl<'a> Parser<'a> {
                 break;
             }
             let op = self.cur();
-            if matches!(op, K::LParen | K::Dot | K::LBracket | K::AsKw)
+            if matches!(op, K::LParen | K::Dot | K::LBracket | K::AsKw | K::Question)
                 || infix_bp(op).is_some_and(|(l, _)| l >= min_bp)
             {
                 chain += 1;
@@ -780,7 +1043,11 @@ impl<'a> Parser<'a> {
                 K::Dot => {
                     self.start_at(cp, K::FieldExpr);
                     self.bump();
-                    self.expect(K::Ident, "a field or method name after `.`");
+                    if self.at(K::IntLit) && !self.nl_before() {
+                        self.bump(); // `t.0`
+                    } else {
+                        self.expect(K::Ident, "a field or method name after `.`");
+                    }
                     self.finish();
                     continue;
                 }
@@ -791,6 +1058,12 @@ impl<'a> Parser<'a> {
                     self.expr(0);
                     self.no_struct = saved;
                     self.expect(K::RBracket, "`]`");
+                    self.finish();
+                    continue;
+                }
+                K::Question => {
+                    self.start_at(cp, K::TryExpr);
+                    self.bump();
                     self.finish();
                     continue;
                 }
@@ -850,6 +1123,102 @@ impl<'a> Parser<'a> {
         self.finish();
     }
 
+    /// `a::b::C`, or a struct literal when the last segment is capitalized.
+    #[inline(never)]
+    fn path_or_struct_lit(&mut self) {
+        // a path `a::b::C`; a struct literal when the last segment is capitalized
+        let mut last = self.text();
+        let mut n = 0usize;
+        while self.tok(n + 1).kind == K::ColonColon
+            && self.tok(n + 2).kind == K::Ident
+            && !self.tok(n + 1).nl_before
+        {
+            n += 2;
+            last = self.tok_text(n);
+        }
+        let upper = last.starts_with(|c: char| c.is_ascii_uppercase());
+        if upper
+            && !self.no_struct
+            && self.tok(n + 1).kind == K::LBrace
+            && !self.tok(n + 1).nl_before
+        {
+            self.start(K::StructLit);
+            for _ in 0..=n {
+                self.bump();
+            }
+            self.struct_lit_body();
+            self.finish();
+        } else {
+            self.start(K::PathExpr);
+            self.bump();
+            while self.at(K::ColonColon) && !self.nl_before() {
+                self.bump();
+                self.expect(K::Ident, "a name after `::`");
+            }
+            self.finish();
+        }
+    }
+
+    /// `()`, `(e)` or `(a, b, ..)`.
+    #[inline(never)]
+    fn paren_expr(&mut self) {
+        // `()`, `(e)` or `(a, b, ...)`
+        let cp = self.checkpoint();
+        self.bump();
+        let saved = std::mem::replace(&mut self.no_struct, false);
+        if self.at(K::RParen) {
+            self.start_at(cp, K::UnitExpr);
+        } else {
+            self.expr(0);
+            if self.at(K::Comma) {
+                self.start_at(cp, K::TupleExpr);
+                while self.eat(K::Comma) {
+                    if self.at(K::RParen) {
+                        break;
+                    }
+                    let before = self.pos;
+                    self.expr(0);
+                    if self.pos == before {
+                        break;
+                    }
+                }
+            } else {
+                self.start_at(cp, K::ParenExpr);
+            }
+        }
+        self.no_struct = saved;
+        self.expect(K::RParen, "`)`");
+        self.finish();
+    }
+
+    /// Report "expected an expression" (kept out of `atom`: it recurses, so its frame matters).
+    #[inline(never)]
+    fn atom_error(&mut self, other: SyntaxKind) {
+        let found = describe(other);
+        let span = self.expect_span();
+        let mut d = Diagnostic::error(
+            "E0008",
+            format!("expected an expression, found {found}"),
+            span,
+        );
+        if matches!(other, K::ElseKw) {
+            d = d.with_help("`else` needs a preceding `if` block");
+        }
+        self.diags.push(d);
+        // do not eat closers: they belong to an enclosing construct
+        if !matches!(
+            other,
+            K::RBrace | K::RParen | K::RBracket | K::Eof | K::Comma | K::Semi
+        ) && !self.nl_before()
+        {
+            self.err_bump("bad expression");
+        } else {
+            self.start(K::ErrorNode);
+            self.finish();
+        }
+    }
+
+    #[inline(never)]
     fn atom(&mut self) {
         match self.cur() {
             K::StrBegin => self.interp_expr(),
@@ -859,29 +1228,10 @@ impl<'a> Parser<'a> {
                 self.bump();
                 self.finish();
             }
-            K::Ident => {
-                let upper = self.text().starts_with(|c: char| c.is_ascii_uppercase());
-                if upper
-                    && !self.no_struct
-                    && self.tok(1).kind == K::LBrace
-                    && !self.tok(1).nl_before
-                {
-                    self.struct_lit();
-                } else {
-                    self.start(K::PathExpr);
-                    self.bump();
-                    self.finish();
-                }
-            }
-            K::LParen => {
-                self.start(K::ParenExpr);
-                self.bump();
-                let saved = std::mem::replace(&mut self.no_struct, false);
-                self.expr(0);
-                self.no_struct = saved;
-                self.expect(K::RParen, "`)`");
-                self.finish();
-            }
+            K::Ident => self.path_or_struct_lit(),
+            K::LParen => self.paren_expr(),
+            K::MatchKw => self.match_expr(),
+            K::Pipe | K::PipePipe => self.closure_expr(),
             K::LBracket => {
                 self.start(K::ListExpr);
                 self.bump();
@@ -919,36 +1269,13 @@ impl<'a> Parser<'a> {
                 }
                 self.finish();
             }
-            other => {
-                let found = describe(other);
-                let span = self.expect_span();
-                let mut d = Diagnostic::error(
-                    "E0008",
-                    format!("expected an expression, found {found}"),
-                    span,
-                );
-                if matches!(other, K::ElseKw) {
-                    d = d.with_help("`else` needs a preceding `if` block");
-                }
-                self.diags.push(d);
-                // do not eat closers: they belong to an enclosing construct
-                if !matches!(
-                    other,
-                    K::RBrace | K::RParen | K::RBracket | K::Eof | K::Comma | K::Semi
-                ) && !self.nl_before()
-                {
-                    self.err_bump("bad expression");
-                } else {
-                    self.start(K::ErrorNode);
-                    self.finish();
-                }
-            }
+            other => self.atom_error(other),
         }
     }
 
-    fn struct_lit(&mut self) {
-        self.start(K::StructLit);
-        self.bump(); // name
+    /// After the path: `{ field: value, .. }`.
+    #[inline(never)]
+    fn struct_lit_body(&mut self) {
         self.bump(); // `{`
         let saved = std::mem::replace(&mut self.no_struct, false);
         while !self.at(K::RBrace) && !self.at_eof() {
@@ -967,10 +1294,222 @@ impl<'a> Parser<'a> {
         }
         self.no_struct = saved;
         self.expect(K::RBrace, "`}` to close the struct literal");
+    }
+
+    #[inline(never)]
+    fn closure_expr(&mut self) {
+        self.start(K::ClosureExpr);
+        if self.at(K::PipePipe) {
+            self.bump();
+        } else {
+            self.bump(); // `|`
+            while !self.at(K::Pipe) && !self.at_eof() {
+                let before = self.pos;
+                self.start(K::ClosureParam);
+                self.expect(K::Ident, "a parameter name");
+                if self.eat(K::Colon) {
+                    self.ty();
+                }
+                self.finish();
+                if !self.eat(K::Comma) || self.pos == before {
+                    break;
+                }
+            }
+            self.expect(K::Pipe, "`|` to close the closure parameters");
+        }
+        if self.at(K::Arrow) {
+            self.start(K::RetType);
+            self.bump();
+            self.ty();
+            self.finish();
+            self.block_or_error();
+        } else {
+            self.expr(0);
+        }
         self.finish();
     }
 
+    #[inline(never)]
+    fn match_expr(&mut self) {
+        self.start(K::MatchExpr);
+        self.bump();
+        self.condition();
+        if self.expect(K::LBrace, "`{` to start the match arms") {
+            let saved = std::mem::replace(&mut self.no_struct, false);
+            if self.enter() {
+                while !self.at(K::RBrace) && !self.at_eof() {
+                    let before = self.pos;
+                    self.match_arm();
+                    if self.pos == before {
+                        self.err_bump("unexpected token");
+                    }
+                }
+            }
+            self.leave();
+            self.no_struct = saved;
+            self.expect(K::RBrace, "`}` to close the match");
+        }
+        self.finish();
+    }
+
+    #[inline(never)]
+    fn match_arm(&mut self) {
+        self.start(K::MatchArm);
+        self.pat();
+        if self.at(K::IfKw) {
+            self.start(K::MatchGuard);
+            self.bump();
+            self.expr(0);
+            self.finish();
+        }
+        if self.expect(K::FatArrow, "`=>` after the pattern") {
+            self.expr(0);
+        }
+        if !self.eat(K::Comma) && !self.at(K::RBrace) && !self.nl_before() {
+            self.error_here(
+                "E0004",
+                format!(
+                    "expected `,` or a newline after the match arm, found {}",
+                    describe(self.cur())
+                ),
+            );
+        }
+        self.finish();
+    }
+
+    // ---- patterns -----------------------------------------------------------------------
+
+    #[inline(never)]
+    fn pat(&mut self) {
+        if !self.enter() {
+            if !self.at_eof() && !matches!(self.cur(), K::RBrace | K::RParen | K::FatArrow) {
+                self.err_bump("too deep");
+            }
+            self.leave();
+            return;
+        }
+        let cp = self.checkpoint();
+        self.pat_atom();
+        if self.at(K::Pipe) {
+            self.start_at(cp, K::PatOr);
+            while self.eat(K::Pipe) {
+                self.pat_atom();
+            }
+            self.finish();
+        }
+        self.leave();
+    }
+
+    #[inline(never)]
+    fn pat_atom(&mut self) {
+        match self.cur() {
+            K::Ident if self.text() == "_" => {
+                self.start(K::PatWild);
+                self.bump();
+                self.finish();
+            }
+            K::Ident => {
+                let lower = self.text().starts_with(|c: char| !c.is_ascii_uppercase());
+                let single = self.tok(1).kind != K::ColonColon;
+                if lower && single && !matches!(self.tok(1).kind, K::LParen | K::LBrace) {
+                    self.start(K::PatBind);
+                    self.bump();
+                    self.finish();
+                    return;
+                }
+                let cp = self.checkpoint();
+                self.bump();
+                while self.at(K::ColonColon) {
+                    self.bump();
+                    self.expect(K::Ident, "a name after `::`");
+                }
+                if self.at(K::LParen) && !self.nl_before() {
+                    self.start_at(cp, K::PatVariant);
+                    self.bump();
+                    while !self.at(K::RParen) && !self.at_eof() {
+                        let before = self.pos;
+                        self.pat();
+                        if !self.eat(K::Comma) || self.pos == before {
+                            break;
+                        }
+                    }
+                    self.expect(K::RParen, "`)`");
+                    self.finish();
+                } else if self.at(K::LBrace) && !self.nl_before() {
+                    self.start_at(cp, K::PatStruct);
+                    self.bump();
+                    while !self.at(K::RBrace) && !self.at_eof() {
+                        let before = self.pos;
+                        if self.at(K::DotDot) {
+                            self.bump();
+                            break;
+                        }
+                        self.start(K::PatField);
+                        self.expect(K::Ident, "a field name");
+                        if self.eat(K::Colon) {
+                            self.pat();
+                        }
+                        self.finish();
+                        if !self.eat(K::Comma) || self.pos == before {
+                            break;
+                        }
+                    }
+                    self.expect(K::RBrace, "`}`");
+                    self.finish();
+                } else {
+                    self.start_at(cp, K::PatPath);
+                    self.finish();
+                }
+            }
+            K::Minus | K::IntLit | K::FloatLit | K::StringLit | K::TrueKw | K::FalseKw => {
+                let cp = self.checkpoint();
+                self.start(K::PatLit);
+                self.eat(K::Minus);
+                self.bump();
+                self.finish();
+                if self.at(K::DotDotEq) {
+                    // `lo..=hi`
+                    self.start_at(cp, K::PatRange);
+                    self.bump();
+                    self.start(K::PatLit);
+                    self.eat(K::Minus);
+                    self.expect(K::IntLit, "an integer");
+                    self.finish();
+                    self.finish();
+                }
+            }
+            K::LParen => {
+                self.start(K::PatTuple);
+                self.bump();
+                while !self.at(K::RParen) && !self.at_eof() {
+                    let before = self.pos;
+                    self.pat();
+                    if !self.eat(K::Comma) || self.pos == before {
+                        break;
+                    }
+                }
+                self.expect(K::RParen, "`)`");
+                self.finish();
+            }
+            other => {
+                self.error_here(
+                    "E0018",
+                    format!("expected a pattern, found {}", describe(other)),
+                );
+                self.start(K::ErrorNode);
+                if !matches!(
+                    other,
+                    K::RBrace | K::RParen | K::Eof | K::FatArrow | K::Comma
+                ) {
+                    self.bump();
+                }
+                self.finish();
+            }
+        }
+    }
+
     /// `"text {expr} text"`: the lexer split the string at every interpolation.
+    #[inline(never)]
     fn interp_expr(&mut self) {
         self.start(K::InterpExpr);
         self.bump(); // StrBegin
@@ -993,6 +1532,7 @@ impl<'a> Parser<'a> {
         self.finish();
     }
 
+    #[inline(never)]
     fn for_expr(&mut self) {
         self.start(K::ForExpr);
         self.bump();
@@ -1001,7 +1541,7 @@ impl<'a> Parser<'a> {
         let saved = std::mem::replace(&mut self.no_struct, true);
         let cp = self.checkpoint();
         self.expr(0);
-        if self.at(K::DotDot) {
+        if self.at(K::DotDot) || self.at(K::DotDotEq) {
             self.start_at(cp, K::RangeExpr);
             self.bump();
             self.expr(0);
@@ -1032,6 +1572,7 @@ impl<'a> Parser<'a> {
         }
     }
 
+    #[inline(never)]
     fn if_expr(&mut self) {
         self.start(K::IfExpr);
         self.bump();
@@ -1039,10 +1580,7 @@ impl<'a> Parser<'a> {
             // `if let Some(x) = expr`
             self.start(K::LetCond);
             self.bump();
-            self.expect(K::Ident, "`Some`");
-            self.expect(K::LParen, "`(`");
-            self.expect(K::Ident, "a name for the value");
-            self.expect(K::RParen, "`)`");
+            self.pat();
             self.expect(K::Eq, "`=`");
             self.condition();
             self.finish();
