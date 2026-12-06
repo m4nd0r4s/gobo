@@ -4,11 +4,12 @@ A statically typed, hot-reloadable scripting language embedded in Rust. A *gobo*
 
 Gobo is designed as **the scripting language of [Prism Studio](../prism-studio)**: behaviours, editor extensions, data validation and gameplay for an opinionated Bevy workflow. Its core has **no dependency on Bevy or Prism** and can be embedded in any Rust host; `bevy_gobo` adds the Bevy ECS binding.
 
-> Status: **L1 "Gobo Lite" delivered** (2026-12-06): heap objects, the Studio-facing type table, the `gobo` CLI and REPL. See [docs/language-l1.md](docs/language-l1.md) (what was built, the measurements, what is left) and the L0 verdicts in [docs/language-spikes.md](docs/language-spikes.md). Not in L1: enums with payloads, `match`, closures, `Map`/`Set`, generics and traits, the formatter, namespaced host modules (beads `gobo-i2v.25` to `.34`).
+> Status: **L1 "Gobo Lite" delivered** (L1 on 2026-12-06, L1b on 2026-12-07): heap objects, enums, `match`, `Result`, tuples, closures, `Map`/`Set`, generics, traits, the Studio-facing type table, host binding with strings and structs and the `.goboi` interface, `gobo fmt` and `gobo test`, the CLI and REPL. See [docs/language-l1b.md](docs/language-l1b.md) and [docs/language-l1.md](docs/language-l1.md) (what was built, the measurements, what is left) and the L0 verdicts in [docs/language-spikes.md](docs/language-spikes.md). Next: L2 (behaviours, the ECS, hot reload).
 
 - **Proposal:** [docs/language-proposal.md](docs/language-proposal.md)
 - **L0 report (verdicts and numbers):** [docs/language-spikes.md](docs/language-spikes.md)
 - **L1 report:** [docs/language-l1.md](docs/language-l1.md)
+- **L1b report:** [docs/language-l1b.md](docs/language-l1b.md)
 - **History:** it grew out of the *Ferrule* design ([v0.1](docs/history/ferrule-proposta.md), [review](docs/history/ferrule-review-v1.md), [v2](docs/history/ferrule-proposta-v2.md), in Portuguese).
 - **Companion projects:** [Prism](../prism) (materials, compute, VFX and shader graph for Bevy) and [Prism Studio](../prism-studio) (the editor).
 - **Roadmap:** in beads (`bd ready`, `bd list --type epic`).
@@ -21,12 +22,12 @@ crates/                     the Cargo workspace (edition 2024, stable Rust)
   gobo-core                 types, checker, HIR, bytecode, compiler, verifier, split-slot VM (depends on gobo-syntax)
   gobo-host-macros          #[gobo_host::module]
   gobo-host                 Engine / Runtime / typed calls in both directions
-  gobo-cli                  the `gobo` command: check, schema, run, validate, repl
+  gobo-cli                  the `gobo` command: check, schema, run, validate, repl, fmt, test, disasm
   gobo-bench                benchmarks against Lua 5.4 (mlua is a dev-dependency here and nowhere else)
 spikes/                     NOT workspace members: own lockfile and target dir
   lossless-tree             rowan against the hand-rolled tree (rowan lives only here)
   bevy                      10,000 behaviours in a Bevy 0.20.1 exclusive system; reflection bridge cost
-fuzz/                       cargo-fuzz targets (own workspace): parse, pipeline, verify, ron
+fuzz/                       cargo-fuzz targets (own workspace): parse, pipeline, verify, ron, fmt, interface
 scripts/ci.sh               the whole gate: fmt, clippy, isolation, tests on host and x86_64, fuzz smoke
 scripts/check-core-deps.sh  the isolation rule, also run by `cargo test -p gobo-core`
 ```
@@ -40,6 +41,8 @@ scripts/check-core-deps.sh  the isolation rule, also run by `cargo test -p gobo-
 cargo test --release                      # unit and integration tests (both dispatchers; use --release: threaded dispatch needs tail calls)
 cargo run -p gobo-cli -- schema crates/gobo-syntax/tests/corpus/weapon.gobo   # the type table of a script
 cargo run -p gobo-cli -- repl
+cargo run -p gobo-cli -- fmt --check script.gobo     # format (or check) scripts
+cargo run -p gobo-cli -- test script.gobo --junit report.xml   # run test blocks
 (cd fuzz && cargo +nightly fuzz run verify)
 cargo clippy --workspace --all-targets -- -D warnings
 ./scripts/check-core-deps.sh

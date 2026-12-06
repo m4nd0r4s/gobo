@@ -99,7 +99,8 @@ fn decls_flat(tree: &SyntaxTree) -> Vec<String> {
                 f.name().unwrap_or("?"),
                 f.param_count()
             )),
-            Item::Validate(_) => {}
+            // enums, traits, impls, `use` and tests are compared through the preorder dump
+            Item::Validate(_) | Item::Enum(_) | Item::Other(_) => {}
         }
     }
     out

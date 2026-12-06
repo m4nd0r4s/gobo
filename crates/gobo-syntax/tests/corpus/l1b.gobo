@@ -1,0 +1,53 @@
+// L1b syntax: enums, match, tuples, Result, closures, generics, traits, maps, tests.
+use game::{spawn, log}
+
+/// How the shade feels.
+enum Mood {
+    Idle,
+    /// Hunting `target`.
+    Chasing(target: Entity),
+    @was("Looking") Searching { last_seen: Vec3, age: float },
+}
+
+trait Describe {
+    fn describe(self) -> string
+    fn twice(self) -> string { "{self.describe()}{self.describe()}" }
+}
+
+struct Rect { w: int, h: int }
+
+impl Rect {
+    fn area(self) -> int { self.w * self.h }
+    fn square(n: int) -> Rect { Rect { w: n, h: n } }
+}
+
+impl Describe for Rect {
+    fn describe(self) -> string { "r{self.area()}" }
+}
+
+fn largest<T: Ord>(a: T, b: T) -> T { if a > b { a } else { b } }
+
+fn parse(n: int) -> Result<int, string> {
+    if n < 0 { return Err("negative") }
+    Ok(n * 2)
+}
+
+fn describe(m: Mood, xs: [int]) -> Result<string, string> {
+    let doubled = xs.map(|x| x * 2).filter(|x| x > 2)
+    var tally: Map<string, int> = { "a": 1, "b": 2 }
+    tally["c"] = doubled.len()
+    for (k, v) in tally { log("{k}={v}") }
+    let n = parse(xs[0])?
+    let pair = (n, "x")
+    match m {
+        Mood::Idle => Ok("idle"),
+        Mood::Chasing(e) if n > 1 => Ok("chasing {pair.0}"),
+        Mood::Searching { last_seen, .. } => Ok("near {last_seen.x}"),
+        _ => Err("unknown"),
+    }
+}
+
+test "largest picks the larger" {
+    assert_eq(largest(1, 2), 2)
+    assert(Rect::square(3).area() == 9, "a 3x3 square")
+}
