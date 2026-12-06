@@ -1,0 +1,20 @@
+// L2 syntax: loops and destructuring (gobo-i2v.35).
+fn next(i: int) -> int? { if i < 5 { Some(i * 10) } else { none } }
+
+fn loops(n: int) -> int {
+    var sum = 0
+    var i = 0
+    loop {
+        i += 1
+        if i > n { break }
+        if i % 2 == 0 { continue }
+        sum += i
+    }
+    while let Some(v) = next(sum) {
+        sum += v
+        if sum > 100 { break }
+    }
+    let (a, b) = (1, 2)
+    let Some(c) = next(1) else { return -1 }
+    sum + a + b + c
+}

@@ -434,12 +434,69 @@ impl Cx<'_> {
     }
 
     fn block_impl(&mut self, n: Node<'_>) -> Block {
+        let items: Vec<Node<'_>> = n.child_nodes().collect();
+        self.block_items(&items, trimmed(n))
+    }
+
+    /// The statements `items` as a block. A destructuring `let` (`let (a, b) = e`, or
+    /// `let Some(x) = e else { .. }`) wraps the rest of the block into a `match` on `e`, so the
+    /// checker's pattern machinery (types, exhaustiveness, divergence of `else`) does the work.
+    fn block_items(&mut self, items: &[Node<'_>], span: Span) -> Block {
         let mut stmts = Vec::new();
         let mut tail = None;
-        let items: Vec<Node<'_>> = n.child_nodes().collect();
         for (i, s) in items.iter().enumerate() {
             let last = i + 1 == items.len();
             match s.kind() {
+                K::LetStmt if s.child_nodes().any(|c| is_pat(c.kind())) => {
+                    let mut kids = s.child_nodes();
+                    let pat = kids.next().map(|p| self.pat(p));
+                    let init = kids.next().map_or_else(|| err_expr(*s), |e| self.expr(e));
+                    let els = kids.next().filter(|b| b.kind() == K::Block);
+                    let rest_span = match items.get(i + 1) {
+                        Some(f) => Span::new(f.span().start, span.end),
+                        None => Span::new(span.end, span.end),
+                    };
+                    let rest = self.block_items(&items[i + 1..], rest_span);
+                    let (Some(pat), rest_span2) = (pat, rest.span) else {
+                        break;
+                    };
+                    let mut arms = vec![MatchArm {
+                        pat: pat.clone(),
+                        guard: None,
+                        body: Expr {
+                            kind: ExprKind::Block(rest),
+                            span: rest_span2,
+                        },
+                        span: trimmed(*s),
+                    }];
+                    if let Some(e) = els {
+                        let eb = self.block(e);
+                        let es = eb.span;
+                        arms.push(MatchArm {
+                            pat: Pat {
+                                kind: PatKind::Wild,
+                                span: es,
+                            },
+                            guard: None,
+                            body: Expr {
+                                kind: ExprKind::MustDiverge(Box::new(Expr {
+                                    kind: ExprKind::Block(eb),
+                                    span: es,
+                                })),
+                                span: es,
+                            },
+                            span: es,
+                        });
+                    }
+                    tail = Some(Box::new(Expr {
+                        kind: ExprKind::Match {
+                            scrut: Box::new(init),
+                            arms,
+                        },
+                        span: trimmed(*s),
+                    }));
+                    break;
+                }
                 K::LetStmt => {
                     let init = s
                         .child_nodes()
@@ -471,11 +528,7 @@ impl Cx<'_> {
                 _ => {}
             }
         }
-        Block {
-            stmts,
-            tail,
-            span: trimmed(n),
-        }
+        Block { stmts, tail, span }
     }
 
     fn expr(&mut self, n: Node<'_>) -> Expr {
@@ -540,7 +593,14 @@ impl Cx<'_> {
             K::CastExpr => self.lower_cast(n),
             K::IfExpr if n.child_node(K::LetCond).is_some() => self.lower_if_let(n),
             K::IfExpr => self.lower_if_expr(n),
+            K::WhileExpr if n.child_node(K::LetCond).is_some() => self.lower_while_let(n),
             K::WhileExpr => self.lower_while_expr(n),
+            K::LoopExpr => match nodes().find(|b| b.kind() == K::Block) {
+                Some(b) => ExprKind::Loop(self.block(b)),
+                None => ExprKind::Error,
+            },
+            K::BreakExpr => ExprKind::Break,
+            K::ContinueExpr => ExprKind::Continue,
             K::ForExpr => self.lower_for_expr(n),
             K::RangeExpr => self.lower_range(n),
             K::InterpExpr => self.lower_interp(n),
@@ -704,6 +764,57 @@ impl Cx<'_> {
                 then: self.block(t),
                 els: els.map(|e| Box::new(self.expr(e))),
             },
+            _ => ExprKind::Error,
+        }
+    }
+
+    /// `while let P = e { body }` is `loop { match e { P => { body }, _ => break } }`.
+    #[inline(never)]
+    fn lower_while_let(&mut self, n: Node<'_>) -> ExprKind {
+        let lc = n.child_node(K::LetCond).unwrap();
+        let mut lit = lc.child_nodes();
+        let (pat, scrut) = (lit.next(), lit.next());
+        let body = n.child_nodes().find(|b| b.kind() == K::Block);
+        match (pat, scrut, body) {
+            (Some(p), Some(sc), Some(b)) => {
+                let body = self.block(b);
+                let bspan = body.span;
+                let arms = vec![
+                    MatchArm {
+                        pat: self.pat(p),
+                        guard: None,
+                        body: Expr {
+                            kind: ExprKind::Block(body),
+                            span: bspan,
+                        },
+                        span: bspan,
+                    },
+                    MatchArm {
+                        pat: Pat {
+                            kind: PatKind::Wild,
+                            span: bspan,
+                        },
+                        guard: None,
+                        body: Expr {
+                            kind: ExprKind::Break,
+                            span: bspan,
+                        },
+                        span: bspan,
+                    },
+                ];
+                let span = trimmed(n);
+                ExprKind::Loop(Block {
+                    stmts: vec![],
+                    tail: Some(Box::new(Expr {
+                        kind: ExprKind::Match {
+                            scrut: Box::new(self.expr(sc)),
+                            arms,
+                        },
+                        span,
+                    })),
+                    span,
+                })
+            }
             _ => ExprKind::Error,
         }
     }
@@ -1054,6 +1165,21 @@ fn err_expr(n: Node<'_>) -> Expr {
 /// version was exponential on chains of single-child nodes (found by the fuzzer, `T??????`).
 fn trimmed(n: Node<'_>) -> Span {
     n.content_span()
+}
+
+fn is_pat(k: K) -> bool {
+    matches!(
+        k,
+        K::PatWild
+            | K::PatBind
+            | K::PatLit
+            | K::PatRange
+            | K::PatVariant
+            | K::PatPath
+            | K::PatStruct
+            | K::PatTuple
+            | K::PatOr
+    )
 }
 
 fn is_type(k: K) -> bool {

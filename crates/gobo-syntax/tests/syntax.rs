@@ -190,11 +190,12 @@ mod l1_tree {
     use gobo_syntax::edit::{TextEdit, apply_edits};
     use gobo_syntax::{SyntaxKind as K, parse_module, typed};
 
-    const CORPUS: [(&str, &str); 4] = [
+    const CORPUS: [(&str, &str); 5] = [
         ("weapon", include_str!("corpus/weapon.gobo")),
         ("trees", include_str!("corpus/trees.gobo")),
         ("strings", include_str!("corpus/strings.gobo")),
         ("recover", include_str!("corpus/recover.gobo")),
+        ("l2", include_str!("corpus/l2.gobo")),
     ];
 
     #[test]

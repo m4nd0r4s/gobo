@@ -78,6 +78,9 @@ kinds!(
     TraitKw,
     ImplKw,
     UseKw,
+    LoopKw,
+    BreakKw,
+    ContinueKw,
     At,
     ErrorToken,
     Eof,
@@ -151,6 +154,9 @@ kinds!(
     PatTuple,
     PatOr,
     MatchGuard,
+    LoopExpr,
+    BreakExpr,
+    ContinueExpr,
     ErrorNode,
 );
 
@@ -175,6 +181,9 @@ impl SyntaxKind {
                     | SyntaxKind::TraitKw
                     | SyntaxKind::ImplKw
                     | SyntaxKind::UseKw
+                    | SyntaxKind::LoopKw
+                    | SyntaxKind::BreakKw
+                    | SyntaxKind::ContinueKw
             )
     }
     pub fn is_token(self) -> bool {

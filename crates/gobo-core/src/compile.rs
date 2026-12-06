@@ -146,6 +146,15 @@ struct FnCompiler<'a> {
     rc_max: u32,
     /// Nesting depth of the walk (it moves to a fresh stack segment every few levels).
     depth: u32,
+    /// The loops being compiled, innermost last.
+    loops: Vec<LoopCtx>,
+}
+
+/// The jumps of `break` and `continue` waiting for their targets.
+#[derive(Default)]
+struct LoopCtx {
+    breaks: Vec<usize>,
+    conts: Vec<usize>,
 }
 
 fn cmp_negate(op: BinOp) -> BinOp {
@@ -180,6 +189,7 @@ impl<'a> FnCompiler<'a> {
             rc_next: 0,
             rc_max: 0,
             depth: 0,
+            loops: Vec::new(),
         }
     }
 
@@ -388,6 +398,18 @@ impl<'a> FnCompiler<'a> {
             }
         }
     }
+    /// `break` (`true`) or `continue`: a jump patched when the loop is finished. The rc
+    /// registers of the blocks left behind are released when they are reused or the frame ends.
+    fn loop_jump(&mut self, is_break: bool) {
+        let j = self.jump(Op::Jmp, 0, 0);
+        if let Some(l) = self.loops.last_mut() {
+            if is_break {
+                l.breaks.push(j);
+            } else {
+                l.conts.push(j);
+            }
+        }
+    }
     fn patch_here(&mut self, jumps: &[usize]) {
         let t = self.here();
         self.patch(jumps, t);
@@ -592,15 +614,24 @@ impl<'a> FnCompiler<'a> {
                 self.next = n;
                 self.rc_next = rn;
             }
-            HKind::While(c, body) => {
+            HKind::While(c, body, step) => {
                 // loop inversion: one conditional back-edge per iteration
                 let to_cond = self.jump(Op::Jmp, 0, 0);
                 let top = self.here();
+                self.loops.push(LoopCtx::default());
                 self.effect(body);
+                let ctx = self.loops.pop().unwrap_or_default();
+                // `continue` lands on the step (the `for` increment), then the condition
+                self.patch_here(&ctx.conts);
+                if let Some(st) = step {
+                    self.effect(st);
+                }
                 self.patch_here(&[to_cond]);
                 let back = self.cond_jump(c, true);
                 self.patch(&back, top);
+                self.patch_here(&ctx.breaks);
             }
+            HKind::Break | HKind::Continue => self.loop_jump(matches!(e.kind, HKind::Break)),
             HKind::Block(stmts, tail) => {
                 let (n, rn) = (self.next, self.rc_next);
                 let held = self.stmts(stmts);
@@ -1042,6 +1073,7 @@ impl<'a> FnCompiler<'a> {
                 self.expr_to(e, t);
                 self.next = mark;
             }
+            HKind::Break | HKind::Continue => self.loop_jump(matches!(e.kind, HKind::Break)),
             HKind::Match { scrut, arms } => self.match_to(scrut, arms, Target::R(rdst)),
             HKind::Fail(f) => {
                 self.emit(abc(Op::Unreachable, *f as u8, 0, 0));

@@ -292,6 +292,13 @@ pub enum ExprKind {
         iter: Box<Expr>,
         body: Block,
     },
+    /// `loop { .. }`
+    Loop(Block),
+    /// The `else` block of `let .. else`: it must not fall through (type `!`).
+    MustDiverge(Box<Expr>),
+    /// `break` and `continue` (they leave or restart the innermost loop).
+    Break,
+    Continue,
     /// `lo..hi` or `lo..=hi` (only as the iterable of a `for`); the flag is "inclusive".
     Range(Box<Expr>, Box<Expr>, bool),
     Return(Option<Box<Expr>>),

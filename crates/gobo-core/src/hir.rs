@@ -266,7 +266,12 @@ pub enum HKind {
     Binary(BinOp, Box<HExpr>, Box<HExpr>),
     Call(Callee, Vec<HArg>),
     If(Box<HExpr>, Box<HExpr>, Option<Box<HExpr>>),
-    While(Box<HExpr>, Box<HExpr>),
+    /// `while cond { body }`; the optional third part runs after the body and is where
+    /// `continue` jumps (the increment of a `for`).
+    While(Box<HExpr>, Box<HExpr>, Option<Box<HExpr>>),
+    /// `break` and `continue` (type `!`): they leave or restart the innermost loop.
+    Break,
+    Continue,
     Block(Vec<HStmt>, Option<Box<HExpr>>),
     Return(Option<Box<HExpr>>),
     /// Compound assignments are desugared by the checker.

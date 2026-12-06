@@ -81,6 +81,7 @@ pub fn check_with(
         extra_fns: Vec::new(),
         closure_count: 0,
         depth: 0,
+        loops: Vec::new(),
     };
     let fns = cx.run(module);
     if cx.diags.is_empty() {
@@ -168,6 +169,8 @@ struct Checker<'h> {
     closure_count: u32,
     /// Nesting depth of the walk (it moves to a fresh stack segment every few levels).
     depth: u32,
+    /// The loops being checked, innermost last: whether a `break` was seen in it.
+    loops: Vec<bool>,
 }
 
 /// A value a closure captured (by value, when the closure was created).
@@ -185,6 +188,7 @@ struct FnCtx {
     scope: Vec<(String, LocalId)>,
     ret: Option<Ty>,
     caps: Vec<Capture>,
+    loops: Vec<bool>,
 }
 
 fn hx(ty: Ty, kind: HKind, span: Span) -> HExpr {
@@ -1950,6 +1954,7 @@ impl Checker<'_> {
         std::mem::swap(&mut self.decl_spans, &mut other.decl_spans);
         std::mem::swap(&mut self.scope, &mut other.scope);
         std::mem::swap(&mut self.caps, &mut other.caps);
+        std::mem::swap(&mut self.loops, &mut other.loops);
         let r = other.ret.replace(self.ret);
         self.ret = r.unwrap_or(Ty::Unit);
     }
@@ -2224,7 +2229,9 @@ impl Checker<'_> {
             ExprKind::While { cond, body } => {
                 let c = self.expr(cond, Some(Ty::Bool));
                 let c = self.coerce(c, Ty::Bool, "condition");
+                self.loops.push(false);
                 let b = self.block(body, None);
+                self.loops.pop();
                 if !matches!(b.ty, Ty::Unit | Ty::Never | Ty::Error) {
                     let n = self.ty_name(b.ty);
                     self.err(
@@ -2236,7 +2243,67 @@ impl Checker<'_> {
                         .with_help("end the last expression with `;` to discard its value"),
                     );
                 }
-                hx(Ty::Unit, HKind::While(Box::new(c), Box::new(b)), span)
+                hx(Ty::Unit, HKind::While(Box::new(c), Box::new(b), None), span)
+            }
+            ExprKind::MustDiverge(inner) => {
+                let h = self.expr(inner, None);
+                if !matches!(h.ty, Ty::Never | Ty::Error) {
+                    self.err(
+                        Diagnostic::error(
+                            "E0213",
+                            "the `else` block of `let` must not fall through",
+                            h.span,
+                        )
+                        .with_help("end it with `return`, `break`, `continue` or `fail(..)`"),
+                    );
+                }
+                hx(Ty::Never, h.kind, span)
+            }
+            ExprKind::Loop(body) => {
+                self.loops.push(false);
+                let b = self.block(body, None);
+                let has_break = self.loops.pop().unwrap_or(false);
+                if !matches!(b.ty, Ty::Unit | Ty::Never | Ty::Error) {
+                    let n = self.ty_name(b.ty);
+                    self.err(
+                        Diagnostic::error(
+                            "E0109",
+                            format!("the body of `loop` must have type `()`, found `{n}`"),
+                            b.span,
+                        )
+                        .with_help("end the last expression with `;` to discard its value"),
+                    );
+                }
+                let t = hx(Ty::Bool, HKind::Bool(true), span);
+                // a loop that never breaks never finishes: it has type `!`
+                let ty = if has_break { Ty::Unit } else { Ty::Never };
+                hx(ty, HKind::While(Box::new(t), Box::new(b), None), span)
+            }
+            ExprKind::Break | ExprKind::Continue => {
+                let is_break = matches!(&e.kind, ExprKind::Break);
+                let word = if is_break { "break" } else { "continue" };
+                match self.loops.last_mut() {
+                    Some(has_break) => {
+                        if is_break {
+                            *has_break = true;
+                        }
+                    }
+                    None => self.err(
+                        Diagnostic::error("E0212", format!("`{word}` outside of a loop"), span)
+                            .with_help(
+                                "`break` and `continue` work inside `while`, `for` and `loop`",
+                            ),
+                    ),
+                }
+                hx(
+                    Ty::Never,
+                    if is_break {
+                        HKind::Break
+                    } else {
+                        HKind::Continue
+                    },
+                    span,
+                )
             }
             ExprKind::Return(v) => {
                 let ret = self.ret;
@@ -2568,7 +2635,9 @@ impl Checker<'_> {
             (Some((t, _)), Some(n2)) => Some(self.declare(&n2.name, *t, false, n2.span)),
             _ => None,
         };
+        self.loops.push(false);
         let b = self.block(body, None);
+        self.loops.pop();
         if !matches!(b.ty, Ty::Unit | Ty::Never | Ty::Error) {
             let n = self.ty_name(b.ty);
             self.err(
@@ -2610,7 +2679,6 @@ impl Checker<'_> {
                         ss.push(HStmt::Let(l2, init2));
                     }
                     ss.push(HStmt::Expr(b));
-                    ss.push(HStmt::Expr(bump));
                     ss
                 },
                 None,
@@ -2619,7 +2687,7 @@ impl Checker<'_> {
         );
         stmts.push(HStmt::Expr(hx(
             Ty::Unit,
-            HKind::While(Box::new(cond), Box::new(loop_body)),
+            HKind::While(Box::new(cond), Box::new(loop_body), Some(Box::new(bump))),
             span,
         )));
         self.scope.truncate(mark);

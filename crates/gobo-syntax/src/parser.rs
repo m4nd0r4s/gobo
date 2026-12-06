@@ -942,6 +942,22 @@ impl<'a> Parser<'a> {
     fn let_stmt(&mut self) {
         self.start(K::LetStmt);
         self.bump();
+        // `let (a, b) = e` and `let Some(x) = e else { .. }`: a pattern instead of a name
+        let simple = self.at(K::Ident) && matches!(self.tok(1).kind, K::Colon | K::Eq);
+        if !simple && (self.at(K::LParen) || self.at(K::Ident)) {
+            self.pat();
+            if self.expect(K::Eq, "`=` and a value") {
+                self.expr(0);
+                if self.at(K::ElseKw) {
+                    self.bump();
+                    self.block_or_error();
+                }
+            }
+            self.eat(K::Semi);
+            self.end_of_stmt();
+            self.finish();
+            return;
+        }
         if self.expect(K::Ident, "a variable name") {
             if self.eat(K::Colon) {
                 self.ty();
@@ -1308,8 +1324,34 @@ impl<'a> Parser<'a> {
             K::WhileKw => {
                 self.start(K::WhileExpr);
                 self.bump();
-                self.condition();
+                if self.at(K::LetKw) {
+                    // `while let Some(x) = expr { .. }`
+                    self.start(K::LetCond);
+                    self.bump();
+                    self.pat();
+                    self.expect(K::Eq, "`=`");
+                    self.condition();
+                    self.finish();
+                } else {
+                    self.condition();
+                }
                 self.block_or_error();
+                self.finish();
+            }
+            K::LoopKw => {
+                self.start(K::LoopExpr);
+                self.bump();
+                self.block_or_error();
+                self.finish();
+            }
+            K::BreakKw => {
+                self.start(K::BreakExpr);
+                self.bump();
+                self.finish();
+            }
+            K::ContinueKw => {
+                self.start(K::ContinueExpr);
+                self.bump();
                 self.finish();
             }
             K::ReturnKw => {
