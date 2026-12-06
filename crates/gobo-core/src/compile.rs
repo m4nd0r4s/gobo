@@ -8,6 +8,18 @@ use gobo_syntax::ast::{BinOp, UnOp};
 use gobo_syntax::{Diagnostic, Span};
 use std::collections::HashMap;
 
+/// A computed value waiting to be stored: prim registers (and their width) or an rc register.
+#[derive(Clone, Copy)]
+enum Val {
+    P(u8, u16),
+    R(u8),
+}
+
+enum Leaf {
+    Set(Val),
+    Push(Val),
+}
+
 #[derive(Clone, Copy)]
 struct Meta {
     param_slots: u16,
@@ -38,6 +50,7 @@ pub fn compile(hir: &Hir) -> Result<Program, Vec<Diagnostic>> {
 pub fn compile_with(hir: &Hir, opts: Options) -> Result<Program, Vec<Diagnostic>> {
     let types = Types {
         structs: &hir.structs,
+        tab: &hir.tab,
     };
     let metas: Vec<Meta> = hir
         .fns
@@ -47,11 +60,11 @@ pub fn compile_with(hir: &Hir, opts: Options) -> Result<Program, Vec<Diagnostic>
                 param_slots: 0,
                 ret_slots: types.width(f.ret),
                 rc_params: 0,
-                ret_rc: f.ret.is_rc(),
+                ret_rc: types.is_rc(f.ret),
             };
             for p in &f.params {
                 let t = f.locals[p.local as usize].ty;
-                if t.is_rc() {
+                if types.is_rc(t) {
                     m.rc_params += 1;
                 } else {
                     m.param_slots += types.width(t);
@@ -91,6 +104,8 @@ pub fn compile_with(hir: &Hir, opts: Options) -> Result<Program, Vec<Diagnostic>
             funcs,
             host: hir.host.clone(),
             structs: hir.structs.clone(),
+            tab: hir.tab.clone(),
+            strings: hir.strings.clone(),
         })
     } else {
         Err(errors)
@@ -164,6 +179,7 @@ impl<'a> FnCompiler<'a> {
                 .map(|p| self.f.locals[p.local as usize].ty)
                 .collect(),
             ret_ty: self.f.ret,
+            ret_rc: m.ret_rc,
             param_slots: m.param_slots,
             ret_slots: m.ret_slots,
             prim_regs: (self.max.max(m.param_slots as u32).max(m.ret_slots as u32)) as u16,
@@ -180,11 +196,17 @@ impl<'a> FnCompiler<'a> {
         }
     }
 
-    fn width(&self, t: Ty) -> u16 {
+    fn tys(&self) -> Types<'a> {
         Types {
             structs: &self.hir.structs,
+            tab: &self.hir.tab,
         }
-        .width(t)
+    }
+    fn width(&self, t: Ty) -> u16 {
+        self.tys().width(t)
+    }
+    fn rc(&self, t: Ty) -> bool {
+        self.tys().is_rc(t)
     }
 
     // ---- emission -----------------------------------------------------------------------
@@ -317,7 +339,7 @@ impl<'a> FnCompiler<'a> {
         // parameters first: prim params at 0.., rc params at rc 0..
         for p in &self.f.params {
             let t = self.f.locals[p.local as usize].ty;
-            if t.is_rc() {
+            if self.rc(t) {
                 let r = self.alloc_rc();
                 self.reg_of[p.local as usize] = r as u32;
             } else {
@@ -334,7 +356,7 @@ impl<'a> FnCompiler<'a> {
         } else if ret == Ty::Unit {
             self.effect(body);
             self.emit(abc(Op::Ret, 0, 0, 0));
-        } else if ret.is_rc() {
+        } else if self.rc(ret) {
             let t = self.alloc_rc();
             self.rc_to(body, t);
             self.emit(abc(Op::RetRc, t, 0, 0));
@@ -350,7 +372,7 @@ impl<'a> FnCompiler<'a> {
 
     fn static_reg(&self, e: &HExpr) -> Option<u8> {
         match &e.kind {
-            HKind::Local(l) if !self.f.locals[*l as usize].ty.is_rc() => {
+            HKind::Local(l) if !self.rc(self.f.locals[*l as usize].ty) => {
                 Some(self.reg_of[*l as usize] as u8)
             }
             HKind::Field(b, off) => {
@@ -384,7 +406,7 @@ impl<'a> FnCompiler<'a> {
         let rmark = self.rc_next;
         let w = self.width(e.ty);
         let t = self.alloc(w);
-        if e.ty.is_rc() {
+        if self.rc(e.ty) {
             let r = self.alloc_rc();
             self.rc_to(e, r);
             self.emit(abc(Op::RcClear, r, 0, 0));
@@ -434,6 +456,17 @@ impl<'a> FnCompiler<'a> {
                 self.move_n(dst, r + *off as u8, w);
                 self.next = mark;
             }
+            HKind::HField { base, idx, .. } => {
+                // a prim field of a heap struct: one word per instruction
+                let (rmark, mark) = (self.rc_next, self.next);
+                let (ro, temp) = self.rc_operand(base);
+                for k in 0..w {
+                    self.emit(abc(Op::ObjGetP, dst + k as u8, ro, (*idx + k) as u8));
+                }
+                self.release_temp(ro, temp);
+                self.rc_next = rmark;
+                self.next = mark;
+            }
             HKind::Comp(base, c) => {
                 let mark = self.next;
                 let r = self.expr_reg(base);
@@ -472,6 +505,22 @@ impl<'a> FnCompiler<'a> {
                     None => self.patch_here(&jf),
                 }
             }
+            HKind::IfLet { local, scrut, then, els } => {
+                let (n, rn) = (self.next, self.rc_next);
+                let jf = self.if_let_head(*local, scrut);
+                self.expr_to(then, dst);
+                match els {
+                    Some(el) => {
+                        let jend = self.jump(Op::Jmp, 0, 0);
+                        self.patch_here(&jf);
+                        self.expr_to(el, dst);
+                        self.patch_here(&[jend]);
+                    }
+                    None => self.patch_here(&jf),
+                }
+                self.next = n;
+                self.rc_next = rn;
+            }
             HKind::While(c, body) => {
                 // loop inversion: one conditional back-edge per iteration
                 let to_cond = self.jump(Op::Jmp, 0, 0);
@@ -494,7 +543,7 @@ impl<'a> FnCompiler<'a> {
                 None => {
                     self.emit(abc(Op::Ret, 0, 0, 0));
                 }
-                Some(x) if x.ty.is_rc() => {
+                Some(x) if self.rc(x.ty) => {
                     let rmark = self.rc_next;
                     let t = self.alloc_rc();
                     self.rc_to(x, t);
@@ -523,36 +572,90 @@ impl<'a> FnCompiler<'a> {
                 };
                 self.next = mark;
             }
-            HKind::StructLit(fields) => {
-                for (off, v) in fields {
+            HKind::StructLit(sid, fields) => {
+                for (fi, v) in fields {
+                    let off = self.hir.structs[*sid as usize].fields[*fi as usize].offset;
                     let mark = self.next;
-                    self.expr_to(v, dst + *off as u8);
+                    self.expr_to(v, dst + off as u8);
                     self.next = mark;
                 }
             }
             HKind::Index(list, idx) => {
-                let rmark = self.rc_next;
-                let mark = self.next;
-                let lr = self.rc_reg_of(list);
+                let (rmark, mark) = (self.rc_next, self.next);
+                if w != 1 {
+                    self.fail(
+                        "E0203",
+                        "lists of multi-slot values (`Vec3`, flat structs) are not supported by the VM yet".into(),
+                        e.span,
+                    );
+                }
+                let (lr, temp) = self.rc_operand(list);
                 let ir = self.expr_reg(idx);
-                self.emit(abc(Op::ListGet, dst, lr, ir));
+                self.emit(abc(Op::ListGetP, dst, lr, ir));
+                self.release_temp(lr, temp);
                 self.next = mark;
                 self.rc_next = rmark;
             }
             HKind::ListLen(list) => {
                 let rmark = self.rc_next;
-                let lr = self.rc_reg_of(list);
+                let (lr, temp) = self.rc_operand(list);
                 self.emit(abc(Op::ListLen, dst, lr, 0));
+                self.release_temp(lr, temp);
                 self.rc_next = rmark;
             }
-            HKind::ListPush(local, v) => {
+            HKind::StrLen(s) => {
+                let rmark = self.rc_next;
+                let (sr, temp) = self.rc_operand(s);
+                self.emit(abc(Op::StrLen, dst, sr, 0));
+                self.release_temp(sr, temp);
+                self.rc_next = rmark;
+            }
+            HKind::ListPush(place, v) => self.list_push(place, v),
+            HKind::None => {
+                self.emit(abx(Op::LoadI, dst, 0));
+            }
+            HKind::Some(x) => {
+                self.emit(abx(Op::LoadI, dst, 1));
                 let mark = self.next;
-                let r = self.expr_reg(v);
-                let lr = self.reg_of[*local as usize] as u8;
-                self.emit(abc(Op::ListPush, lr, r, 0));
+                self.expr_to(x, dst + 1);
                 self.next = mark;
             }
-            HKind::List(_) => unreachable!("list literal in prim context"),
+            HKind::IsSome(o) => {
+                let (rmark, mark) = (self.rc_next, self.next);
+                if self.rc(o.ty) {
+                    let (r, temp) = self.rc_operand(o);
+                    let t = self.alloc(1);
+                    self.emit(abc(Op::IsNull, t, r, 0));
+                    self.emit(abc(Op::Not, dst, t, 0));
+                    self.release_temp(r, temp);
+                } else {
+                    let r = self.expr_reg(o);
+                    self.move_n(dst, r, 1);
+                }
+                self.next = mark;
+                self.rc_next = rmark;
+            }
+            HKind::Unwrap(o) => {
+                let mark = self.next;
+                let r = self.expr_reg(o);
+                self.emit(abc(Op::AssertSome, r, 0, 0));
+                self.move_n(dst, r + 1, w);
+                self.next = mark;
+            }
+            HKind::Coalesce(a, b) => {
+                let mark = self.next;
+                let r = self.expr_reg(a);
+                let jf = self.jump(Op::JmpF, r, 0);
+                self.move_n(dst, r + 1, w);
+                let jend = self.jump(Op::Jmp, 0, 0);
+                self.patch_here(&[jf]);
+                self.expr_to(b, dst);
+                self.patch_here(&[jend]);
+                self.next = mark;
+            }
+            HKind::Str(_) | HKind::ToStr(_) | HKind::List(_) => {
+                unreachable!("rc expression in prim context")
+            }
         }
     }
 
@@ -562,7 +665,7 @@ impl<'a> FnCompiler<'a> {
                 HStmt::Let(id, init) => {
                     let ty = self.f.locals[*id as usize].ty;
                     self.cur_span = init.span.start;
-                    if ty.is_rc() {
+                    if self.rc(ty) {
                         let r = self.alloc_rc();
                         self.reg_of[*id as usize] = r as u32;
                         self.rc_to(init, r);
@@ -593,7 +696,49 @@ impl<'a> FnCompiler<'a> {
         }
     }
 
-    /// Evaluate an rc-typed expression into the rc register `rdst` (releasing its old value).
+    /// An rc operand: a local's own register, or a temporary the caller must release with
+    /// [`FnCompiler::release_temp`].
+    fn rc_operand(&mut self, e: &HExpr) -> (u8, bool) {
+        if let HKind::Local(l) = &e.kind {
+            return (self.reg_of[*l as usize] as u8, false);
+        }
+        let t = self.alloc_rc();
+        self.rc_to(e, t);
+        (t, true)
+    }
+    fn release_temp(&mut self, r: u8, temp: bool) {
+        if temp {
+            self.emit(abc(Op::RcClear, r, 0, 0));
+        }
+    }
+
+    /// The head of `if let Some(local) = scrut`: evaluates the scrutinee, binds the local when
+    /// it is `Some` and returns the jumps taken when it is `none`.
+    fn if_let_head(&mut self, local: LocalId, scrut: &HExpr) -> Vec<usize> {
+        self.cur_span = scrut.span.start;
+        let lty = self.f.locals[local as usize].ty;
+        if self.rc(scrut.ty) {
+            // an option of an rc value: the pointer itself, null is `none`
+            let t = self.alloc_rc();
+            self.rc_to(scrut, t);
+            let j = self.emit(abx(Op::JmpNull, t, 0));
+            let lr = self.alloc_rc();
+            self.reg_of[local as usize] = lr as u32;
+            self.emit(abc(Op::RcMove, lr, t, 0));
+            vec![j]
+        } else {
+            let w = self.width(lty);
+            let tmp = self.alloc(w + 1);
+            self.expr_to(scrut, tmp);
+            let j = self.jump(Op::JmpF, tmp, 0);
+            let lr = self.alloc(w);
+            self.reg_of[local as usize] = lr as u32;
+            self.move_n(lr, tmp + 1, w);
+            vec![j]
+        }
+    }
+
+    /// Evaluate an rc-shaped expression into the rc register `rdst` (releasing its old value).
     fn rc_to(&mut self, e: &HExpr, rdst: u8) {
         self.cur_span = e.span.start;
         match &e.kind {
@@ -602,13 +747,126 @@ impl<'a> FnCompiler<'a> {
                 self.emit(abc(Op::RcCopy, rdst, src, 0));
             }
             HKind::List(items) => {
-                self.emit(abc(Op::ListNew, rdst, items.len().min(255) as u8, 0));
-                for it in items {
-                    let mark = self.next;
-                    let r = self.expr_reg(it);
-                    self.emit(abc(Op::ListPush, rdst, r, 0));
-                    self.next = mark;
+                let elem = self.tys().list_elem(e.ty).unwrap_or(Ty::Error);
+                let r = self.rc(elem);
+                if !r && self.width(elem) != 1 {
+                    self.fail(
+                        "E0203",
+                        "lists of multi-slot values (`Vec3`, flat structs) are not supported by the VM yet".into(),
+                        e.span,
+                    );
                 }
+                let op = if r { Op::ListNewR } else { Op::ListNewP };
+                self.emit(abc(op, rdst, items.len().min(255) as u8, 0));
+                for it in items {
+                    let (mark, rmark) = (self.next, self.rc_next);
+                    if r {
+                        let t = self.alloc_rc();
+                        self.rc_to(it, t);
+                        self.emit(abc(Op::ListPushR, rdst, t, 0));
+                    } else {
+                        let rg = self.expr_reg(it);
+                        self.emit(abc(Op::ListPushP, rdst, rg, 0));
+                    }
+                    self.next = mark;
+                    self.rc_next = rmark;
+                }
+            }
+            HKind::Str(i) => {
+                self.emit(abx(Op::StrK, rdst, *i as u16));
+            }
+            HKind::ToStr(x) => {
+                let mark = self.next;
+                let rg = self.expr_reg(x);
+                let op = match x.ty {
+                    Ty::Int => Op::StrFromI,
+                    Ty::Float => Op::StrFromF,
+                    _ => Op::StrFromB,
+                };
+                self.emit(abc(op, rdst, rg, 0));
+                self.next = mark;
+            }
+            HKind::Binary(BinOp::Add, l, r) => {
+                let rmark = self.rc_next;
+                let (lr, lt) = self.rc_operand(l);
+                let (rr, rt) = self.rc_operand(r);
+                self.cur_span = e.span.start;
+                self.emit(abc(Op::StrCat, rdst, lr, rr));
+                self.release_temp(rr, rt);
+                self.release_temp(lr, lt);
+                self.rc_next = rmark;
+            }
+            HKind::StructLit(sid, fields) => {
+                let info = &self.hir.structs[*sid as usize];
+                let (nrc, nprim) = (info.nrc, info.nprim);
+                self.emit(abc(Op::ObjNew, rdst, nrc as u8, nprim as u8));
+                for (fi, v) in fields {
+                    let f = &self.hir.structs[*sid as usize].fields[*fi as usize];
+                    let (off, fty) = (f.offset, f.ty);
+                    let (mark, rmark) = (self.next, self.rc_next);
+                    if self.rc(fty) {
+                        let t = self.alloc_rc();
+                        self.rc_to(v, t);
+                        self.emit(abc(Op::ObjInitR, rdst, off as u8, t));
+                    } else {
+                        let w = self.width(fty);
+                        let rg = self.expr_reg(v);
+                        for k in 0..w {
+                            self.emit(abc(Op::ObjInitP, rdst, (off + k) as u8, rg + k as u8));
+                        }
+                    }
+                    self.next = mark;
+                    self.rc_next = rmark;
+                }
+            }
+            HKind::HField { base, idx, .. } => {
+                let rmark = self.rc_next;
+                let (ro, temp) = self.rc_operand(base);
+                self.emit(abc(Op::ObjGetR, rdst, ro, *idx as u8));
+                self.release_temp(ro, temp);
+                self.rc_next = rmark;
+            }
+            HKind::Index(list, idx) => {
+                let (rmark, mark) = (self.rc_next, self.next);
+                let (lr, temp) = self.rc_operand(list);
+                let ir = self.expr_reg(idx);
+                self.emit(abc(Op::ListGetR, rdst, lr, ir));
+                self.release_temp(lr, temp);
+                self.next = mark;
+                self.rc_next = rmark;
+            }
+            HKind::None => {
+                self.emit(abc(Op::RcClear, rdst, 0, 0));
+            }
+            HKind::Some(x) => self.rc_to(x, rdst),
+            HKind::Unwrap(o) => {
+                let rmark = self.rc_next;
+                let (ro, temp) = self.rc_operand(o);
+                self.emit(abc(Op::UnwrapR, rdst, ro, 0));
+                self.release_temp(ro, temp);
+                self.rc_next = rmark;
+            }
+            HKind::Coalesce(a, b) => {
+                self.rc_to(a, rdst);
+                let j = self.emit(abx(Op::JmpNotNull, rdst, 0));
+                self.rc_to(b, rdst);
+                self.patch_here(&[j]);
+            }
+            HKind::IfLet { local, scrut, then, els } => {
+                let (n, rn) = (self.next, self.rc_next);
+                let jf = self.if_let_head(*local, scrut);
+                self.rc_to(then, rdst);
+                match els {
+                    Some(el) => {
+                        let jend = self.jump(Op::Jmp, 0, 0);
+                        self.patch_here(&jf);
+                        self.rc_to(el, rdst);
+                        self.patch_here(&[jend]);
+                    }
+                    None => self.patch_here(&jf),
+                }
+                self.next = n;
+                self.rc_next = rn;
             }
             HKind::Call(callee, args) => {
                 let mark = self.next;
@@ -635,8 +893,7 @@ impl<'a> FnCompiler<'a> {
             }
             HKind::Return(_) => {
                 let mark = self.next;
-                let w = self.width(Ty::Unit);
-                let t = self.alloc(w);
+                let t = self.alloc(0);
                 self.expr_to(e, t);
                 self.next = mark;
             }
@@ -644,20 +901,27 @@ impl<'a> FnCompiler<'a> {
         }
     }
 
-    /// The rc register holding `e`: a local's own register, or a temporary.
-    fn rc_reg_of(&mut self, e: &HExpr) -> u8 {
-        if let HKind::Local(l) = &e.kind {
-            return self.reg_of[*l as usize] as u8;
-        }
-        let t = self.alloc_rc();
-        self.rc_to(e, t);
-        t
-    }
 
     // ---- operators ----------------------------------------------------------------------
 
     fn binary(&mut self, op: BinOp, l: &HExpr, r: &HExpr, dst: u8, ty: Ty) {
         let mark = self.next;
+        if l.ty == Ty::Str {
+            // `==` and `!=` on strings (`+` is built by `rc_to`)
+            let rmark = self.rc_next;
+            let (lr, lt) = self.rc_operand(l);
+            let (rr, rt) = self.rc_operand(r);
+            self.cur_span = l.span.start;
+            self.emit(abc(Op::StrEq, dst, lr, rr));
+            if op == BinOp::Ne {
+                self.emit(abc(Op::Not, dst, dst, 0));
+            }
+            self.release_temp(rr, rt);
+            self.release_temp(lr, lt);
+            self.rc_next = rmark;
+            self.next = mark;
+            return;
+        }
         match op {
             BinOp::And | BinOp::Or => {
                 self.expr_to(l, dst);
@@ -841,53 +1105,231 @@ impl<'a> FnCompiler<'a> {
 
     // ---- places and calls ---------------------------------------------------------------
 
-    fn store_place(&mut self, place: &Place, src: u8) {
-        if let Some(idx) = &place.index {
-            let rmark = self.rc_next;
-            let mark = self.next;
-            let lr = self.reg_of[place.root as usize] as u8;
-            let ir = self.expr_reg(idx);
-            self.emit(abc(Op::ListSet, lr, ir, src));
+    /// Store `src` (a prim register run) into a place of a flat aggregate held in registers.
+    fn store_flat(&mut self, place: &Place, src: u8) {
+        let mut off = 0u16;
+        let mut comp = None;
+        for s in &place.steps {
+            match s {
+                Step::Off(o, _) => off += *o,
+                Step::Comp(c) => comp = Some(*c),
+                _ => unreachable!("heap step in a flat place"),
+            }
+        }
+        let base = self.reg_of[place.root as usize] as u8 + off as u8;
+        match comp {
+            Some(c) => {
+                self.emit(abc(Op::V3Set, base, src, c));
+            }
+            None => {
+                let w = self.width(place.ty);
+                self.move_n(base, src, w);
+            }
+        }
+    }
+
+    fn store_place(&mut self, place: &Place, src: u8, w: u16) {
+        if self.rc(self.f.locals[place.root as usize].ty) {
+            let (mark, rmark) = (self.next, self.rc_next);
+            self.path_apply(place, Leaf::Set(Val::P(src, w)));
             self.next = mark;
             self.rc_next = rmark;
-        } else if let Some(c) = place.comp {
-            let base = self.reg_of[place.root as usize] as u8 + place.off as u8;
-            self.emit(abc(Op::V3Set, base, src, c));
         } else {
-            let dst = self.reg_of[place.root as usize] as u8 + place.off as u8;
-            let w = self.width(place.ty);
-            self.move_n(dst, src, w);
+            self.store_flat(place, src);
         }
+    }
+
+    fn eval_val(&mut self, e: &HExpr) -> Val {
+        if self.rc(e.ty) {
+            let t = self.alloc_rc();
+            self.rc_to(e, t);
+            Val::R(t)
+        } else {
+            let w = self.width(e.ty);
+            let r = self.expr_reg(e);
+            Val::P(r, w)
+        }
+    }
+
+    /// Apply `leaf` at the end of an rc path with copy-on-write at every level: each container
+    /// on the way is made unique, its child is **taken** out of it, and after the leaf operation
+    /// every child is put back (so reference counts never exceed one along the path).
+    fn path_apply(&mut self, place: &Place, leaf: Leaf) {
+        let steps = &place.steps;
+        let n = steps.len();
+        // index expressions are evaluated first, left to right
+        let mut idx_regs: Vec<u8> = Vec::new();
+        for s in steps {
+            if let Step::Index(i, _) = s {
+                idx_regs.push(self.expr_reg(i));
+            }
+        }
+        let leaf_start = match leaf {
+            Leaf::Push(_) => n,
+            Leaf::Set(_) => {
+                let mut k = n.saturating_sub(1);
+                while k > 0 && matches!(steps[k], Step::Off(..) | Step::Comp(_)) {
+                    k -= 1;
+                }
+                k
+            }
+        };
+        let mut cur = self.reg_of[place.root as usize] as u8;
+        let mut puts: Vec<(bool, u8, u8, u8)> = Vec::new();
+        let mut ix = 0usize;
+        for s in &steps[..leaf_start] {
+            match s {
+                Step::Field { idx, rc: true, .. } => {
+                    self.emit(abc(Op::RcUnique, cur, 0, 0));
+                    let t = self.alloc_rc();
+                    self.emit(abc(Op::ObjTake, t, cur, *idx as u8));
+                    puts.push((true, cur, *idx as u8, t));
+                    cur = t;
+                }
+                Step::Index(_, ty) => {
+                    let ir = idx_regs[ix];
+                    ix += 1;
+                    if !self.rc(*ty) {
+                        self.fail("E0203", "cannot assign through a list of multi-slot values yet".into(), self.f.span);
+                        return;
+                    }
+                    self.emit(abc(Op::RcUnique, cur, 0, 0));
+                    let t = self.alloc_rc();
+                    self.emit(abc(Op::ListTake, t, cur, ir));
+                    puts.push((false, cur, ir, t));
+                    cur = t;
+                }
+                _ => {
+                    self.fail("E0203", "this assignment path is not supported yet".into(), self.f.span);
+                    return;
+                }
+            }
+        }
+        match leaf {
+            Leaf::Push(Val::P(r, w)) => {
+                if w != 1 {
+                    self.fail("E0203", "lists of multi-slot values are not supported by the VM yet".into(), self.f.span);
+                }
+                self.emit(abc(Op::ListPushP, cur, r, 0));
+            }
+            Leaf::Push(Val::R(t)) => {
+                self.emit(abc(Op::ListPushR, cur, t, 0));
+            }
+            Leaf::Set(v) => match &steps[leaf_start] {
+                Step::Field { idx, rc: true, .. } => {
+                    if let Val::R(t) = v {
+                        self.emit(abc(Op::ObjSetR, cur, *idx as u8, t));
+                    }
+                }
+                Step::Field { idx, rc: false, .. } => {
+                    let Val::P(r, _) = v else { return };
+                    let mut wi = *idx;
+                    let mut comp = None;
+                    for s in &steps[leaf_start + 1..] {
+                        match s {
+                            Step::Off(o, _) => wi += *o,
+                            Step::Comp(c) => comp = Some(*c),
+                            _ => {}
+                        }
+                    }
+                    match comp {
+                        None => {
+                            let w = self.width(place.ty);
+                            for k in 0..w {
+                                self.emit(abc(Op::ObjSetP, cur, (wi + k) as u8, r + k as u8));
+                            }
+                        }
+                        Some(c) => {
+                            let t = self.alloc(2);
+                            self.emit(abc(Op::ObjGetP, t, cur, wi as u8));
+                            self.emit(abc(Op::ObjGetP, t + 1, cur, (wi + 1) as u8));
+                            self.emit(abc(Op::V3Set, t, r, c));
+                            self.emit(abc(Op::ObjSetP, cur, wi as u8, t));
+                            self.emit(abc(Op::ObjSetP, cur, (wi + 1) as u8, t + 1));
+                        }
+                    }
+                }
+                Step::Index(_, ty) => {
+                    let ir = idx_regs[ix];
+                    match v {
+                        Val::R(t) => {
+                            self.emit(abc(Op::ListSetR, cur, ir, t));
+                        }
+                        Val::P(r, w) => {
+                            if w != 1 || self.rc(*ty) {
+                                self.fail("E0203", "lists of multi-slot values are not supported by the VM yet".into(), self.f.span);
+                            }
+                            self.emit(abc(Op::ListSetP, cur, ir, r));
+                        }
+                    }
+                }
+                _ => self.fail("E0203", "this assignment path is not supported yet".into(), self.f.span),
+            },
+        }
+        for (is_obj, parent, key, child) in puts.into_iter().rev() {
+            if is_obj {
+                self.emit(abc(Op::ObjPut, parent, key, child));
+            } else {
+                self.emit(abc(Op::ListPutR, parent, key, child));
+            }
+        }
+    }
+
+    fn list_push(&mut self, place: &Place, v: &HExpr) {
+        let (mark, rmark) = (self.next, self.rc_next);
+        let val = self.eval_val(v);
+        if place.steps.is_empty() {
+            let lr = self.reg_of[place.root as usize] as u8;
+            match val {
+                Val::P(r, w) => {
+                    if w != 1 {
+                        self.fail("E0203", "lists of multi-slot values are not supported by the VM yet".into(), v.span);
+                    }
+                    self.emit(abc(Op::ListPushP, lr, r, 0));
+                }
+                Val::R(t) => {
+                    self.emit(abc(Op::ListPushR, lr, t, 0));
+                }
+            }
+        } else {
+            self.path_apply(place, Leaf::Push(val));
+        }
+        self.next = mark;
+        self.rc_next = rmark;
     }
 
     fn assign(&mut self, place: &Place, rhs: &HExpr) {
-        let mark = self.next;
-        if place.ty.is_rc() && place.index.is_none() {
+        let (mark, rmark) = (self.next, self.rc_next);
+        let root_rc = self.rc(self.f.locals[place.root as usize].ty);
+        if !root_rc {
+            // a flat aggregate in registers
+            let has_comp = place.steps.iter().any(|s| matches!(s, Step::Comp(_)));
+            if !has_comp && Self::direct_ok(rhs) && self.width(place.ty) > 0 {
+                let off: u16 = place
+                    .steps
+                    .iter()
+                    .map(|s| if let Step::Off(o, _) = s { *o } else { 0 })
+                    .sum();
+                let dst = self.reg_of[place.root as usize] as u8 + off as u8;
+                self.expr_to(rhs, dst);
+            } else {
+                let r = self.expr_reg(rhs);
+                self.store_flat(place, r);
+            }
+        } else if place.steps.is_empty() {
             // `xs = expr`: evaluate into a temporary first (the expression may read `xs`)
-            let rmark = self.rc_next;
             let t = self.alloc_rc();
             self.rc_to(rhs, t);
             let dst = self.reg_of[place.root as usize] as u8;
-            self.emit(abc(Op::RcCopy, dst, t, 0));
-            self.emit(abc(Op::RcClear, t, 0, 0));
-            self.rc_next = rmark;
-            return;
-        }
-        let direct = place.index.is_none()
-            && place.comp.is_none()
-            && Self::direct_ok(rhs)
-            && self.width(place.ty) > 0;
-        if direct {
-            let dst = self.reg_of[place.root as usize] as u8 + place.off as u8;
-            self.expr_to(rhs, dst);
+            self.emit(abc(Op::RcMove, dst, t, 0));
         } else {
-            let r = self.expr_reg(rhs);
-            self.store_place(place, r);
+            let v = self.eval_val(rhs);
+            self.path_apply(place, Leaf::Set(v));
         }
         self.next = mark;
+        self.rc_next = rmark;
     }
 
-    /// Emit a call; returns the register where the result lands. `at`: build the frame there.
     fn call(&mut self, callee: &Callee, args: &[HArg], ret: Ty, at: Option<u8>) -> u8 {
         if let Callee::Intrinsic(i) = callee {
             let dst = at.unwrap_or_else(|| {
@@ -904,9 +1346,7 @@ impl<'a> FnCompiler<'a> {
             }
             Callee::Host(h) => {
                 let s = &self.hir.host[*h as usize];
-                let tys = Types {
-                    structs: &self.hir.structs,
-                };
+                let tys = self.tys();
                 (
                     s.params.iter().map(|t| tys.width(*t)).sum(),
                     tys.width(s.ret),
@@ -932,8 +1372,8 @@ impl<'a> FnCompiler<'a> {
         let mut rc_args: Vec<(u8, u8)> = Vec::new();
         for arg in args {
             self.cur_span = arg.expr.span.start;
-            if arg.expr.ty.is_rc() {
-                let src = self.rc_reg_of(&arg.expr);
+            if self.rc(arg.expr.ty) {
+                let src = self.rc_operand(&arg.expr).0;
                 rc_args.push((rc_args.len() as u8, src));
                 offs.push(None);
             } else {
@@ -956,7 +1396,8 @@ impl<'a> FnCompiler<'a> {
         // `var` arguments: copy the callee's final parameter values back
         for (arg, o) in args.iter().zip(&offs) {
             if let (Some(place), Some(o)) = (&arg.writeback, o) {
-                self.store_place(place, a + *o);
+                let w = self.width(place.ty);
+                self.store_place(place, a + *o, w);
             }
         }
         // release temporaries that held rc arguments

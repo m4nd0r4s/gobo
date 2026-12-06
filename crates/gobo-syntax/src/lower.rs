@@ -105,6 +105,10 @@ impl Cx<'_> {
                 Some(inner) => TypeKind::List(Box::new(self.ty(inner))),
                 None => TypeKind::Error,
             },
+            K::OptionType => match n.child_nodes().next() {
+                Some(inner) => TypeKind::Option(Box::new(self.ty(inner))),
+                None => TypeKind::Error,
+            },
             _ => TypeKind::Error,
         };
         TypeExpr { kind, span }
@@ -120,14 +124,14 @@ impl Cx<'_> {
                 K::LetStmt => {
                     let init = s
                         .child_nodes()
-                        .find(|c| !matches!(c.kind(), K::TypeRef | K::ListType))
+                        .find(|c| !is_type(c.kind()))
                         .map_or_else(|| err_expr(*s), |e| self.expr(e));
                     stmts.push(Stmt::Let(LetStmt {
                         mutable: s.child_token(K::VarKw).is_some(),
                         name: ident(*s),
                         ty: s
                             .child_nodes()
-                            .find(|c| matches!(c.kind(), K::TypeRef | K::ListType))
+                            .find(|c| is_type(c.kind()))
                             .map(|t| self.ty(t)),
                         init,
                         span: trimmed(*s),
@@ -194,6 +198,7 @@ impl Cx<'_> {
                     Some(K::Gt) => BinOp::Gt,
                     Some(K::Ge) => BinOp::Ge,
                     Some(K::AndKw) => BinOp::And,
+                    Some(K::QuestionQuestion) => BinOp::Coalesce,
                     _ => BinOp::Or,
                 };
                 let mut it = nodes();
@@ -264,6 +269,42 @@ impl Cx<'_> {
                     _ => ExprKind::Error,
                 }
             }
+            K::IfExpr if n.child_node(K::LetCond).is_some() => {
+                let lc = n.child_node(K::LetCond).unwrap();
+                let idents: Vec<_> = lc
+                    .child_tokens()
+                    .filter(|t| t.kind() == K::Ident)
+                    .collect();
+                let scrut = lc.child_nodes().next();
+                let then = n.child_nodes().find(|b| b.kind() == K::Block);
+                let els = n
+                    .child_node(K::ElseBranch)
+                    .and_then(|e| e.child_nodes().next());
+                match (idents.get(1), scrut, then) {
+                    (Some(name), Some(s), Some(t)) => {
+                        if idents[0].text() != "Some" {
+                            self.diags.push(
+                                Diagnostic::error(
+                                    "E0014",
+                                    "only `Some(name)` patterns are supported in `if let`",
+                                    idents[0].span(),
+                                )
+                                .with_help("write `if let Some(x) = value { .. }`"),
+                            );
+                        }
+                        ExprKind::IfLet {
+                            name: Ident {
+                                name: name.text().to_string(),
+                                span: name.span(),
+                            },
+                            scrut: Box::new(self.expr(s)),
+                            then: self.block(t),
+                            els: els.map(|e| Box::new(self.expr(e))),
+                        }
+                    }
+                    _ => ExprKind::Error,
+                }
+            }
             K::IfExpr => {
                 let mut it = nodes();
                 let cond = it.next();
@@ -290,6 +331,49 @@ impl Cx<'_> {
                     _ => ExprKind::Error,
                 }
             }
+            K::ForExpr => {
+                let mut it = nodes();
+                match (it.next(), it.next().filter(|b| b.kind() == K::Block)) {
+                    (Some(i), Some(b)) => ExprKind::For {
+                        var: ident(n),
+                        iter: Box::new(self.expr(i)),
+                        body: self.block(b),
+                    },
+                    _ => ExprKind::Error,
+                }
+            }
+            K::RangeExpr => {
+                let mut it = nodes();
+                match (it.next(), it.next()) {
+                    (Some(lo), Some(hi)) => {
+                        ExprKind::Range(Box::new(self.expr(lo)), Box::new(self.expr(hi)))
+                    }
+                    _ => ExprKind::Error,
+                }
+            }
+            K::InterpExpr => {
+                let mut parts = Vec::new();
+                for c in n.children() {
+                    if c.is_token() {
+                        let t = c.text();
+                        let inner = match c.kind() {
+                            K::StrBegin => t.strip_prefix('"').and_then(|t| t.strip_suffix('{')),
+                            K::StrMid => t.strip_prefix('}').and_then(|t| t.strip_suffix('{')),
+                            K::StrEnd => t.strip_prefix('}').and_then(|t| t.strip_suffix('"')),
+                            _ => None,
+                        };
+                        if let Some(s) = inner {
+                            let s = self.unescape(s, c.span());
+                            if !s.is_empty() {
+                                parts.push(InterpPart::Text(s));
+                            }
+                        }
+                    } else if !c.kind().is_trivia() {
+                        parts.push(InterpPart::Expr(self.expr(c)));
+                    }
+                }
+                ExprKind::Interp(parts)
+            }
             K::ReturnExpr => ExprKind::Return(nodes().next().map(|e| Box::new(self.expr(e)))),
             K::Block => ExprKind::Block(self.block(n)),
             K::StructLit => {
@@ -311,12 +395,50 @@ impl Cx<'_> {
         Expr { kind, span }
     }
 
+    /// Decode the escapes of a string segment (`\n \t \r \0 \\ \" \{ \}`).
+    fn unescape(&mut self, s: &str, span: Span) -> String {
+        let mut out = String::with_capacity(s.len());
+        let mut it = s.chars();
+        while let Some(c) = it.next() {
+            if c != '\\' {
+                out.push(c);
+                continue;
+            }
+            match it.next() {
+                Some('n') => out.push('\n'),
+                Some('t') => out.push('\t'),
+                Some('r') => out.push('\r'),
+                Some('0') => out.push('\0'),
+                Some(c @ ('\\' | '"' | '{' | '}')) => out.push(c),
+                other => {
+                    self.diags.push(
+                        Diagnostic::error(
+                            "E0014",
+                            format!("unknown escape `\\{}`", other.unwrap_or(' ')),
+                            span,
+                        )
+                        .with_help("escapes are \\n \\t \\r \\0 \\\\ \\\" \\{ \\}"),
+                    );
+                }
+            }
+        }
+        out
+    }
+
     fn literal(&mut self, n: Node<'_>) -> ExprKind {
         let Some(t) = n.child_tokens().next() else {
             return ExprKind::Error;
         };
         let text = t.text().replace('_', "");
         match t.kind() {
+            K::StringLit => {
+                let raw = t.text();
+                let body = raw
+                    .strip_prefix('"')
+                    .map(|s| s.strip_suffix('"').unwrap_or(s))
+                    .unwrap_or(raw);
+                ExprKind::Str(self.unescape(body, t.span()))
+            }
             K::TrueKw => ExprKind::Bool(true),
             K::FalseKw => ExprKind::Bool(false),
             K::FloatLit => match text.parse::<f64>() {
@@ -390,4 +512,8 @@ fn trim_end(n: Node<'_>) -> u32 {
     } else {
         trimmed(n).end
     }
+}
+
+fn is_type(k: K) -> bool {
+    matches!(k, K::TypeRef | K::ListType | K::OptionType)
 }

@@ -1,5 +1,7 @@
 //! `loop { match op }` dispatch. The machine state lives in locals (registers).
 use super::ops::*;
+use super::obj::sweep;
+use super::rc_ops::*;
 use super::{Frame, Trap, Vm};
 use crate::bytecode::*;
 
@@ -77,6 +79,20 @@ pub(super) unsafe fn run(vm: &mut Vm, ctx: *mut (), func: usize) -> Result<(), T
                         pc = pc.add(1);
                     }
                 }
+                Op::JmpNull => {
+                    if *r_base.add(rb + a_of(ins)) == 0 {
+                        jump!(sbx_of(ins));
+                    } else {
+                        pc = pc.add(1);
+                    }
+                }
+                Op::JmpNotNull => {
+                    if *r_base.add(rb + a_of(ins)) != 0 {
+                        jump!(sbx_of(ins));
+                    } else {
+                        pc = pc.add(1);
+                    }
+                }
                 cond_pat!() => {
                     if exec_cond(op, p, ins) {
                         jump!(sc_of(ins));
@@ -145,7 +161,7 @@ pub(super) unsafe fn run(vm: &mut Vm, ctx: *mut (), func: usize) -> Result<(), T
                 Op::Unreachable => trap!(Trap::Unreachable),
                 rc_pat!() => {
                     let rcb = r_base.add(rb);
-                    if let Err(t) = exec_rc(op, p, rcb, rcb.add((*f).rc_locals as usize), ins) {
+                    if let Err(t) = exec_rc(op, p, rcb, rcb.add((*f).rc_locals as usize), ins, f) {
                         trap!(t);
                     }
                     pc = pc.add(1);

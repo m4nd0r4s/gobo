@@ -29,6 +29,7 @@ pub const RC_OUT: u16 = 4;
 pub fn verify(p: &Program) -> Result<(), VerifyError> {
     let types = Types {
         structs: &p.structs,
+        tab: &p.tab,
     };
     for f in &p.funcs {
         let fail = |pc: usize, msg: String| VerifyError {
@@ -191,7 +192,7 @@ pub fn verify(p: &Program) -> Result<(), VerifyError> {
                 }
                 Op::Ret => {
                     prim(a, b)?;
-                    if b != f.ret_slots as usize || f.ret_ty.is_rc() {
+                    if b != f.ret_slots as usize || f.ret_rc {
                         return Err(fail(
                             pc,
                             "Ret: width does not match the function's result".into(),
@@ -200,7 +201,7 @@ pub fn verify(p: &Program) -> Result<(), VerifyError> {
                 }
                 Op::RetRc => {
                     rc(a)?;
-                    if !f.ret_ty.is_rc() {
+                    if !f.ret_rc {
                         return Err(fail(
                             pc,
                             "RetRc in a function that does not return a list".into(),
@@ -248,26 +249,40 @@ pub fn verify(p: &Program) -> Result<(), VerifyError> {
                         return Err(fail(pc, "V3Set: component out of range".into()));
                     }
                 }
-                Op::ListNew | Op::RcClear => rc(a)?,
-                Op::ListPush => {
+                Op::ListNewP | Op::ListNewR | Op::RcClear | Op::RcUnique | Op::ObjNew => rc(a)?,
+                Op::ListPushP => {
                     rc(a)?;
                     prim(b, 1)?;
                 }
-                Op::ListGet => {
+                Op::ListPushR => {
+                    rc(a)?;
+                    rc(b)?;
+                }
+                Op::ListGetP => {
                     prim(a, 1)?;
                     rc(b)?;
                     prim(c, 1)?;
                 }
-                Op::ListSet => {
+                Op::ListGetR | Op::ListTake => {
+                    rc(a)?;
+                    rc(b)?;
+                    prim(c, 1)?;
+                }
+                Op::ListSetP => {
                     rc(a)?;
                     prim(b, 1)?;
                     prim(c, 1)?;
                 }
-                Op::ListLen => {
+                Op::ListSetR | Op::ListPutR => {
+                    rc(a)?;
+                    prim(b, 1)?;
+                    rc(c)?;
+                }
+                Op::ListLen | Op::StrLen | Op::IsNull => {
                     prim(a, 1)?;
                     rc(b)?;
                 }
-                Op::RcCopy => {
+                Op::RcCopy | Op::RcMove | Op::UnwrapR => {
                     rc(a)?;
                     rc(b)?;
                 }
@@ -278,6 +293,51 @@ pub fn verify(p: &Program) -> Result<(), VerifyError> {
                     rc(b)?;
                 }
                 Op::RcRet => rc(a)?,
+                Op::ObjInitR | Op::ObjSetR | Op::ObjPut => {
+                    rc(a)?;
+                    rc(c)?;
+                }
+                Op::ObjInitP | Op::ObjSetP => {
+                    rc(a)?;
+                    prim(c, 1)?;
+                }
+                Op::ObjGetR => {
+                    rc(a)?;
+                    rc(b)?;
+                }
+                Op::ObjGetP => {
+                    prim(a, 1)?;
+                    rc(b)?;
+                }
+                Op::ObjTake => {
+                    rc(a)?;
+                    rc(b)?;
+                }
+                Op::StrK => {
+                    rc(a)?;
+                    if bx_of(ins) >= p.strings.len() {
+                        return Err(fail(pc, "StrK: string index out of range".into()));
+                    }
+                }
+                Op::StrCat => {
+                    rc(a)?;
+                    rc(b)?;
+                    rc(c)?;
+                }
+                Op::StrEq => {
+                    prim(a, 1)?;
+                    rc(b)?;
+                    rc(c)?;
+                }
+                Op::StrFromI | Op::StrFromF | Op::StrFromB => {
+                    rc(a)?;
+                    prim(b, 1)?;
+                }
+                Op::AssertSome => prim(a, 1)?,
+                Op::JmpNull | Op::JmpNotNull => {
+                    rc(a)?;
+                    target(sbx_of(ins))?;
+                }
             }
         }
         let last = *f.code.last().unwrap();

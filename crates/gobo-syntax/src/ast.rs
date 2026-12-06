@@ -57,6 +57,8 @@ pub struct TypeExpr {
 pub enum TypeKind {
     Named(String),
     List(Box<TypeExpr>),
+    /// `T?`
+    Option(Box<TypeExpr>),
     Unit,
     Error,
 }
@@ -99,6 +101,8 @@ pub enum BinOp {
     Ge,
     And,
     Or,
+    /// `opt ?? default`
+    Coalesce,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,6 +128,9 @@ pub enum ExprKind {
     Int(i64),
     Float(f64),
     Bool(bool),
+    Str(String),
+    /// `"a {x} b"`: text and expression parts, in order.
+    Interp(Vec<InterpPart>),
     Path(String),
     Unary(UnOp, Box<Expr>),
     Binary(BinOp, Box<Expr>, Box<Expr>),
@@ -149,6 +156,21 @@ pub enum ExprKind {
         cond: Box<Expr>,
         body: Block,
     },
+    /// `if let Some(name) = scrut { then } else { els }`
+    IfLet {
+        name: Ident,
+        scrut: Box<Expr>,
+        then: Block,
+        els: Option<Box<Expr>>,
+    },
+    /// `for var in lo..hi { }` or `for var in list { }`
+    For {
+        var: Ident,
+        iter: Box<Expr>,
+        body: Block,
+    },
+    /// `lo..hi` (only as the iterable of a `for`)
+    Range(Box<Expr>, Box<Expr>),
     Return(Option<Box<Expr>>),
     Block(Block),
     StructLit {
@@ -158,4 +180,10 @@ pub enum ExprKind {
     List(Vec<Expr>),
     /// A syntax error was already reported; the checker stays quiet about it.
     Error,
+}
+
+#[derive(Clone, Debug)]
+pub enum InterpPart {
+    Text(String),
+    Expr(Expr),
 }

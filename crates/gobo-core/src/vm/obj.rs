@@ -1,0 +1,272 @@
+//! Heap objects: the header, the three object kinds, copy-on-write and the iterative drop.
+//!
+//! Every rc-shaped value is a pointer to an object that starts with an [`ObjHeader`] (16 bytes):
+//! the reference count, the kind and layout in `meta`, and a `link` word that is only used while
+//! an object waits to be freed. Freeing never recurses: an object whose count reaches zero is put
+//! on an intrusive worklist (through its own `link`), and its children are released in a loop, so
+//! dropping a list of a million nodes uses constant native stack (`DropQueue` of the proposal).
+//!
+//! Kinds: a **struct** (header, then `nrc` rc words, then `nprim` prim words, one allocation), a
+//! **list** (`Vec<u64>` of prim words or of object pointers) and a **string** (`Box<str>`).
+//! The interpreter never trusts the object it is handed: every heap op checks the kind, the null
+//! pointer and the index, so a bytecode bug becomes `Trap::BadObject`, not undefined behaviour.
+// Objects are only reachable through the VM, which is single-threaded per `Vm`: the `&mut`
+// borrows of the `Vec` inside a list object never overlap with another access.
+#![allow(dangerous_implicit_autorefs)]
+use super::Trap;
+use std::alloc::{Layout, alloc_zeroed, dealloc};
+use std::ptr::null_mut;
+
+pub const KIND_STRUCT: u8 = 1;
+pub const KIND_LIST_P: u8 = 2;
+pub const KIND_LIST_R: u8 = 3;
+pub const KIND_STR: u8 = 4;
+
+pub const MAX_LIST_LEN: usize = 1 << 24;
+pub const MAX_STR_LEN: usize = 1 << 24;
+
+#[repr(C)]
+pub struct ObjHeader {
+    pub rc: u32,
+    /// `kind | nrc << 8 | nprim << 16` (the counts are only meaningful for structs).
+    pub meta: u32,
+    pub link: *mut ObjHeader,
+}
+
+/// A list of 64-bit prim words (`KIND_LIST_P`) or of object pointers (`KIND_LIST_R`).
+#[repr(C)]
+pub struct ListObj {
+    pub hdr: ObjHeader,
+    pub data: Vec<u64>,
+}
+
+#[repr(C)]
+pub struct StrObj {
+    pub hdr: ObjHeader,
+    pub s: Box<str>,
+}
+
+thread_local! {
+    static LIVE: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
+}
+/// Number of heap objects currently alive on this thread (a leak check for tests).
+pub fn live_objects() -> isize {
+    LIVE.with(|c| c.get())
+}
+/// Old name of [`live_objects`].
+pub fn live_lists() -> isize {
+    live_objects()
+}
+#[inline(always)]
+fn track(delta: isize) {
+    LIVE.with(|c| c.set(c.get() + delta));
+}
+
+#[inline(always)]
+pub unsafe fn kind_of(o: *const ObjHeader) -> u8 {
+    unsafe { (*o).meta as u8 }
+}
+#[inline(always)]
+pub fn nrc_of(meta: u32) -> usize {
+    ((meta >> 8) & 0xff) as usize
+}
+#[inline(always)]
+pub fn nprim_of(meta: u32) -> usize {
+    ((meta >> 16) & 0xff) as usize
+}
+
+const HDR_WORDS: usize = std::mem::size_of::<ObjHeader>() / 8;
+
+#[inline(always)]
+fn struct_layout(words: usize) -> Layout {
+    Layout::from_size_align((HDR_WORDS + words) * 8, 8).expect("object layout")
+}
+
+/// First word of a struct object.
+#[inline(always)]
+pub unsafe fn words(o: *mut ObjHeader) -> *mut u64 {
+    unsafe { (o as *mut u64).add(HDR_WORDS) }
+}
+
+/// A zeroed struct object with `nrc` rc words and `nprim` prim words, reference count 1.
+#[inline(always)]
+pub unsafe fn new_struct(nrc: usize, nprim: usize) -> *mut ObjHeader {
+    unsafe {
+        let layout = struct_layout(nrc + nprim);
+        let o = alloc_zeroed(layout) as *mut ObjHeader;
+        if o.is_null() {
+            std::alloc::handle_alloc_error(layout);
+        }
+        (*o).rc = 1;
+        (*o).meta = KIND_STRUCT as u32 | (nrc as u32) << 8 | (nprim as u32) << 16;
+        track(1);
+        o
+    }
+}
+
+pub fn new_list(kind: u8, cap: usize) -> *mut ObjHeader {
+    track(1);
+    Box::into_raw(Box::new(ListObj {
+        hdr: ObjHeader {
+            rc: 1,
+            meta: kind as u32,
+            link: null_mut(),
+        },
+        data: Vec::with_capacity(cap.min(1 << 16)),
+    })) as *mut ObjHeader
+}
+
+pub fn new_str(s: impl Into<Box<str>>) -> *mut ObjHeader {
+    track(1);
+    Box::into_raw(Box::new(StrObj {
+        hdr: ObjHeader {
+            rc: 1,
+            meta: KIND_STR as u32,
+            link: null_mut(),
+        },
+        s: s.into(),
+    })) as *mut ObjHeader
+}
+
+/// Check that `ptr` is a live object of `kind`.
+#[inline(always)]
+pub unsafe fn expect(ptr: usize, kind: u8) -> Result<*mut ObjHeader, Trap> {
+    let o = ptr as *mut ObjHeader;
+    if o.is_null() || unsafe { kind_of(o) } != kind {
+        return Err(Trap::BadObject);
+    }
+    Ok(o)
+}
+
+#[inline(always)]
+pub unsafe fn retain(ptr: usize) {
+    if ptr != 0 {
+        unsafe { (*(ptr as *mut ObjHeader)).rc += 1 };
+    }
+}
+
+#[inline(always)]
+pub unsafe fn release(ptr: usize) {
+    if ptr != 0 {
+        unsafe {
+            let o = ptr as *mut ObjHeader;
+            (*o).rc -= 1;
+            if (*o).rc == 0 {
+                free_chain(o);
+            }
+        }
+    }
+}
+
+#[inline(always)]
+unsafe fn dec_child(c: usize, head: &mut *mut ObjHeader) {
+    if c != 0 {
+        unsafe {
+            let c = c as *mut ObjHeader;
+            (*c).rc -= 1;
+            if (*c).rc == 0 {
+                (*c).link = *head;
+                *head = c;
+            }
+        }
+    }
+}
+
+/// Free `root` (whose count reached zero) and everything it alone kept alive, iteratively.
+#[inline(never)]
+unsafe fn free_chain(root: *mut ObjHeader) {
+    unsafe {
+        (*root).link = null_mut();
+        let mut head = root;
+        while !head.is_null() {
+            let o = head;
+            head = (*o).link;
+            track(-1);
+            match kind_of(o) {
+                KIND_STRUCT => {
+                    let meta = (*o).meta;
+                    let (nrc, np) = (nrc_of(meta), nprim_of(meta));
+                    let w = words(o);
+                    for i in 0..nrc {
+                        dec_child(*w.add(i) as usize, &mut head);
+                    }
+                    dealloc(o as *mut u8, struct_layout(nrc + np));
+                }
+                KIND_LIST_R => {
+                    let l = o as *mut ListObj;
+                    for &c in (*l).data.iter() {
+                        dec_child(c as usize, &mut head);
+                    }
+                    drop(Box::from_raw(l));
+                }
+                KIND_LIST_P => drop(Box::from_raw(o as *mut ListObj)),
+                _ => drop(Box::from_raw(o as *mut StrObj)),
+            }
+        }
+    }
+}
+
+/// Release every slot in `[base, base + n)` and zero it.
+pub unsafe fn sweep(base: *mut usize, n: usize) {
+    for i in 0..n {
+        unsafe {
+            let slot = base.add(i);
+            let v = *slot;
+            if v != 0 {
+                *slot = 0;
+                release(v);
+            }
+        }
+    }
+}
+
+/// A shallow copy of `o` (its children gain a reference), with reference count 1.
+unsafe fn clone_obj(o: *mut ObjHeader) -> *mut ObjHeader {
+    unsafe {
+        match kind_of(o) {
+            KIND_STRUCT => {
+                let meta = (*o).meta;
+                let (nrc, np) = (nrc_of(meta), nprim_of(meta));
+                let c = new_struct(nrc, np);
+                let (src, dst) = (words(o), words(c));
+                for i in 0..nrc {
+                    retain(*src.add(i) as usize);
+                }
+                std::ptr::copy_nonoverlapping(src, dst, nrc + np);
+                c
+            }
+            KIND_LIST_P | KIND_LIST_R => {
+                let l = o as *mut ListObj;
+                let c = new_list(kind_of(o), (*l).data.len());
+                let cl = c as *mut ListObj;
+                if kind_of(o) == KIND_LIST_R {
+                    for &p in (*l).data.iter() {
+                        retain(p as usize);
+                    }
+                }
+                (*cl).data.extend_from_slice(&(*l).data);
+                c
+            }
+            _ => {
+                let s = o as *mut StrObj;
+                new_str(Box::<str>::from(&*(*s).s))
+            }
+        }
+    }
+}
+
+/// Make the object in `slot` uniquely owned (copy-on-write) and return it. The kind is checked
+/// against `kind`.
+#[inline(always)]
+pub unsafe fn unique(slot: *mut usize, kind: u8) -> Result<*mut ObjHeader, Trap> {
+    unsafe {
+        let o = expect(*slot, kind)?;
+        if (*o).rc == 1 {
+            return Ok(o);
+        }
+        let c = clone_obj(o);
+        (*o).rc -= 1;
+        *slot = c as usize;
+        Ok(c)
+    }
+}

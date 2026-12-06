@@ -15,13 +15,15 @@
 
 mod dispatch_match;
 mod dispatch_threaded;
+pub mod obj;
 pub mod ops;
+mod rc_ops;
 
 use crate::bytecode::Program;
 use crate::verify::{VerifyError, verify};
 use std::sync::Arc;
 
-pub use ops::{ListObj, live_lists};
+pub use obj::{ListObj, live_lists, live_objects};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -36,6 +38,10 @@ pub enum Trap {
     OutOfMemory,
     /// A host function reported failure.
     Host,
+    /// A heap op met a null, a wrong kind or an out-of-range field (corrupt bytecode).
+    BadObject,
+    /// `unwrap()` of a `none`.
+    NoneUnwrap,
 }
 
 impl std::fmt::Display for Trap {
@@ -48,8 +54,10 @@ impl std::fmt::Display for Trap {
             Trap::IndexOutOfBounds => "list index out of bounds",
             Trap::FloatToIntRange => "float is not representable as `int`",
             Trap::Unreachable => "reached unreachable code",
-            Trap::OutOfMemory => "out of memory (list too long)",
+            Trap::OutOfMemory => "out of memory (list or string too long)",
             Trap::Host => "host function failed",
+            Trap::BadObject => "invalid object access (corrupt bytecode)",
+            Trap::NoneUnwrap => "`unwrap` of a `none`",
         })
     }
 }
@@ -98,6 +106,8 @@ pub(crate) struct FuncRt {
     pub prim_regs: u32,
     pub rc_locals: u32,
     pub rc_regs: u32,
+    /// The program's string constants as retained pointers (owned by the `Vm`).
+    pub strs: *const usize,
 }
 
 #[derive(Clone, Copy)]
@@ -112,6 +122,7 @@ pub(crate) struct Frame {
 pub struct Vm {
     pub(crate) prog: Arc<Program>,
     pub(crate) rt: Vec<FuncRt>,
+    str_pool: Vec<usize>,
     pub(crate) host: Vec<HostFn>,
     // The stacks grow on demand (doubling, up to the limits). `p_ptr`/`r_ptr` always point at the
     // current buffers; code that caches them must refresh after a call (see `grow`).
@@ -235,10 +246,16 @@ impl Vm {
                 got: host.len(),
             });
         }
+        let str_pool: Vec<usize> = prog
+            .strings
+            .iter()
+            .map(|s| obj::new_str(s.as_str()) as usize)
+            .collect();
         let rt = prog
             .funcs
             .iter()
             .map(|f| FuncRt {
+                strs: str_pool.as_ptr(),
                 code: f.code.as_ptr(),
                 consts: f.consts.as_ptr(),
                 prim_regs: f.prim_regs as u32,
@@ -253,6 +270,7 @@ impl Vm {
         Ok(Vm {
             prog,
             rt,
+            str_pool,
             host,
             p_cap: p.len(),
             r_cap: r.len(),
@@ -307,9 +325,9 @@ impl Vm {
         let Some(f) = self.prog.funcs.get(func as usize) else {
             return Err(bad(format!("no function #{func}")));
         };
-        if f.rc_params != 0 || f.ret_ty.is_rc() {
+        if f.rc_params != 0 || f.ret_rc {
             return Err(bad(format!(
-                "`{}` takes or returns a list; call it from a script",
+                "`{}` takes or returns a heap value; call it from a script",
                 f.name
             )));
         }
@@ -464,7 +482,7 @@ impl Vm {
                 frames.push(describe(fr.func, fr.ret_pc.sub(1)));
             }
             // unwind: release every list still referenced from a frame
-            ops::sweep(self.r_ptr, self.r_cap);
+            obj::sweep(self.r_ptr, self.r_cap);
             self.frames.set_len(0);
             ScriptError {
                 kind: ErrorKind::Trap(trap),
@@ -486,6 +504,11 @@ impl Vm {
 
 impl Drop for Vm {
     fn drop(&mut self) {
-        unsafe { ops::sweep(self.r_ptr, self.r_cap) };
+        unsafe {
+            obj::sweep(self.r_ptr, self.r_cap);
+            for &s in &self.str_pool {
+                obj::release(s);
+            }
+        }
     }
 }

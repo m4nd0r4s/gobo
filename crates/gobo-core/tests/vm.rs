@@ -339,6 +339,7 @@ fn tiny(code: Vec<u32>, prim: u16) -> Program {
             spans: vec![0; n],
             param_tys: vec![],
             ret_ty: Ty::Unit,
+            ret_rc: false,
             param_slots: 0,
             ret_slots: 0,
             prim_regs: prim,
@@ -348,6 +349,8 @@ fn tiny(code: Vec<u32>, prim: u16) -> Program {
         }],
         host: vec![],
         structs: vec![],
+        tab: Default::default(),
+        strings: vec![],
     }
 }
 

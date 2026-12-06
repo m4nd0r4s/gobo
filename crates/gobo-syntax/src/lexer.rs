@@ -15,6 +15,8 @@ pub fn lex(src: &str, diags: &mut Vec<Diagnostic>) -> Vec<Token> {
     let mut out = Vec::with_capacity(b.len() / 3 + 8);
     let mut i = 0usize;
     let mut nl_pending = false;
+    // brace depth of every open string interpolation (`"a {x} b"`)
+    let mut interp: Vec<u32> = Vec::new();
     while i < b.len() {
         let start = i;
         let c = b[i];
@@ -35,6 +37,32 @@ pub fn lex(src: &str, diags: &mut Vec<Diagnostic>) -> Vec<Token> {
                 }
                 K::Comment
             }
+            b'"' => {
+                let (k, end) = string(src, i + 1, false, diags);
+                i = end;
+                if k == K::StrBegin {
+                    interp.push(0);
+                }
+                if k == K::StringLit { K::StringLit } else { k }
+            }
+            b'{' if !interp.is_empty() => {
+                *interp.last_mut().unwrap() += 1;
+                i += 1;
+                K::LBrace
+            }
+            b'}' if interp.last() == Some(&0) => {
+                let (k, end) = string(src, i + 1, true, diags);
+                i = end;
+                if k == K::StrEnd {
+                    interp.pop();
+                }
+                k
+            }
+            b'}' if !interp.is_empty() => {
+                *interp.last_mut().unwrap() -= 1;
+                i += 1;
+                K::RBrace
+            }
             b'a'..=b'z' | b'A'..=b'Z' | b'_' => {
                 while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
                     i += 1;
@@ -54,6 +82,8 @@ pub fn lex(src: &str, diags: &mut Vec<Diagnostic>) -> Vec<Token> {
                 };
                 let (k, n) = match two {
                     b"->" => (K::Arrow, 2),
+                    b"??" => (K::QuestionQuestion, 2),
+                    b".." => (K::DotDot, 2),
                     b"==" => (K::EqEq, 2),
                     b"!=" => (K::NotEq, 2),
                     b"<=" => (K::Le, 2),
@@ -81,6 +111,7 @@ pub fn lex(src: &str, diags: &mut Vec<Diagnostic>) -> Vec<Token> {
                         b'*' => (K::Star, 1),
                         b'/' => (K::Slash, 1),
                         b'%' => (K::Percent, 1),
+                        b'?' => (K::Question, 1),
                         _ => (K::ErrorToken, 0),
                     },
                 };
@@ -95,7 +126,7 @@ pub fn lex(src: &str, diags: &mut Vec<Diagnostic>) -> Vec<Token> {
                             Span::new(start as u32, i as u32),
                         )
                         .with_help(
-                            "Gobo source uses ASCII punctuation; strings are not in the L0 subset",
+                            "Gobo source uses ASCII punctuation outside strings and comments",
                         ),
                     );
                 } else {
@@ -137,6 +168,8 @@ fn keyword(s: &str) -> SyntaxKind {
         "while" => K::WhileKw,
         "return" => K::ReturnKw,
         "struct" => K::StructKw,
+        "for" => K::ForKw,
+        "in" => K::InKw,
         "true" => K::TrueKw,
         "false" => K::FalseKw,
         "as" => K::AsKw,
@@ -181,4 +214,30 @@ fn number(b: &[u8], mut i: usize) -> (SyntaxKind, usize) {
         }
     }
     (if float { K::FloatLit } else { K::IntLit }, i)
+}
+
+/// Scan string text from `i` (just after the opening quote, or after the `}` that closes an
+/// interpolation) up to the closing quote or the next `{`. Returns the token kind and the end.
+fn string(src: &str, mut i: usize, cont: bool, diags: &mut Vec<Diagnostic>) -> (SyntaxKind, usize) {
+    let b = src.as_bytes();
+    let start = if cont { i - 1 } else { i - 1 };
+    while i < b.len() {
+        match b[i] {
+            b'\\' => i += 2.min(b.len() - i),
+            b'"' => {
+                return (if cont { K::StrEnd } else { K::StringLit }, i + 1);
+            }
+            b'{' => return (if cont { K::StrMid } else { K::StrBegin }, i + 1),
+            _ => i += 1,
+        }
+    }
+    diags.push(
+        Diagnostic::error(
+            "E0012",
+            "unterminated string",
+            Span::new(start as u32, b.len() as u32),
+        )
+        .with_help("close the string with `\"`"),
+    );
+    (if cont { K::StrEnd } else { K::StringLit }, b.len())
 }

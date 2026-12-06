@@ -1,15 +1,21 @@
 //! Types and their slot layout.
 //!
-//! Every value is a run of 64-bit slots. `prim` slots live in the primitive stack, `rc` slots
-//! (a refcounted pointer each) live in the rc stack; a type is one or the other, never both
-//! (L0 has no struct with an rc field: that is the layout-shape work of L1).
+//! Every value is a run of 64-bit slots. `prim` slots live in the primitive stack, `rc` slots (a
+//! refcounted pointer each) live in the rc stack. A type has one **shape**: [`Shape::Prim`]`(n)`
+//! (n prim slots, no pointers), [`Shape::Rc`] (one rc slot) or [`Shape::Unit`] (nothing). A value
+//! is never both, so a register is either a prim register or an rc register, and the verifier can
+//! keep the two files apart by operand kind. This is the "layout-shape monomorphization" of the
+//! proposal: every rc-shaped value is one pointer to an object whose header says how to drop it,
+//! so generic code is compiled once per shape.
+//!
+//! * a **flat** struct (only prim-shaped fields, not recursive) is its fields side by side in
+//!   prim slots, exactly as in L0;
+//! * a **heap** struct (any field of rc shape, or a cycle through `T?` / `[T]`) is one rc slot
+//!   pointing at an object: header, then its rc fields, then its prim words;
+//! * `T?` of an rc type is the pointer itself (`0` is `none`, no allocation); `T?` of a prim type
+//!   is a tag slot followed by the payload slots.
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
-pub enum Elem {
-    Int,
-    Float,
-    Bool,
-}
+use std::collections::HashMap;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum Ty {
@@ -21,37 +27,74 @@ pub enum Ty {
     Unit,
     /// The type of `return`: coerces to anything.
     Never,
+    /// An immutable, refcounted UTF-8 string (one rc slot).
+    Str,
     Struct(u32),
-    /// `[int]`, `[float]`, `[bool]`: one refcounted copy-on-write object in an rc slot.
-    List(Elem),
+    /// `[T]`: the index is into [`TyTable::elem`].
+    List(u32),
+    /// `T?`: the index is into [`TyTable::inner`].
+    Opt(u32),
+    /// The type of the `none` literal before it meets an expected type.
+    NoneLit,
     /// A type error was already reported.
     Error,
 }
 
-impl Ty {
-    pub fn is_rc(self) -> bool {
-        matches!(self, Ty::List(_))
+/// The shape of a type: how many slots of which kind it occupies.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Shape {
+    Unit,
+    Prim(u16),
+    Rc,
+}
+
+/// Interned compound types (`[T]`, `T?`), so that [`Ty`] stays `Copy`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TyTable {
+    elems: Vec<Ty>,
+    inners: Vec<Ty>,
+    list_ix: HashMap<Ty, u32>,
+    opt_ix: HashMap<Ty, u32>,
+}
+
+impl TyTable {
+    pub fn list(&mut self, elem: Ty) -> Ty {
+        if let Some(&i) = self.list_ix.get(&elem) {
+            return Ty::List(i);
+        }
+        let i = self.elems.len() as u32;
+        self.elems.push(elem);
+        self.list_ix.insert(elem, i);
+        Ty::List(i)
     }
-    pub fn is_numeric(self) -> bool {
-        matches!(self, Ty::Int | Ty::Float)
+    pub fn opt(&mut self, inner: Ty) -> Ty {
+        if let Some(&i) = self.opt_ix.get(&inner) {
+            return Ty::Opt(i);
+        }
+        let i = self.inners.len() as u32;
+        self.inners.push(inner);
+        self.opt_ix.insert(inner, i);
+        Ty::Opt(i)
+    }
+    /// The element type of `[T]`.
+    pub fn elem(&self, i: u32) -> Ty {
+        self.elems.get(i as usize).copied().unwrap_or(Ty::Error)
+    }
+    /// The payload type of `T?`.
+    pub fn inner(&self, i: u32) -> Ty {
+        self.inners.get(i as usize).copied().unwrap_or(Ty::Error)
+    }
+    pub fn n_lists(&self) -> usize {
+        self.elems.len()
+    }
+    pub fn n_opts(&self) -> usize {
+        self.inners.len()
     }
 }
 
-impl Elem {
-    pub fn ty(self) -> Ty {
-        match self {
-            Elem::Int => Ty::Int,
-            Elem::Float => Ty::Float,
-            Elem::Bool => Ty::Bool,
-        }
-    }
-    pub fn of(t: Ty) -> Option<Elem> {
-        match t {
-            Ty::Int => Some(Elem::Int),
-            Ty::Float => Some(Elem::Float),
-            Ty::Bool => Some(Elem::Bool),
-            _ => None,
-        }
+impl Ty {
+    pub fn is_numeric(self) -> bool {
+        matches!(self, Ty::Int | Ty::Float)
     }
 }
 
@@ -59,7 +102,8 @@ impl Elem {
 pub struct FieldInfo {
     pub name: String,
     pub ty: Ty,
-    /// Slot offset inside the struct.
+    /// Flat struct: slot offset inside the struct. Heap struct: index into the object's rc words
+    /// (if the field is rc-shaped) or into its prim words (otherwise).
     pub offset: u16,
 }
 
@@ -67,8 +111,13 @@ pub struct FieldInfo {
 pub struct StructInfo {
     pub name: String,
     pub fields: Vec<FieldInfo>,
-    /// Width in prim slots.
+    /// Flat struct: width in prim slots (0 for a heap struct, which is one rc slot).
     pub width: u16,
+    /// A heap struct lives in an object (see the module docs).
+    pub heap: bool,
+    /// Heap struct: number of rc words and of prim words in the object.
+    pub nrc: u16,
+    pub nprim: u16,
 }
 
 /// The signature of a host function, as the checker sees it.
@@ -79,18 +128,40 @@ pub struct HostSig {
     pub ret: Ty,
 }
 
+/// Read-only view used wherever a type must be inspected.
+#[derive(Clone, Copy)]
 pub struct Types<'a> {
     pub structs: &'a [StructInfo],
+    pub tab: &'a TyTable,
 }
 
 impl Types<'_> {
+    pub fn shape(&self, t: Ty) -> Shape {
+        match t {
+            Ty::Int | Ty::Float | Ty::Bool => Shape::Prim(1),
+            Ty::Vec3 => Shape::Prim(2),
+            Ty::Unit | Ty::Never | Ty::Error | Ty::NoneLit => Shape::Unit,
+            Ty::Str | Ty::List(_) => Shape::Rc,
+            Ty::Struct(i) => match self.structs.get(i as usize) {
+                Some(s) if s.heap => Shape::Rc,
+                Some(s) => Shape::Prim(s.width),
+                None => Shape::Unit,
+            },
+            Ty::Opt(i) => match self.shape(self.tab.inner(i)) {
+                Shape::Rc => Shape::Rc,
+                Shape::Prim(w) => Shape::Prim(w + 1),
+                Shape::Unit => Shape::Prim(1),
+            },
+        }
+    }
+    pub fn is_rc(&self, t: Ty) -> bool {
+        self.shape(t) == Shape::Rc
+    }
     /// Width in prim slots (0 for unit and for rc types).
     pub fn width(&self, t: Ty) -> u16 {
-        match t {
-            Ty::Int | Ty::Float | Ty::Bool => 1,
-            Ty::Vec3 => 2,
-            Ty::Unit | Ty::Never | Ty::Error | Ty::List(_) => 0,
-            Ty::Struct(i) => self.structs[i as usize].width,
+        match self.shape(t) {
+            Shape::Prim(w) => w,
+            _ => 0,
         }
     }
     pub fn name(&self, t: Ty) -> String {
@@ -102,8 +173,28 @@ impl Types<'_> {
             Ty::Unit => "()".into(),
             Ty::Never => "!".into(),
             Ty::Error => "{error}".into(),
-            Ty::Struct(i) => self.structs[i as usize].name.clone(),
-            Ty::List(e) => format!("[{}]", self.name(e.ty())),
+            Ty::NoneLit => "none".into(),
+            Ty::Str => "string".into(),
+            Ty::Struct(i) => self
+                .structs
+                .get(i as usize)
+                .map_or_else(|| "{struct}".into(), |s| s.name.clone()),
+            Ty::List(i) => format!("[{}]", self.name(self.tab.elem(i))),
+            Ty::Opt(i) => format!("{}?", self.name(self.tab.inner(i))),
+        }
+    }
+    /// The element type of a list type.
+    pub fn list_elem(&self, t: Ty) -> Option<Ty> {
+        match t {
+            Ty::List(i) => Some(self.tab.elem(i)),
+            _ => None,
+        }
+    }
+    /// The payload type of an option type.
+    pub fn opt_inner(&self, t: Ty) -> Option<Ty> {
+        match t {
+            Ty::Opt(i) => Some(self.tab.inner(i)),
+            _ => None,
         }
     }
 }

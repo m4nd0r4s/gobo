@@ -3,7 +3,7 @@
 //! Registers are `u8` indices into the current frame. Prim registers address the primitive
 //! stack, rc registers the rc stack (only the `List*` and `Rc*` instructions take rc registers).
 //! Jump offsets count instructions from the **next** instruction.
-use crate::ty::{HostSig, StructInfo, Ty};
+use crate::ty::{HostSig, StructInfo, Ty, TyTable};
 
 macro_rules! ops {
     ($($name:ident),* $(,)?) => {
@@ -41,8 +41,20 @@ ops! {
     Call, CallHost, Ret, RetRc, Unreachable,
     // Vec3 (two slots: x | y << 32, then z, all f32)
     V3New, V3Add, V3Sub, V3MulS, V3DivS, V3Neg, V3Dot, V3Len, V3Get, V3Set,
-    // lists and refcounts (rc registers)
-    ListNew, ListPush, ListGet, ListSet, ListLen, RcCopy, RcClear, RcArg, RcRet,
+    // lists (rc registers). `P`: elements are prim words, `R`: elements are object pointers
+    ListNewP, ListNewR, ListPushP, ListPushR, ListGetP, ListGetR, ListSetP, ListSetR, ListLen,
+    // move an element out of / back into a uniquely owned list (copy-on-write paths)
+    ListTake, ListPutR,
+    // refcounts and registers
+    RcCopy, RcClear, RcMove, RcArg, RcRet, RcUnique,
+    // heap structs: allocate, initialize, read, write (copy-on-write), take and put back
+    ObjNew, ObjInitR, ObjInitP, ObjGetR, ObjGetP, ObjSetR, ObjSetP, ObjTake, ObjPut,
+    // strings
+    StrK, StrCat, StrEq, StrLen, StrFromI, StrFromF, StrFromB,
+    // options of rc values: null is `none`
+    IsNull, UnwrapR, AssertSome,
+    // conditional jumps on an rc register (a = rc register, sbx = offset)
+    JmpNull, JmpNotNull,
 }
 
 #[inline(always)]
@@ -98,6 +110,8 @@ pub struct Function {
     /// Slots taken by the parameters (prim) and by the result.
     pub param_slots: u16,
     pub ret_slots: u16,
+    /// The result is an rc value (one pointer in the rc stack).
+    pub ret_rc: bool,
     /// Prim frame size.
     pub prim_regs: u16,
     /// Leading rc registers that hold rc parameters.
@@ -113,6 +127,10 @@ pub struct Program {
     pub funcs: Vec<Function>,
     pub host: Vec<HostSig>,
     pub structs: Vec<StructInfo>,
+    /// Interned `[T]` and `T?` types (the verifier and the type table read them).
+    pub tab: TyTable,
+    /// String literals, loaded by `StrK`.
+    pub strings: Vec<String>,
 }
 
 impl Program {

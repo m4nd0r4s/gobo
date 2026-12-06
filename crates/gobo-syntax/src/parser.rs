@@ -115,6 +115,7 @@ fn describe(k: SyntaxKind) -> &'static str {
     match k {
         K::Ident => "an identifier",
         K::IntLit | K::FloatLit => "a number",
+        K::StringLit | K::StrBegin => "a string",
         K::Eof => "the end of the file",
         K::LParen => "`(`",
         K::RParen => "`)`",
@@ -383,6 +384,29 @@ impl<'a> Parser<'a> {
     }
 
     fn ty(&mut self) {
+        let cp = self.checkpoint();
+        self.ty_atom();
+        // `T?` (and `T??`, which the lexer reads as one token)
+        loop {
+            match self.cur() {
+                K::Question if !self.nl_before() => {
+                    self.start_at(cp, K::OptionType);
+                    self.bump();
+                    self.finish();
+                }
+                K::QuestionQuestion if !self.nl_before() => {
+                    self.start_at(cp, K::OptionType);
+                    self.start_at(cp + 1, K::OptionType);
+                    self.bump();
+                    self.finish();
+                    self.finish();
+                }
+                _ => break,
+            }
+        }
+    }
+
+    fn ty_atom(&mut self) {
         match self.cur() {
             K::Ident => {
                 self.start(K::TypeRef);
@@ -546,7 +570,7 @@ impl<'a> Parser<'a> {
         let cp = self.checkpoint();
         match self.cur() {
             K::Minus | K::NotKw => {
-                let rbp = if self.at(K::Minus) { 11 } else { 4 };
+                let rbp = if self.at(K::Minus) { 13 } else { 4 };
                 self.start(K::UnaryExpr);
                 self.bump();
                 self.expr(rbp);
@@ -606,7 +630,7 @@ impl<'a> Parser<'a> {
                     continue;
                 }
                 K::AsKw => {
-                    if 13 < min_bp {
+                    if 15 < min_bp {
                         break;
                     }
                     self.start_at(cp, K::CastExpr);
@@ -663,7 +687,9 @@ impl<'a> Parser<'a> {
 
     fn atom(&mut self) {
         match self.cur() {
-            K::IntLit | K::FloatLit | K::TrueKw | K::FalseKw => {
+            K::StrBegin => self.interp_expr(),
+            K::ForKw => self.for_expr(),
+            K::IntLit | K::FloatLit | K::TrueKw | K::FalseKw | K::StringLit => {
                 self.start(K::LiteralExpr);
                 self.bump();
                 self.finish();
@@ -779,6 +805,48 @@ impl<'a> Parser<'a> {
         self.finish();
     }
 
+    /// `"text {expr} text"`: the lexer split the string at every interpolation.
+    fn interp_expr(&mut self) {
+        self.start(K::InterpExpr);
+        self.bump(); // StrBegin
+        let saved = std::mem::replace(&mut self.no_struct, false);
+        loop {
+            self.expr(0);
+            match self.cur() {
+                K::StrMid => self.bump(),
+                K::StrEnd => {
+                    self.bump();
+                    break;
+                }
+                _ => {
+                    self.error_here("E0013", "expected `}` to close the interpolation".into());
+                    break;
+                }
+            }
+        }
+        self.no_struct = saved;
+        self.finish();
+    }
+
+    fn for_expr(&mut self) {
+        self.start(K::ForExpr);
+        self.bump();
+        self.expect(K::Ident, "a loop variable");
+        self.expect(K::InKw, "`in`");
+        let saved = std::mem::replace(&mut self.no_struct, true);
+        let cp = self.checkpoint();
+        self.expr(0);
+        if self.at(K::DotDot) {
+            self.start_at(cp, K::RangeExpr);
+            self.bump();
+            self.expr(0);
+            self.finish();
+        }
+        self.no_struct = saved;
+        self.block_or_error();
+        self.finish();
+    }
+
     fn condition(&mut self) {
         let saved = std::mem::replace(&mut self.no_struct, true);
         self.expr(0);
@@ -802,7 +870,20 @@ impl<'a> Parser<'a> {
     fn if_expr(&mut self) {
         self.start(K::IfExpr);
         self.bump();
-        self.condition();
+        if self.at(K::LetKw) {
+            // `if let Some(x) = expr`
+            self.start(K::LetCond);
+            self.bump();
+            self.expect(K::Ident, "`Some`");
+            self.expect(K::LParen, "`(`");
+            self.expect(K::Ident, "a name for the value");
+            self.expect(K::RParen, "`)`");
+            self.expect(K::Eq, "`=`");
+            self.condition();
+            self.finish();
+        } else {
+            self.condition();
+        }
         self.block_or_error();
         if self.at(K::ElseKw) {
             self.start(K::ElseBranch);
@@ -827,8 +908,9 @@ fn infix_bp(k: SyntaxKind) -> Option<(u8, u8)> {
         K::OrKw => (1, 2),
         K::AndKw => (3, 4),
         K::EqEq | K::NotEq | K::Lt | K::Le | K::Gt | K::Ge => (5, 6),
-        K::Plus | K::Minus => (7, 8),
-        K::Star | K::Slash | K::Percent => (9, 10),
+        K::QuestionQuestion => (7, 7),
+        K::Plus | K::Minus => (9, 10),
+        K::Star | K::Slash | K::Percent => (11, 12),
         _ => return None,
     })
 }

@@ -6,6 +6,8 @@
 //! Machine state that does not fit the argument registers (`cur` function, `pbase`, `rb`) lives
 //! in the `Vm` struct; `pc`, `p`, `fuel` and `ctx` are passed in registers.
 use super::ops::*;
+use super::obj::sweep;
+use super::rc_ops::*;
 use super::{Frame, Trap, Vm};
 use crate::bytecode::*;
 
@@ -82,7 +84,7 @@ macro_rules! gen_rc {
                 unsafe {
                     let rcb = vm.r_ptr.add(vm.rb);
                     let out = rcb.add((*vm.cur).rc_locals as usize);
-                    if let Err(t) = $s(p, rcb, out, *pc) {
+                    if let Err(t) = $s(p, rcb, out, *pc, vm.cur) {
                         fail!(vm, pc, fuel, t);
                     }
                     dispatch!(vm, pc.add(1), p, fuel, ctx)
@@ -122,6 +124,25 @@ unsafe fn h_jmpf(vm: &mut Vm, pc: *const u32, p: *mut u64, mut fuel: i64, ctx: *
     unsafe {
         let ins = *pc;
         if *p.add(a_of(ins)) == 0 {
+            jump_to!(vm, pc, p, fuel, ctx, sbx_of(ins))
+        }
+        dispatch!(vm, pc.add(1), p, fuel, ctx)
+    }
+}
+
+unsafe fn h_jmpnull(vm: &mut Vm, pc: *const u32, p: *mut u64, mut fuel: i64, ctx: *mut ()) -> Res {
+    unsafe {
+        let ins = *pc;
+        if *vm.r_ptr.add(vm.rb + a_of(ins)) == 0 {
+            jump_to!(vm, pc, p, fuel, ctx, sbx_of(ins))
+        }
+        dispatch!(vm, pc.add(1), p, fuel, ctx)
+    }
+}
+unsafe fn h_jmpnotnull(vm: &mut Vm, pc: *const u32, p: *mut u64, mut fuel: i64, ctx: *mut ()) -> Res {
+    unsafe {
+        let ins = *pc;
+        if *vm.r_ptr.add(vm.rb + a_of(ins)) != 0 {
             jump_to!(vm, pc, p, fuel, ctx, sbx_of(ins))
         }
         dispatch!(vm, pc.add(1), p, fuel, ctx)
@@ -249,6 +270,8 @@ static HANDLERS: [H; 256] = {
     t[Op::Jmp as usize] = h_jmp;
     t[Op::JmpT as usize] = h_jmpt;
     t[Op::JmpF as usize] = h_jmpf;
+    t[Op::JmpNull as usize] = h_jmpnull;
+    t[Op::JmpNotNull as usize] = h_jmpnotnull;
     t[Op::Call as usize] = h_call;
     t[Op::CallHost as usize] = h_callhost;
     t[Op::Ret as usize] = h_ret;

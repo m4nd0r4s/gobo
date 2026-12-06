@@ -11,6 +11,9 @@ pub fn check(module: &ast::Module, host: &[HostSig]) -> Result<Hir, Vec<Diagnost
     let mut cx = Checker {
         host,
         structs: Vec::new(),
+        tab: TyTable::default(),
+        strings: Vec::new(),
+        str_ix: HashMap::new(),
         struct_ids: HashMap::new(),
         fn_sigs: Vec::new(),
         fn_ids: HashMap::new(),
@@ -24,6 +27,8 @@ pub fn check(module: &ast::Module, host: &[HostSig]) -> Result<Hir, Vec<Diagnost
     if cx.diags.is_empty() {
         Ok(Hir {
             structs: cx.structs,
+            tab: cx.tab,
+            strings: cx.strings,
             fns,
             host: host.to_vec(),
         })
@@ -41,6 +46,9 @@ struct FnSig {
 struct Checker<'h> {
     host: &'h [HostSig],
     structs: Vec<StructInfo>,
+    tab: TyTable,
+    strings: Vec<String>,
+    str_ix: HashMap<String, u32>,
     struct_ids: HashMap<String, u32>,
     fn_sigs: Vec<FnSig>,
     fn_ids: HashMap<String, u32>,
@@ -81,11 +89,23 @@ fn suggest<'a>(name: &str, cands: impl Iterator<Item = &'a str>) -> Option<Strin
 }
 
 impl Checker<'_> {
-    fn ty_name(&self, t: Ty) -> String {
+    fn tys(&self) -> Types<'_> {
         Types {
             structs: &self.structs,
+            tab: &self.tab,
         }
-        .name(t)
+    }
+    fn ty_name(&self, t: Ty) -> String {
+        self.tys().name(t)
+    }
+    fn intern(&mut self, s: &str) -> u32 {
+        if let Some(&i) = self.str_ix.get(s) {
+            return i;
+        }
+        let i = self.strings.len() as u32;
+        self.strings.push(s.to_string());
+        self.str_ix.insert(s.to_string(), i);
+        i
     }
     fn err(&mut self, d: Diagnostic) {
         self.diags.push(d);
@@ -123,6 +143,9 @@ impl Checker<'_> {
                 name: s.name.name.clone(),
                 fields: Vec::new(),
                 width: 0,
+                heap: false,
+                nrc: 0,
+                nprim: 0,
             });
             decl_ids.push(Some(id));
         }
@@ -132,18 +155,6 @@ impl Checker<'_> {
             let Some(id) = *id else { continue };
             for f in &s.fields {
                 let t = self.resolve_type(&f.ty);
-                if t.is_rc() {
-                    self.err(
-                        Diagnostic::error(
-                            "E0121",
-                            "list fields are not supported in structs yet",
-                            f.ty.span,
-                        )
-                        .with_help(
-                            "L0 structs hold only `int`, `float`, `bool`, `Vec3` and other structs",
-                        ),
-                    );
-                }
                 if field_tys[id as usize]
                     .iter()
                     .any(|(n, ..)| *n == f.name.name)
@@ -158,11 +169,8 @@ impl Checker<'_> {
                 field_tys[id as usize].push((f.name.name.clone(), t, f.name.span));
             }
         }
-        // 3. layout (with cycle detection)
-        let mut state = vec![0u8; self.structs.len()]; // 0 new, 1 visiting, 2 done
-        for i in 0..self.structs.len() {
-            self.layout(i, &field_tys, &mut state);
-        }
+        // 3. layout: infinite-size detection, heap or flat, slot offsets
+        self.layout_all(&field_tys);
         // 4. function signatures
         let fn_decls: Vec<&ast::FnDecl> = m
             .items
@@ -182,12 +190,13 @@ impl Checker<'_> {
                 .iter()
                 .map(|p| {
                     let t = self.resolve_type(&p.ty);
-                    if p.var && t.is_rc() {
+                    if p.var && self.tys().is_rc(t) {
                         self.err(Diagnostic::error(
                             "E0126",
-                            "`var` list parameters are not supported in L0",
+                            "`var` parameters of heap values (strings, lists, heap structs) are not supported yet",
                             p.ty.span,
-                        ));
+                        )
+                        .with_help("take the value and return the new one"));
                     }
                     (t, p.var)
                 })
@@ -240,46 +249,180 @@ impl Checker<'_> {
         out.into_iter().flatten().collect()
     }
 
-    fn layout(&mut self, i: usize, ftys: &[Vec<(String, Ty, Span)>], state: &mut [u8]) -> u16 {
-        match state[i] {
-            2 => return self.structs[i].width,
-            1 => return 0,
-            _ => {}
+    /// Decide which structs live on the heap and lay every struct out.
+    ///
+    /// * a struct that contains itself **by value** has infinite size (`E0123`);
+    /// * a struct that takes part in a cycle through `T?` or `[T]` is a heap struct;
+    /// * a struct with an rc-shaped field (string, list, heap struct, option of those) is a heap
+    ///   struct too; everything else is flat (its fields side by side in prim slots).
+    fn layout_all(&mut self, ftys: &[Vec<(String, Ty, Span)>]) {
+        let n = self.structs.len();
+        // by-value containment: struct i has a field of type Struct(j)
+        let direct: Vec<Vec<usize>> = ftys
+            .iter()
+            .map(|fs| {
+                fs.iter()
+                    .filter_map(|(_, t, _)| match t {
+                        Ty::Struct(j) => Some(*j as usize),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .collect();
+        let mut bad = vec![false; n];
+        let mut state = vec![0u8; n];
+        fn dfs(i: usize, direct: &[Vec<usize>], state: &mut [u8], bad: &mut [bool]) {
+            state[i] = 1;
+            for &j in &direct[i] {
+                if state[j] == 1 {
+                    bad[i] = true;
+                } else if state[j] == 0 {
+                    dfs(j, direct, state, bad);
+                }
+            }
+            state[i] = 2;
         }
-        state[i] = 1;
-        let mut off = 0u16;
-        let mut fields = Vec::new();
-        for (name, ty, span) in &ftys[i] {
-            let w = match ty {
-                Ty::Struct(j) => {
-                    if state[*j as usize] == 1 {
-                        let n = self.structs[i].name.clone();
-                        self.err(Diagnostic::error(
-                            "E0123",
-                            format!("struct `{n}` contains itself and would have infinite size"),
-                            *span,
-                        ));
-                        0
-                    } else {
-                        self.layout(*j as usize, ftys, state)
+        for i in 0..n {
+            if state[i] == 0 {
+                dfs(i, &direct, &mut state, &mut bad);
+            }
+        }
+        for i in 0..n {
+            if bad[i] {
+                let span = ftys[i]
+                    .iter()
+                    .find(|(_, t, _)| matches!(t, Ty::Struct(_)))
+                    .map_or(Span::new(0, 0), |f| f.2);
+                let nm = self.structs[i].name.clone();
+                self.err(
+                    Diagnostic::error(
+                        "E0123",
+                        format!("struct `{nm}` contains itself and would have infinite size"),
+                        span,
+                    )
+                    .with_help("wrap the recursive field in an option: `next: Node?`"),
+                );
+            }
+        }
+        // mentions (through `T?` and `[T]`) for the recursion test
+        let mut mention: Vec<Vec<usize>> = vec![Vec::new(); n];
+        for (i, fs) in ftys.iter().enumerate() {
+            for (_, t, _) in fs {
+                let mut stack = vec![*t];
+                while let Some(t) = stack.pop() {
+                    match t {
+                        Ty::Struct(j) => mention[i].push(j as usize),
+                        Ty::List(k) => stack.push(self.tab.elem(k)),
+                        Ty::Opt(k) => stack.push(self.tab.inner(k)),
+                        _ => {}
                     }
                 }
-                other => Types {
-                    structs: &self.structs,
+            }
+        }
+        // reach[i][j]: j is reachable from i through at least one edge
+        let mut heap = vec![false; n];
+        for i in 0..n {
+            let mut seen = vec![false; n];
+            let mut stack: Vec<usize> = mention[i].clone();
+            while let Some(j) = stack.pop() {
+                if seen[j] {
+                    continue;
                 }
-                .width(*other),
+                seen[j] = true;
+                stack.extend(mention[j].iter().copied());
+            }
+            if seen[i] {
+                heap[i] = true;
+            }
+        }
+        // rc-shaped fields force the heap, to a fixed point (a flat struct holding a heap struct
+        // becomes heap itself)
+        loop {
+            let mut changed = false;
+            for i in 0..n {
+                self.structs[i].heap = heap[i];
+            }
+            for i in 0..n {
+                if heap[i] {
+                    continue;
+                }
+                let has_rc = ftys[i].iter().any(|(_, t, _)| self.tys().is_rc(*t));
+                if has_rc {
+                    heap[i] = true;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        for i in 0..n {
+            self.structs[i].heap = heap[i];
+        }
+        // offsets; flat widths are computed leaves first
+        let mut done = vec![false; n];
+        for i in 0..n {
+            self.layout_one(i, ftys, &mut done, &bad);
+        }
+    }
+
+    fn layout_one(&mut self, i: usize, ftys: &[Vec<(String, Ty, Span)>], done: &mut [bool], bad: &[bool]) {
+        if done[i] {
+            return;
+        }
+        done[i] = true;
+        if bad[i] {
+            return;
+        }
+        // flat fields need their own flat structs laid out first
+        for (_, t, _) in &ftys[i] {
+            let mut cur = *t;
+            loop {
+                match cur {
+                    Ty::Struct(j) => {
+                        self.layout_one(j as usize, ftys, done, bad);
+                        break;
+                    }
+                    Ty::Opt(k) => cur = self.tab.inner(k),
+                    _ => break,
+                }
+            }
+        }
+        let heap = self.structs[i].heap;
+        let (mut off, mut nrc, mut nprim) = (0u16, 0u16, 0u16);
+        let mut fields = Vec::new();
+        for (name, ty, _) in &ftys[i] {
+            let tys = self.tys();
+            let (is_rc, w) = (tys.is_rc(*ty), tys.width(*ty));
+            let offset = if heap && is_rc {
+                nrc += 1;
+                nrc - 1
+            } else if heap {
+                nprim += w;
+                nprim - w
+            } else {
+                off += w;
+                off - w
             };
             fields.push(FieldInfo {
                 name: name.clone(),
                 ty: *ty,
-                offset: off,
+                offset,
             });
-            off += w;
         }
-        self.structs[i].fields = fields;
-        self.structs[i].width = off;
-        state[i] = 2;
-        off
+        let s = &mut self.structs[i];
+        s.fields = fields;
+        s.width = if heap { 0 } else { off };
+        s.nrc = nrc;
+        s.nprim = nprim;
+        if nrc > 255 || nprim > 255 || off > 255 {
+            let nm = s.name.clone();
+            self.err(Diagnostic::error(
+                "E0121",
+                format!("struct `{nm}` is too large (more than 255 slots)"),
+                Span::new(0, 0),
+            ));
+        }
     }
 
     fn resolve_type(&mut self, t: &ast::TypeExpr) -> Ty {
@@ -288,22 +431,35 @@ impl Checker<'_> {
             ast::TypeKind::Error => Ty::Error,
             ast::TypeKind::List(inner) => {
                 let it = self.resolve_type(inner);
-                match Elem::of(it) {
-                    Some(e) => Ty::List(e),
-                    None => {
-                        if it != Ty::Error {
-                            let n = self.ty_name(it);
-                            self.err(
-                                Diagnostic::error(
-                                    "E0128",
-                                    format!("lists of `{n}` are not supported yet"),
-                                    t.span,
-                                )
-                                .with_help("L0 lists hold `int`, `float` or `bool`"),
-                            );
-                        }
+                if matches!(it, Ty::Unit | Ty::Never) {
+                    self.err(Diagnostic::error(
+                        "E0128",
+                        "a list cannot hold `()`",
+                        t.span,
+                    ));
+                    return Ty::Error;
+                }
+                if it == Ty::Error {
+                    return Ty::Error;
+                }
+                self.tab.list(it)
+            }
+            ast::TypeKind::Option(inner) => {
+                let it = self.resolve_type(inner);
+                match it {
+                    Ty::Error => Ty::Error,
+                    Ty::Unit | Ty::Never => {
+                        self.err(Diagnostic::error("E0128", "an option cannot hold `()`", t.span));
                         Ty::Error
                     }
+                    Ty::Opt(_) => {
+                        self.err(
+                            Diagnostic::error("E0128", "nested options (`T??`) are not supported", t.span)
+                                .with_help("use one `?`, or wrap the inner value in a struct"),
+                        );
+                        Ty::Error
+                    }
+                    _ => self.tab.opt(it),
                 }
             }
             ast::TypeKind::Named(n) => match n.as_str() {
@@ -311,11 +467,12 @@ impl Checker<'_> {
                 "float" => Ty::Float,
                 "bool" => Ty::Bool,
                 "Vec3" => Ty::Vec3,
+                "string" => Ty::Str,
                 _ => {
                     if let Some(&id) = self.struct_ids.get(n) {
                         Ty::Struct(id)
                     } else {
-                        let cands = ["int", "float", "bool", "Vec3"]
+                        let cands = ["int", "float", "bool", "Vec3", "string"]
                             .into_iter()
                             .chain(self.struct_ids.keys().map(String::as_str));
                         let mut d = Diagnostic::error(
@@ -430,6 +587,9 @@ impl Checker<'_> {
     }
 
     fn coerce(&mut self, e: HExpr, want: Ty, what: &str) -> HExpr {
+        if e.ty == Ty::NoneLit && matches!(want, Ty::Opt(_)) {
+            return hx(want, HKind::None, e.span);
+        }
         if e.ty == want || matches!(e.ty, Ty::Never | Ty::Error) || want == Ty::Error {
             return e;
         }
@@ -502,6 +662,10 @@ impl Checker<'_> {
             ExprKind::Bool(v) => hx(Ty::Bool, HKind::Bool(*v), span),
             ExprKind::Path(name) => match self.lookup(name) {
                 Some(id) => hx(self.locals[id as usize].ty, HKind::Local(id), span),
+                None if name == "none" => match expect {
+                    Some(t @ Ty::Opt(_)) => hx(t, HKind::None, span),
+                    _ => hx(Ty::NoneLit, HKind::None, span),
+                },
                 None => {
                     if self.fn_ids.contains_key(name) || self.host.iter().any(|h| h.name == *name) {
                         self.err(
@@ -529,7 +693,7 @@ impl Checker<'_> {
             ExprKind::Unary(op, inner) => self.unary(*op, inner, expect, span),
             ExprKind::Binary(op, l, r) => self.binary(*op, l, r, span),
             ExprKind::Assign { op, lhs, rhs } => self.assign(*op, lhs, rhs, span),
-            ExprKind::Call { callee, args } => self.call(callee, args, span),
+            ExprKind::Call { callee, args } => self.call(callee, args, expect, span),
             ExprKind::Field(base, name) => {
                 let b = self.expr(base, None);
                 self.field(b, name, span)
@@ -539,7 +703,10 @@ impl Checker<'_> {
                 let i = self.expr(idx, Some(Ty::Int));
                 let i = self.coerce(i, Ty::Int, "index");
                 match b.ty {
-                    Ty::List(el) => hx(el.ty(), HKind::Index(Box::new(b), Box::new(i)), span),
+                    Ty::List(k) => {
+                        let el = self.tab.elem(k);
+                        hx(el, HKind::Index(Box::new(b), Box::new(i)), span)
+                    }
                     Ty::Error => hx(Ty::Error, HKind::Error, span),
                     other => {
                         let n = self.ty_name(other);
@@ -660,7 +827,7 @@ impl Checker<'_> {
             ExprKind::StructLit { name, fields } => self.struct_lit(name, fields, span),
             ExprKind::List(items) => {
                 let want_elem = match expect {
-                    Some(Ty::List(e)) => Some(e.ty()),
+                    Some(Ty::List(k)) => Some(self.tab.elem(k)),
                     _ => None,
                 };
                 if items.is_empty() {
@@ -683,27 +850,255 @@ impl Checker<'_> {
                 let mut elem = want_elem;
                 for it in items {
                     let h = self.expr(it, elem);
-                    if elem.is_none() && h.ty != Ty::Error {
+                    if elem.is_none() && h.ty != Ty::Error && h.ty != Ty::NoneLit {
                         elem = Some(h.ty);
                     }
                     let want = elem.unwrap_or(h.ty);
                     hs.push(self.coerce(h, want, "list element"));
                 }
-                match elem.and_then(Elem::of) {
-                    Some(el) => hx(Ty::List(el), HKind::List(hs), span),
-                    None => {
-                        if elem != Some(Ty::Error) {
-                            self.err(Diagnostic::error(
-                                "E0128",
-                                "lists hold `int`, `float` or `bool` in L0",
-                                span,
-                            ));
-                        }
+                match elem {
+                    Some(el) if !matches!(el, Ty::Error | Ty::Unit | Ty::Never | Ty::NoneLit) => {
+                        let t = self.tab.list(el);
+                        hx(t, HKind::List(hs), span)
+                    }
+                    _ => {
+                        self.err(Diagnostic::error(
+                            "E0128",
+                            "cannot infer the element type of this list",
+                            span,
+                        ));
                         hx(Ty::Error, HKind::Error, span)
                     }
                 }
             }
+            ExprKind::Str(s) => {
+                let i = self.intern(s);
+                hx(Ty::Str, HKind::Str(i), span)
+            }
+            ExprKind::Interp(parts) => self.interp(parts, span),
+            ExprKind::IfLet { name, scrut, then, els } => {
+                let want = expect.and_then(|t| self.tys().opt_inner(t));
+                let _ = want;
+                let s = self.expr(scrut, None);
+                let inner = match s.ty {
+                    Ty::Opt(k) => Some(self.tab.inner(k)),
+                    Ty::Error => None,
+                    other => {
+                        let n = self.ty_name(other);
+                        self.err(
+                            Diagnostic::error("E0150", format!("`if let Some(..)` needs an option, found `{n}`"), s.span)
+                                .with_help("the value must have a type like `T?`"),
+                        );
+                        None
+                    }
+                };
+                let mark = self.scope.len();
+                let local = self.declare(&name.name, inner.unwrap_or(Ty::Error), false, name.span);
+                let t = self.block(then, expect);
+                self.scope.truncate(mark);
+                match els {
+                    None => {
+                        if !matches!(t.ty, Ty::Unit | Ty::Never | Ty::Error) {
+                            let n = self.ty_name(t.ty);
+                            self.err(
+                                Diagnostic::error("E0109", format!("`if let` without `else` must have type `()`, found `{n}`"), t.span)
+                                    .with_help("add an `else` branch, or end the block with `;` to discard the value"),
+                            );
+                        }
+                        hx(Ty::Unit, HKind::IfLet { local, scrut: Box::new(s), then: Box::new(t), els: None }, span)
+                    }
+                    Some(el) => {
+                        let ex = self.expr(el, expect);
+                        let ty = self.join(t.ty, ex.ty, t.span, ex.span, "`if let` and `else`");
+                        hx(ty, HKind::IfLet { local, scrut: Box::new(s), then: Box::new(t), els: Some(Box::new(ex)) }, span)
+                    }
+                }
+            }
+            ExprKind::For { var, iter, body } => self.for_loop(var, iter, body, span),
+            ExprKind::Range(..) => {
+                self.err(
+                    Diagnostic::error("E0151", "a range can only be used as `for x in lo..hi`", span),
+                );
+                hx(Ty::Error, HKind::Error, span)
+            }
         }
+    }
+
+    /// The common type of two branches (`Never` and errors adapt to the other side).
+    fn join(&mut self, a: Ty, b: Ty, _aspan: Span, bspan: Span, what: &str) -> Ty {
+        if a == b || b == Ty::Never || b == Ty::Error {
+            a
+        } else if a == Ty::Never || a == Ty::Error {
+            b
+        } else {
+            let (x, y) = (self.ty_name(a), self.ty_name(b));
+            self.err(Diagnostic::error(
+                "E0100",
+                format!("{what} have incompatible types: `{x}` and `{y}`"),
+                bspan,
+            ));
+            Ty::Error
+        }
+    }
+
+    fn interp(&mut self, parts: &[ast::InterpPart], span: Span) -> HExpr {
+        let mut acc: Option<HExpr> = None;
+        for p in parts {
+            let piece = match p {
+                ast::InterpPart::Text(t) => {
+                    let i = self.intern(t);
+                    hx(Ty::Str, HKind::Str(i), span)
+                }
+                ast::InterpPart::Expr(e) => {
+                    let h = self.expr(e, None);
+                    match h.ty {
+                        Ty::Str | Ty::Error => h,
+                        Ty::Int | Ty::Float | Ty::Bool => hx(Ty::Str, HKind::ToStr(Box::new(h)), e.span),
+                        other => {
+                            let n = self.ty_name(other);
+                            self.err(
+                                Diagnostic::error("E0152", format!("cannot interpolate a value of type `{n}`"), e.span)
+                                    .with_help("only `int`, `float`, `bool` and `string` can appear in `{..}`"),
+                            );
+                            hx(Ty::Error, HKind::Error, e.span)
+                        }
+                    }
+                }
+            };
+            acc = Some(match acc {
+                None => piece,
+                Some(a) => {
+                    if a.ty == Ty::Error || piece.ty == Ty::Error {
+                        hx(Ty::Error, HKind::Error, span)
+                    } else {
+                        hx(Ty::Str, HKind::Binary(BinOp::Add, Box::new(a), Box::new(piece)), span)
+                    }
+                }
+            });
+        }
+        acc.unwrap_or_else(|| {
+            let i = self.intern("");
+            hx(Ty::Str, HKind::Str(i), span)
+        })
+    }
+
+    /// `for x in lo..hi { .. }` and `for x in list { .. }`, desugared to a `while` with hidden
+    /// locals (so the VM has no loop construct beyond `while`).
+    fn for_loop(&mut self, var: &ast::Ident, iter: &ast::Expr, body: &ast::Block, span: Span) -> HExpr {
+        let mark = self.scope.len();
+        let mut stmts: Vec<HStmt> = Vec::new();
+        let int_lit = |v: i64, sp: Span| hx(Ty::Int, HKind::Int(v), sp);
+        let (idx, end, elem_of): (LocalId, HExpr, Option<(LocalId, Ty)>);
+        match &iter.kind {
+            ExprKind::Range(lo, hi) => {
+                let l = self.expr(lo, Some(Ty::Int));
+                let l = self.coerce(l, Ty::Int, "range start");
+                let h = self.expr(hi, Some(Ty::Int));
+                let h = self.coerce(h, Ty::Int, "range end");
+                idx = self.hidden("$i", Ty::Int, true);
+                stmts.push(HStmt::Let(idx, l));
+                let e = self.hidden("$end", Ty::Int, false);
+                stmts.push(HStmt::Let(e, h));
+                end = hx(Ty::Int, HKind::Local(e), span);
+                elem_of = None;
+            }
+            _ => {
+                let it = self.expr(iter, None);
+                match it.ty {
+                    Ty::List(k) => {
+                        let et = self.tab.elem(k);
+                        let lst = self.hidden("$list", it.ty, false);
+                        stmts.push(HStmt::Let(lst, it));
+                        idx = self.hidden("$i", Ty::Int, true);
+                        stmts.push(HStmt::Let(idx, int_lit(0, span)));
+                        let e = self.hidden("$end", Ty::Int, false);
+                        let len = hx(
+                            Ty::Int,
+                            HKind::ListLen(Box::new(hx(self.locals[lst as usize].ty, HKind::Local(lst), span))),
+                            span,
+                        );
+                        stmts.push(HStmt::Let(e, len));
+                        end = hx(Ty::Int, HKind::Local(e), span);
+                        elem_of = Some((lst, et));
+                    }
+                    Ty::Error => {
+                        self.scope.truncate(mark);
+                        return hx(Ty::Error, HKind::Error, span);
+                    }
+                    other => {
+                        let n = self.ty_name(other);
+                        self.err(
+                            Diagnostic::error("E0153", format!("cannot loop over a value of type `{n}`"), it.span)
+                                .with_help("loop over a range `0..n` or a list"),
+                        );
+                        self.scope.truncate(mark);
+                        return hx(Ty::Error, HKind::Error, span);
+                    }
+                }
+            }
+        }
+        let cond = hx(
+            Ty::Bool,
+            HKind::Binary(BinOp::Lt, Box::new(hx(Ty::Int, HKind::Local(idx), span)), Box::new(end)),
+            span,
+        );
+        // body: let var = $i (or $list[$i]); { body }; $i += 1
+        let inner_mark = self.scope.len();
+        let (vty, init) = match elem_of {
+            None => (Ty::Int, hx(Ty::Int, HKind::Local(idx), span)),
+            Some((lst, et)) => (
+                et,
+                hx(
+                    et,
+                    HKind::Index(
+                        Box::new(hx(self.locals[lst as usize].ty, HKind::Local(lst), span)),
+                        Box::new(hx(Ty::Int, HKind::Local(idx), span)),
+                    ),
+                    span,
+                ),
+            ),
+        };
+        let v = self.declare(&var.name, vty, false, var.span);
+        let b = self.block(body, None);
+        if !matches!(b.ty, Ty::Unit | Ty::Never | Ty::Error) {
+            let n = self.ty_name(b.ty);
+            self.err(
+                Diagnostic::error("E0109", format!("the body of `for` must have type `()`, found `{n}`"), b.span)
+                    .with_help("end the last expression with `;` to discard its value"),
+            );
+        }
+        self.scope.truncate(inner_mark);
+        let bump = hx(
+            Ty::Unit,
+            HKind::Assign(
+                Place { root: idx, steps: vec![], ty: Ty::Int },
+                Box::new(hx(
+                    Ty::Int,
+                    HKind::Binary(
+                        BinOp::Add,
+                        Box::new(hx(Ty::Int, HKind::Local(idx), span)),
+                        Box::new(int_lit(1, span)),
+                    ),
+                    span,
+                )),
+            ),
+            span,
+        );
+        let loop_body = hx(
+            Ty::Unit,
+            HKind::Block(vec![HStmt::Let(v, init), HStmt::Expr(b), HStmt::Expr(bump)], None),
+            span,
+        );
+        stmts.push(HStmt::Expr(hx(Ty::Unit, HKind::While(Box::new(cond), Box::new(loop_body)), span)));
+        self.scope.truncate(mark);
+        hx(Ty::Unit, HKind::Block(stmts, None), span)
+    }
+
+    fn hidden(&mut self, name: &str, ty: Ty, mutable: bool) -> LocalId {
+        let id = self.locals.len() as LocalId;
+        self.locals.push(Local { name: name.to_string(), ty, mutable });
+        self.decl_spans.push(Span::new(0, 0));
+        id
     }
 
     fn unary(&mut self, op: UnOp, inner: &ast::Expr, expect: Option<Ty>, span: Span) -> HExpr {
@@ -740,6 +1135,7 @@ impl Checker<'_> {
         use BinOp::*;
         match op {
             Add | Sub => match (l, r) {
+                (Ty::Str, Ty::Str) if op == Add => Some(Ty::Str),
                 (Ty::Int, Ty::Int) => Some(Ty::Int),
                 (Ty::Float, Ty::Float) => Some(Ty::Float),
                 (Ty::Vec3, Ty::Vec3) => Some(Ty::Vec3),
@@ -758,9 +1154,10 @@ impl Checker<'_> {
                 _ => None,
             },
             Rem => (l == Ty::Int && r == Ty::Int).then_some(Ty::Int),
-            Eq | Ne => (l == r && matches!(l, Ty::Int | Ty::Float | Ty::Bool)).then_some(Ty::Bool),
+            Eq | Ne => (l == r && matches!(l, Ty::Int | Ty::Float | Ty::Bool | Ty::Str)).then_some(Ty::Bool),
             Lt | Le | Gt | Ge => (l == r && l.is_numeric()).then_some(Ty::Bool),
             And | Or => (l == Ty::Bool && r == Ty::Bool).then_some(Ty::Bool),
+            Coalesce => None,
         }
     }
 
@@ -773,6 +1170,47 @@ impl Checker<'_> {
     }
 
     fn binary(&mut self, op: BinOp, l: &ast::Expr, r: &ast::Expr, span: Span) -> HExpr {
+        if op == BinOp::Coalesce {
+            let lh = self.expr(l, None);
+            let inner = match lh.ty {
+                Ty::Opt(k) => Some(self.tab.inner(k)),
+                Ty::Error => None,
+                other => {
+                    let n = self.ty_name(other);
+                    self.err(
+                        Diagnostic::error("E0154", format!("the left side of `??` must be an option, found `{n}`"), lh.span)
+                            .with_help("`a ?? b` gives `a`'s value, or `b` when `a` is `none`"),
+                    );
+                    None
+                }
+            };
+            let rh = self.expr(r, inner);
+            let Some(t) = inner else {
+                return hx(Ty::Error, HKind::Error, span);
+            };
+            let rh = self.coerce(rh, t, "right side of `??`");
+            return hx(t, HKind::Coalesce(Box::new(lh), Box::new(rh)), span);
+        }
+        if matches!(op, BinOp::Eq | BinOp::Ne) {
+            let (lh, rh) = (self.expr(l, None), self.expr(r, None));
+            let none_side = match (lh.ty, rh.ty) {
+                (Ty::Opt(_), Ty::NoneLit) => Some(lh.clone()),
+                (Ty::NoneLit, Ty::Opt(_)) => Some(rh.clone()),
+                _ => None,
+            };
+            if let Some(o) = none_side {
+                let some = hx(Ty::Bool, HKind::IsSome(Box::new(o)), span);
+                return if op == BinOp::Ne {
+                    some
+                } else {
+                    hx(Ty::Bool, HKind::Unary(UnOp::Not, Box::new(some)), span)
+                };
+            }
+            if lh.ty != Ty::Error && rh.ty != Ty::Error {
+                return self.finish_binary(op, lh, rh, span);
+            }
+            return hx(Ty::Error, HKind::Error, span);
+        }
         let logical = matches!(op, BinOp::And | BinOp::Or);
         // `2 * x`: when the left side is an integer literal, let the right side decide its type
         let (lh, rh) = if !logical && Self::is_int_literal(l) && !Self::is_int_literal(r) {
@@ -799,6 +1237,10 @@ impl Checker<'_> {
         if lh.ty == Ty::Error || rh.ty == Ty::Error {
             return hx(Ty::Error, HKind::Error, span);
         }
+        self.finish_binary(op, lh, rh, span)
+    }
+
+    fn finish_binary(&mut self, op: BinOp, lh: HExpr, rh: HExpr, span: Span) -> HExpr {
         match Self::binop_ty(op, lh.ty, rh.ty) {
             Some(t) => hx(t, HKind::Binary(op, Box::new(lh), Box::new(rh)), span),
             None => {
@@ -817,6 +1259,7 @@ impl Checker<'_> {
                     BinOp::Ge => ">=",
                     BinOp::And => "and",
                     BinOp::Or => "or",
+                    BinOp::Coalesce => "??",
                 };
                 let mut d = Diagnostic::error(
                     "E0106",
@@ -853,27 +1296,29 @@ impl Checker<'_> {
                 };
                 Some(Place {
                     root: id,
-                    off: 0,
-                    comp: None,
-                    index: None,
+                    steps: Vec::new(),
                     ty: self.locals[id as usize].ty,
                 })
             }
             ExprKind::Field(base, name) => {
                 let mut p = self.place(base)?;
-                if p.comp.is_some() || p.index.is_some() {
+                if matches!(p.steps.last(), Some(Step::Comp(_))) {
                     return None;
                 }
                 match p.ty {
                     Ty::Struct(sid) => {
-                        let f = self.structs[sid as usize]
-                            .fields
-                            .iter()
-                            .find(|f| f.name == name.name)
-                            .cloned();
+                        let info = &self.structs[sid as usize];
+                        let heap = info.heap;
+                        let f = info.fields.iter().find(|f| f.name == name.name).cloned();
                         match f {
                             Some(f) => {
-                                p.off += f.offset;
+                                let tys = self.tys();
+                                let (rc, w) = (tys.is_rc(f.ty), tys.width(f.ty));
+                                p.steps.push(if heap {
+                                    Step::Field { idx: f.offset, rc, w, ty: f.ty }
+                                } else {
+                                    Step::Off(f.offset, f.ty)
+                                });
                                 p.ty = f.ty;
                                 Some(p)
                             }
@@ -885,7 +1330,7 @@ impl Checker<'_> {
                     }
                     Ty::Vec3 => match name.name.as_str() {
                         "x" | "y" | "z" => {
-                            p.comp = Some(name.name.as_bytes()[0] - b'x');
+                            p.steps.push(Step::Comp(name.name.as_bytes()[0] - b'x'));
                             p.ty = Ty::Float;
                             Some(p)
                         }
@@ -903,7 +1348,7 @@ impl Checker<'_> {
             }
             ExprKind::Index(base, idx) => {
                 let mut p = self.place(base)?;
-                let Ty::List(el) = p.ty else {
+                let Ty::List(k) = p.ty else {
                     let n = self.ty_name(p.ty);
                     self.err(Diagnostic::error(
                         "E0107",
@@ -912,13 +1357,11 @@ impl Checker<'_> {
                     ));
                     return None;
                 };
-                if p.off != 0 || p.comp.is_some() || p.index.is_some() {
-                    return None;
-                }
+                let el = self.tab.elem(k);
                 let i = self.expr(idx, Some(Ty::Int));
                 let i = self.coerce(i, Ty::Int, "index");
-                p.index = Some(Box::new(i));
-                p.ty = el.ty();
+                p.steps.push(Step::Index(Box::new(i), el));
+                p.ty = el;
                 Some(p)
             }
             _ => {
@@ -929,6 +1372,20 @@ impl Checker<'_> {
                 None
             }
         }
+    }
+
+    /// The HIR expression that reads a place.
+    fn place_read(&self, p: &Place, span: Span) -> HExpr {
+        let mut e = hx(self.locals[p.root as usize].ty, HKind::Local(p.root), span);
+        for s in &p.steps {
+            e = match s {
+                Step::Off(o, ty) => hx(*ty, HKind::Field(Box::new(e), *o), span),
+                Step::Comp(c) => hx(Ty::Float, HKind::Comp(Box::new(e), *c), span),
+                Step::Field { idx, rc, ty, .. } => hx(*ty, HKind::HField { base: Box::new(e), idx: *idx, rc: *rc }, span),
+                Step::Index(i, ty) => hx(*ty, HKind::Index(Box::new(e), i.clone()), span),
+            };
+        }
+        e
     }
 
     fn no_field(&mut self, ty: Ty, name: &ast::Ident) {
@@ -957,22 +1414,7 @@ impl Checker<'_> {
     }
 
     fn place_expr(&self, p: &Place, span: Span) -> HExpr {
-        let root_ty = self.locals[p.root as usize].ty;
-        let mut e = hx(root_ty, HKind::Local(p.root), span);
-        if let Some(idx) = &p.index {
-            return hx(p.ty, HKind::Index(Box::new(e), idx.clone()), span);
-        }
-        if let Some(c) = p.comp {
-            // the Vec3 that holds the component, at `off`
-            if p.off != 0 || root_ty != Ty::Vec3 {
-                e = hx(Ty::Vec3, HKind::Field(Box::new(e), p.off), span);
-            }
-            return hx(Ty::Float, HKind::Comp(Box::new(e), c), span);
-        }
-        if p.off != 0 || p.ty != root_ty {
-            e = hx(p.ty, HKind::Field(Box::new(e), p.off), span);
-        }
-        e
+        self.place_read(p, span)
     }
 
     fn check_mutable(&mut self, p: &Place, span: Span, what: &str) -> bool {
@@ -1037,12 +1479,14 @@ impl Checker<'_> {
     fn field(&mut self, b: HExpr, name: &ast::Ident, span: Span) -> HExpr {
         match b.ty {
             Ty::Struct(sid) => {
-                let f = self.structs[sid as usize]
-                    .fields
-                    .iter()
-                    .find(|f| f.name == name.name)
-                    .cloned();
+                let info = &self.structs[sid as usize];
+                let heap = info.heap;
+                let f = info.fields.iter().find(|f| f.name == name.name).cloned();
                 match f {
+                    Some(f) if heap => {
+                        let rc = self.tys().is_rc(f.ty);
+                        hx(f.ty, HKind::HField { base: Box::new(b), idx: f.offset, rc }, span)
+                    }
                     Some(f) => hx(f.ty, HKind::Field(Box::new(b), f.offset), span),
                     None => {
                         self.no_field(b.ty, name);
@@ -1142,13 +1586,12 @@ impl Checker<'_> {
             );
             return hx(Ty::Error, HKind::Error, span);
         }
-        let list = info
-            .fields
-            .iter()
-            .zip(vals)
-            .map(|(f, v)| (f.offset, v.unwrap()))
+        let list = vals
+            .into_iter()
+            .enumerate()
+            .map(|(i, v)| (i as u16, v.unwrap()))
             .collect();
-        hx(Ty::Struct(sid), HKind::StructLit(list), span)
+        hx(Ty::Struct(sid), HKind::StructLit(sid, list), span)
     }
 
     // ---- calls --------------------------------------------------------------------------
@@ -1169,9 +1612,9 @@ impl Checker<'_> {
         self.err(d);
     }
 
-    fn call(&mut self, callee: &ast::Expr, args: &[ast::Arg], span: Span) -> HExpr {
+    fn call(&mut self, callee: &ast::Expr, args: &[ast::Arg], expect: Option<Ty>, span: Span) -> HExpr {
         match &callee.kind {
-            ExprKind::Path(name) => self.call_named(name, callee.span, args, span),
+            ExprKind::Path(name) => self.call_named(name, callee.span, args, expect, span),
             ExprKind::Field(base, m) => self.method(base, m, args, span),
             _ => {
                 self.err(Diagnostic::error(
@@ -1205,7 +1648,7 @@ impl Checker<'_> {
             .collect()
     }
 
-    fn call_named(&mut self, name: &str, name_span: Span, args: &[ast::Arg], span: Span) -> HExpr {
+    fn call_named(&mut self, name: &str, name_span: Span, args: &[ast::Arg], expect: Option<Ty>, span: Span) -> HExpr {
         // user function
         if let Some(&fid) = self.fn_ids.get(name) {
             let (params, ret, def) = {
@@ -1287,6 +1730,24 @@ impl Checker<'_> {
                 .collect();
             return hx(sig.ret, HKind::Call(Callee::Host(hid as u32), hargs), span);
         }
+        // `Some(x)`
+        if name == "Some" {
+            if args.len() != 1 {
+                self.arity_error(name, 1, args.len(), span, None);
+                return hx(Ty::Error, HKind::Error, span);
+            }
+            let inner_expect = expect.and_then(|t| self.tys().opt_inner(t));
+            let h = self.expr(&args[0].expr, inner_expect);
+            if matches!(h.ty, Ty::Error) {
+                return hx(Ty::Error, HKind::Error, span);
+            }
+            if matches!(h.ty, Ty::Opt(_) | Ty::NoneLit | Ty::Unit | Ty::Never) {
+                self.err(Diagnostic::error("E0128", "`Some` cannot wrap an option, `none` or `()`", span));
+                return hx(Ty::Error, HKind::Error, span);
+            }
+            let t = self.tab.opt(h.ty);
+            return hx(t, HKind::Some(Box::new(h)), span);
+        }
         // intrinsics
         let (tys, ret, which): (&[Ty], Ty, Intrinsic) = match name {
             "Vec3" => (
@@ -1343,9 +1804,12 @@ impl Checker<'_> {
 
     fn method(&mut self, base: &ast::Expr, m: &ast::Ident, args: &[ast::Arg], span: Span) -> HExpr {
         let b = self.expr(base, None);
+        let name = m.name.as_str();
         let known = matches!(
-            (b.ty, m.name.as_str()),
+            (b.ty, name),
             (Ty::List(_), "len" | "push")
+                | (Ty::Str, "len")
+                | (Ty::Opt(_), "is_some" | "is_none" | "unwrap")
                 | (Ty::Vec3, "length" | "dot")
                 | (Ty::Float, "sqrt" | "abs" | "min" | "max")
         );
@@ -1361,96 +1825,76 @@ impl Checker<'_> {
             ));
             return hx(Ty::Error, HKind::Error, span);
         }
-        let want = match m.name.as_str() {
-            "len" | "length" | "sqrt" | "abs" => 0,
+        let want = match name {
+            "len" | "length" | "sqrt" | "abs" | "is_some" | "is_none" | "unwrap" => 0,
             _ => 1,
         };
         if args.len() != want {
             self.arity_error(&m.name, want, args.len(), span, None);
             return hx(Ty::Error, HKind::Error, span);
         }
-        match (b.ty, m.name.as_str()) {
+        let arg = |expr: HExpr| HArg {
+            expr,
+            writeback: None,
+        };
+        match (b.ty, name) {
             (Ty::List(_), "len") => hx(Ty::Int, HKind::ListLen(Box::new(b)), span),
-            (Ty::List(el), "push") => {
+            (Ty::Str, "len") => hx(Ty::Int, HKind::StrLen(Box::new(b)), span),
+            (Ty::Opt(_), "is_some") => hx(Ty::Bool, HKind::IsSome(Box::new(b)), span),
+            (Ty::Opt(_), "is_none") => {
+                let s = hx(Ty::Bool, HKind::IsSome(Box::new(b)), span);
+                hx(Ty::Bool, HKind::Unary(UnOp::Not, Box::new(s)), span)
+            }
+            (Ty::Opt(k), "unwrap") => {
+                let inner = self.tab.inner(k);
+                hx(inner, HKind::Unwrap(Box::new(b)), span)
+            }
+            (Ty::List(k), "push") => {
+                let el = self.tab.elem(k);
                 let Some(p) = self.place(base) else {
                     return hx(Ty::Error, HKind::Error, span);
                 };
-                if p.off != 0 || p.index.is_some() {
-                    return hx(Ty::Error, HKind::Error, span);
-                }
                 self.check_mutable(&p, base.span, "call `push` on");
-                let v = self.expr(&args[0].expr, Some(el.ty()));
-                let v = self.coerce(v, el.ty(), "pushed value");
-                hx(Ty::Unit, HKind::ListPush(p.root, Box::new(v)), span)
+                let v = self.expr(&args[0].expr, Some(el));
+                let v = self.coerce(v, el, "pushed value");
+                hx(Ty::Unit, HKind::ListPush(p, Box::new(v)), span)
             }
-            (Ty::Vec3, "length") => {
-                let a = HArg {
-                    expr: b,
-                    writeback: None,
-                };
-                hx(
-                    Ty::Float,
-                    HKind::Call(Callee::Intrinsic(Intrinsic::Length), vec![a]),
-                    span,
-                )
-            }
+            (Ty::Vec3, "length") => hx(
+                Ty::Float,
+                HKind::Call(Callee::Intrinsic(Intrinsic::Length), vec![arg(b)]),
+                span,
+            ),
             (Ty::Vec3, "dot") => {
                 let o = self.expr(&args[0].expr, Some(Ty::Vec3));
                 let o = self.coerce(o, Ty::Vec3, "argument");
-                let a = vec![
-                    HArg {
-                        expr: b,
-                        writeback: None,
-                    },
-                    HArg {
-                        expr: o,
-                        writeback: None,
-                    },
-                ];
                 hx(
                     Ty::Float,
-                    HKind::Call(Callee::Intrinsic(Intrinsic::Dot), a),
+                    HKind::Call(Callee::Intrinsic(Intrinsic::Dot), vec![arg(b), arg(o)]),
                     span,
                 )
             }
             (Ty::Float, "sqrt" | "abs") => {
-                let i = if m.name == "sqrt" {
+                let i = if name == "sqrt" {
                     Intrinsic::Sqrt
                 } else {
                     Intrinsic::Abs
                 };
-                hx(
-                    Ty::Float,
-                    HKind::Call(
-                        Callee::Intrinsic(i),
-                        vec![HArg {
-                            expr: b,
-                            writeback: None,
-                        }],
-                    ),
-                    span,
-                )
+                hx(Ty::Float, HKind::Call(Callee::Intrinsic(i), vec![arg(b)]), span)
             }
             _ => {
                 // Float min / max
                 let o = self.expr(&args[0].expr, Some(Ty::Float));
                 let o = self.coerce(o, Ty::Float, "argument");
-                let i = if m.name == "min" {
+                let i = if name == "min" {
                     Intrinsic::Min
                 } else {
                     Intrinsic::Max
                 };
-                let a = vec![
-                    HArg {
-                        expr: b,
-                        writeback: None,
-                    },
-                    HArg {
-                        expr: o,
-                        writeback: None,
-                    },
-                ];
-                hx(Ty::Float, HKind::Call(Callee::Intrinsic(i), a), span)
+                hx(
+                    Ty::Float,
+                    HKind::Call(Callee::Intrinsic(i), vec![arg(b), arg(o)]),
+                    span,
+                )
             }
         }
     }
