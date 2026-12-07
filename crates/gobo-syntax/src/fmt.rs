@@ -133,7 +133,9 @@ fn gap(prev: &Tok<'_>, cur: &Tok<'_>, closure_open: bool) -> bool {
     ) {
         return false;
     }
-    if matches!(prev.kind, DotDot | DotDotEq) && matches!(prev.parent, RangeExpr | PatRange) {
+    if matches!(prev.kind, DotDot | DotDotEq)
+        && matches!(prev.parent, RangeExpr | PatRange | StructLitField)
+    {
         return false;
     }
     if matches!(cur.kind, StrMid | StrEnd) {

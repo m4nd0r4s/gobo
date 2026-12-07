@@ -323,6 +323,8 @@ pub enum AccessOp {
     Get,
     Has,
     Res,
+    /// `e.remove<C>()`
+    Remove,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

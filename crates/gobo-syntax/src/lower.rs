@@ -712,6 +712,7 @@ impl Cx<'_> {
                 let op = match word.as_str() {
                     "get" => AccessOp::Get,
                     "has" => AccessOp::Has,
+                    "remove" => AccessOp::Remove,
                     _ => AccessOp::Res,
                 };
                 let ty = nodes().find(|c| is_type(c.kind()));
@@ -1165,7 +1166,16 @@ impl Cx<'_> {
             .filter(|f| f.kind() == K::StructLitField)
             .filter_map(|f| {
                 let v = f.child_nodes().next()?;
-                Some((ident(f), self.expr(v)))
+                // `..base` (update syntax) is the field named `..`
+                let name = if f.child_token(K::DotDot).is_some() {
+                    Ident {
+                        name: "..".into(),
+                        span: f.child_token(K::DotDot)?.span(),
+                    }
+                } else {
+                    ident(f)
+                };
+                Some((name, self.expr(v)))
             })
             .collect();
         ExprKind::StructLit {

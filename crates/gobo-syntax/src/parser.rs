@@ -872,14 +872,14 @@ impl<'a> Parser<'a> {
     /// At `.get<C>(`, `.has<C>(`: a typed access of a component (the `.` is the current token).
     fn access_ahead(&self) -> bool {
         self.tok(1).kind == K::Ident
-            && matches!(self.tok_text(1), "get" | "has")
+            && matches!(self.tok_text(1), "get" | "has" | "remove")
             && self.tok(2).kind == K::Lt
             && !self.tok(2).nl_before
             && self.tok(3).kind == K::Ident
             && self.tok(4).kind == K::Gt
     }
 
-    /// `<C>()` after `get`, `has` or `res`.
+    /// `<C>()` after `get`, `has`, `remove` or `res`.
     fn access_tail(&mut self) {
         self.bump(); // `<`
         self.ty();
@@ -1604,7 +1604,13 @@ impl<'a> Parser<'a> {
         while !self.at(K::RBrace) && !self.at_eof() {
             let before = self.pos;
             self.start(K::StructLitField);
-            if self.expect(K::Ident, "a field name") && self.expect(K::Colon, "`:` and a value") {
+            if self.at(K::DotDot) {
+                // update syntax: `P { x: 1.0, ..base }` (the rest of the fields come from `base`)
+                self.bump();
+                self.expr(0);
+            } else if self.expect(K::Ident, "a field name")
+                && self.expect(K::Colon, "`:` and a value")
+            {
                 self.expr(0);
             }
             self.finish();
