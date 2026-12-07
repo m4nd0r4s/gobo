@@ -197,6 +197,16 @@ fn mutate(src: &str, rng: &mut Rng) -> String {
 /// Run the whole pipeline on `src`; a panic is a bug.
 fn pipeline(src: &str) {
     let r = std::panic::catch_unwind(|| {
+        // the check that keeps going (the language server's) must survive whatever parses
+        let parsed = gobo_syntax::parse_module(src);
+        let a = gobo_core::analysis::analyze(&parsed, None, &[], true);
+        let _ = gobo_core::analysis::analyze(&parsed, None, &[], false);
+        for (sp, _) in &a.trace.exprs {
+            assert!(sp.start <= sp.end && sp.end as usize <= src.len(), "{sp:?}");
+        }
+        for d in &a.diagnostics {
+            assert!(d.span.start <= d.span.end, "{:?}", d.span);
+        }
         let _ = type_table("fuzz", src, &[]);
         if let Ok(p) = compile_source(src, &[]) {
             // a program the compiler emits must verify (the compiler and verifier agree)

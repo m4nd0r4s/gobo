@@ -55,6 +55,14 @@ impl Diagnostic {
         });
         self
     }
+    /// Attach the fix-it "change the highlighted name to `replacement`".
+    pub fn with_rename_fix(self, replacement: &str) -> Diagnostic {
+        let span = self.span;
+        self.with_fix(
+            format!("Change to `{replacement}`"),
+            vec![(span, replacement.to_string())],
+        )
+    }
     pub fn with_label(mut self, span: Span, message: impl Into<String>) -> Diagnostic {
         self.labels.push(Label {
             span,

@@ -37,12 +37,72 @@ pub fn check(module: &ast::Module, host: &[HostSig]) -> Result<Hir, Vec<Diagnost
     )
 }
 
+/// What the editor reads back from a check: the type of every expression and every local
+/// declaration of the user's code (the prelude's and the interface's bodies are not traced, their
+/// spans belong to other texts).
+#[derive(Default, Debug)]
+pub struct Trace {
+    /// `(span, type)` of every checked expression, children before parents.
+    pub exprs: Vec<(Span, Ty)>,
+    /// Every declared local: parameters, `let`, loop variables, pattern bindings, closure
+    /// parameters.
+    pub locals: Vec<TraceLocal>,
+}
+
+#[derive(Clone, Debug)]
+pub struct TraceLocal {
+    pub name: String,
+    pub span: Span,
+    pub ty: Ty,
+    pub mutable: bool,
+}
+
+/// The result of a check that keeps going: the HIR (partial when `diags` has errors) with the
+/// diagnostics and the trace.
+pub struct Checked {
+    pub hir: Hir,
+    pub diags: Vec<Diagnostic>,
+    pub trace: Trace,
+}
+
 pub fn check_with(
     module: &ast::Module,
     host: &[HostSig],
     opts: CheckOpts,
 ) -> Result<Hir, Vec<Diagnostic>> {
+    let c = check_impl(module, host, opts, false, "");
+    if c.diags.is_empty() {
+        Ok(c.hir)
+    } else {
+        Err(c.diags)
+    }
+}
+
+/// As [`check_with`], but always returns the HIR and records the [`Trace`]: what the language
+/// server uses on half-written code.
+/// `src` is the text the user's items were parsed from (fix-its read the layout around a span).
+pub fn check_traced<'a>(
+    module: &ast::Module,
+    host: &'a [HostSig],
+    opts: CheckOpts,
+    src: &'a str,
+) -> Checked {
+    check_impl(module, host, opts, true, src)
+}
+
+fn check_impl<'a>(
+    module: &ast::Module,
+    host: &'a [HostSig],
+    opts: CheckOpts,
+    trace: bool,
+    src: &'a str,
+) -> Checked {
     let mut cx = Checker {
+        src,
+        want_origin: None,
+        trace: trace.then(Trace::default),
+        tracing: false,
+        skip: std::collections::HashSet::new(),
         opts,
         defaults: Vec::new(),
         decls: Vec::new(),
@@ -84,8 +144,8 @@ pub fn check_with(
         loops: Vec::new(),
     };
     let fns = cx.run(module);
-    if cx.diags.is_empty() {
-        Ok(Hir {
+    Checked {
+        hir: Hir {
             structs: cx.structs,
             tab: cx.tab,
             strings: cx.strings,
@@ -99,9 +159,9 @@ pub fn check_with(
                 .chain(cx.host_extra.iter().cloned())
                 .collect(),
             ecs: Default::default(),
-        })
-    } else {
-        Err(cx.diags)
+        },
+        diags: cx.diags,
+        trace: cx.trace.unwrap_or_default(),
     }
 }
 
@@ -118,6 +178,16 @@ struct FnSig {
 }
 
 struct Checker<'h> {
+    /// The source text of the user's file ("" when the caller gave none).
+    src: &'h str,
+    /// Where the type a coming `coerce` expects was written (an annotation, a return type).
+    want_origin: Option<(Span, &'static str)>,
+    /// The trace being recorded (the language server asks for it).
+    trace: Option<Trace>,
+    /// Record the expressions and locals being checked now (user code, not the prelude).
+    tracing: bool,
+    /// `(name, span)` of the declarations of the prelude and the interface: not traced.
+    skip: std::collections::HashSet<(String, Span)>,
     opts: CheckOpts,
     defaults: Vec<Vec<Option<HExpr>>>,
     decls: Vec<DeclInfo>,
@@ -286,6 +356,26 @@ impl Checker<'_> {
     // ---- items --------------------------------------------------------------------------
 
     fn run(&mut self, m: &ast::Module) -> Vec<HirFn> {
+        if self.trace.is_some() {
+            // the prelude's and the interface's declarations come before the user's
+            let n = self.opts.prelude_items + self.opts.interface_items;
+            for it in m.items.iter().take(n) {
+                match it {
+                    ast::Item::Fn(f) | ast::Item::System(f) => {
+                        self.skip.insert((f.name.name.clone(), f.span));
+                    }
+                    ast::Item::Struct(s) => {
+                        self.skip.insert((s.name.name.clone(), s.span));
+                    }
+                    ast::Item::Impl(i) => {
+                        for f in &i.methods {
+                            self.skip.insert((f.name.name.clone(), f.span));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
         for it in m.items.iter().take(self.opts.prelude_items) {
             match it {
                 ast::Item::Struct(_) => self.prelude_structs += 1,
@@ -1178,6 +1268,7 @@ impl Checker<'_> {
                             if let Some(s) = suggest(n, cands) {
                                 d = d
                                     .with_help(format!("a type with a similar name exists: `{s}`"));
+                                d = d.with_rename_fix(&s);
                             }
                             self.err(d);
                             Ty::Error
@@ -1227,6 +1318,17 @@ impl Checker<'_> {
     }
 
     fn fn_body(&mut self, f: &ast::FnDecl, id: u32) -> HirFn {
+        let was = self.tracing;
+        // a generic instance is named `name<T, ..>`: its declaration is the generic's
+        let base = f.name.name.split('<').next().unwrap_or(&f.name.name);
+        let base = base.rsplit("::").next().unwrap_or(base);
+        self.tracing = self.trace.is_some() && !self.skip.contains(&(base.to_string(), f.span));
+        let h = self.fn_body_inner(f, id);
+        self.tracing = was;
+        h
+    }
+
+    fn fn_body_inner(&mut self, f: &ast::FnDecl, id: u32) -> HirFn {
         self.locals.clear();
         self.decl_spans.clear();
         self.scope.clear();
@@ -1264,7 +1366,14 @@ impl Checker<'_> {
                     .with_help("end the body with an expression (no trailing `;`) or use `return`"),
                 );
             } else if body.ty != ret {
-                self.mismatch(ret, body.ty, body.span, "function body");
+                self.want_origin = f.ret.as_ref().map(|t| (t.span, "return type"));
+                // the value is the block's tail, when it has one
+                let at = match &body.kind {
+                    HKind::Block(_, Some(tail)) => tail.span,
+                    _ => body.span,
+                };
+                self.mismatch(ret, body.ty, at, "function body");
+                self.want_origin = None;
             }
         }
         let validate_of = f
@@ -1295,8 +1404,11 @@ impl Checker<'_> {
     /// result in [`Hir::decls`] (the type table is built from it).
     fn build_decls(&mut self, decls: &[&ast::StructDecl], ids: &[Option<u32>]) {
         self.defaults = vec![Vec::new(); self.structs.len()];
+        let was = self.tracing;
         for (s, id) in decls.iter().zip(ids) {
             let Some(sid) = *id else { continue };
+            self.tracing =
+                self.trace.is_some() && !self.skip.contains(&(s.name.name.clone(), s.span));
             if !s.attrs.is_empty() {
                 let a = &s.attrs[0];
                 self.err(
@@ -1377,6 +1489,7 @@ impl Checker<'_> {
                 span: s.span,
             });
         }
+        self.tracing = was;
         for (sid, name) in std::mem::take(&mut self.pending_validators) {
             if let Some(d) = self.decls.iter_mut().find(|d| d.sid == sid) {
                 d.validator = Some(name);
@@ -1785,6 +1898,7 @@ impl Checker<'_> {
                     );
                     if let Some(s) = suggest(name, VOCAB.iter().copied()) {
                         d = d.with_help(format!("an attribute with a similar name exists: `@{s}`"));
+                        d = d.with_rename_fix(&s);
                     } else {
                         d = d.with_help(format!("the attributes are: {}", VOCAB.join(", ")));
                     }
@@ -1848,6 +1962,7 @@ impl Checker<'_> {
                     .with_help("a condition may only refer to other fields of the same type");
                     if let Some(s) = suggest(p, sibs.iter().map(|(n, _)| n.as_str())) {
                         d = d.with_help(format!("a field with a similar name exists: `{s}`"));
+                        d = d.with_rename_fix(&s);
                     }
                     self.err(d);
                     None
@@ -1934,6 +2049,16 @@ impl Checker<'_> {
         });
         self.decl_spans.push(span);
         self.scope.push((name.to_string(), id));
+        if self.tracing
+            && let Some(t) = &mut self.trace
+        {
+            t.locals.push(TraceLocal {
+                name: name.to_string(),
+                span,
+                ty,
+                mutable,
+            });
+        }
         id
     }
     /// Find a local by name. Inside a closure a name from an enclosing function is **captured**:
@@ -1975,6 +2100,66 @@ impl Checker<'_> {
 
     // ---- diagnostics helpers ------------------------------------------------------------
 
+    /// The source text of `span` (empty when the caller gave no text or the span is off).
+    fn text(&self, span: Span) -> &str {
+        self.src
+            .get(span.start as usize..span.end as usize)
+            .unwrap_or("")
+    }
+
+    /// `E0101` for a function named where a value is expected; with no parameters the fix-it is
+    /// the call.
+    fn function_not_value(&self, name: &str, span: Span) -> Diagnostic {
+        let zero = if let Some(&id) = self.fn_ids.get(name) {
+            self.fn_sigs[id as usize].params.is_empty()
+        } else {
+            self.find_host(name)
+                .is_some_and(|i| self.host_sig(i).params.is_empty())
+        };
+        let mut d = Diagnostic::error(
+            "E0101",
+            format!("`{name}` is a function, not a value"),
+            span,
+        )
+        .with_help(format!("call it: `{name}(...)`"));
+        if zero {
+            d = d.with_fix(
+                format!("Did you mean `{name}()`?"),
+                vec![(Span::new(span.end, span.end), "()".to_string())],
+            );
+        }
+        d
+    }
+
+    /// Fix-its that convert `span` (an `int` or a `float`) with `as float` or `as int`.
+    fn cast_fix(&self, span: Span, to: &str) -> Option<crate::Fix> {
+        let t = self.text(span);
+        if t.is_empty() {
+            return None;
+        }
+        if to == "float" && t.bytes().all(|b| b.is_ascii_digit()) {
+            return Some(crate::Fix {
+                title: format!("Write it as `{t}.0`"),
+                edits: vec![(Span::new(span.end, span.end), ".0".to_string())],
+            });
+        }
+        let simple = t
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':'));
+        let edits = if simple {
+            vec![(Span::new(span.end, span.end), format!(" as {to}"))]
+        } else {
+            vec![
+                (Span::new(span.start, span.start), "(".to_string()),
+                (Span::new(span.end, span.end), format!(") as {to}")),
+            ]
+        };
+        Some(crate::Fix {
+            title: format!("Convert with `as {to}`"),
+            edits,
+        })
+    }
+
     fn mismatch(&mut self, want: Ty, got: Ty, span: Span, what: &str) {
         let (w, g) = (self.ty_name(want), self.ty_name(got));
         let mut d = Diagnostic::error(
@@ -1983,13 +2168,24 @@ impl Checker<'_> {
             span,
         )
         .with_label(span, format!("this {what} has type `{g}`"));
+        // where the expected type came from, when the caller knows
+        if let Some((at, why)) = self.want_origin.take() {
+            d = d.with_label(at, format!("expected `{w}` because of this {why}"));
+        }
         match (want, got) {
             (Ty::Float, Ty::Int) => {
-                d = d
-                    .with_help("convert with `as float`, or write the literal with a decimal point")
+                d = d.with_help(
+                    "convert with `as float`, or write the literal with a decimal point",
+                );
+                if let Some(f) = self.cast_fix(span, "float") {
+                    d.fixes.push(f);
+                }
             }
             (Ty::Int, Ty::Float) => {
-                d = d.with_help("convert with `as int` (it truncates toward zero)")
+                d = d.with_help("convert with `as int` (it truncates toward zero)");
+                if let Some(f) = self.cast_fix(span, "int") {
+                    d.fixes.push(f);
+                }
             }
             _ => {}
         }
@@ -2026,7 +2222,12 @@ impl Checker<'_> {
                     let ann = l.ty.as_ref().map(|t| self.resolve_type(t));
                     let init = self.expr(&l.init, ann);
                     let init = match ann {
-                        Some(t) => self.coerce(init, t, "initializer"),
+                        Some(t) => {
+                            self.want_origin = l.ty.as_ref().map(|a| (a.span, "type annotation"));
+                            let r = self.coerce(init, t, "initializer");
+                            self.want_origin = None;
+                            r
+                        }
                         None => init,
                     };
                     let ty = ann.unwrap_or(init.ty);
@@ -2068,6 +2269,11 @@ impl Checker<'_> {
         self.depth += 1;
         let r = gobo_syntax::stack::segmented(self.depth, self, |s| s.expr_impl(e, expect));
         self.depth -= 1;
+        if self.tracing
+            && let Some(t) = &mut self.trace
+        {
+            t.exprs.push((e.span, r.ty));
+        }
         r
     }
 
@@ -2087,11 +2293,16 @@ impl Checker<'_> {
             ExprKind::Path(name) if name.contains("::") => match self.path_value(name, span) {
                 Some(h) => h,
                 None => {
-                    self.err(Diagnostic::error(
-                        "E0101",
-                        format!("cannot find `{name}` in this scope"),
-                        span,
-                    ));
+                    if self.fn_ids.contains_key(name) || self.find_host(name).is_some() {
+                        let d = self.function_not_value(name, span);
+                        self.err(d);
+                    } else {
+                        self.err(Diagnostic::error(
+                            "E0101",
+                            format!("cannot find `{name}` in this scope"),
+                            span,
+                        ));
+                    }
                     hx(Ty::Error, HKind::Error, span)
                 }
             },
@@ -2119,14 +2330,8 @@ impl Checker<'_> {
                 },
                 None => {
                     if self.fn_ids.contains_key(name) || self.find_host(name).is_some() {
-                        self.err(
-                            Diagnostic::error(
-                                "E0101",
-                                format!("`{name}` is a function, not a value"),
-                                span,
-                            )
-                            .with_help(format!("call it: `{name}(...)`")),
-                        );
+                        let d = self.function_not_value(name, span);
+                        self.err(d);
                     } else {
                         let mut d = Diagnostic::error(
                             "E0101",
@@ -2135,6 +2340,7 @@ impl Checker<'_> {
                         );
                         if let Some(s) = suggest(name, self.scope.iter().map(|(n, _)| n.as_str())) {
                             d = d.with_help(format!("a local with a similar name exists: `{s}`"));
+                            d = d.with_rename_fix(&s);
                         }
                         self.err(d);
                     }
@@ -2968,6 +3174,7 @@ impl Checker<'_> {
                     );
                     if let Some(s) = suggest(name, self.scope.iter().map(|(n, _)| n.as_str())) {
                         d = d.with_help(format!("a local with a similar name exists: `{s}`"));
+                        d = d.with_rename_fix(&s);
                     }
                     self.err(d);
                     return None;
@@ -3096,6 +3303,7 @@ impl Checker<'_> {
                         .map(|f| f.name.as_str()),
                 ) {
                     d = d.with_help(format!("a field with a similar name exists: `{s}`"));
+                    d = d.with_rename_fix(&s);
                 }
             }
             Ty::Vec3 => d = d.with_help("`Vec3` has the fields `x`, `y` and `z`"),
@@ -3252,6 +3460,7 @@ impl Checker<'_> {
             );
             if let Some(s) = suggest(&name.name, self.struct_ids.keys().map(String::as_str)) {
                 d = d.with_help(format!("a struct with a similar name exists: `{s}`"));
+                d = d.with_rename_fix(&s);
             }
             self.err(d);
             return hx(Ty::Error, HKind::Error, span);
@@ -3282,6 +3491,7 @@ impl Checker<'_> {
                         suggest(&fname.name, info.fields.iter().map(|f| f.name.as_str()))
                     {
                         d = d.with_help(format!("a field with a similar name exists: `{s}`"));
+                        d = d.with_rename_fix(&s);
                     }
                     self.err(d);
                     self.expr(fval, None);
@@ -3724,6 +3934,7 @@ impl Checker<'_> {
                 );
                 if let Some(s) = suggest(name, cands.iter().map(String::as_str)) {
                     d = d.with_help(format!("a function with a similar name exists: `{s}`"));
+                    d = d.with_rename_fix(&s);
                 }
                 self.err(d);
                 for a in args {

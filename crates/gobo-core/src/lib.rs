@@ -3,6 +3,7 @@
 //! `unsafe` is confined to [`vm`]; everything else is `deny(unsafe_code)`.
 #![deny(unsafe_code)]
 
+pub mod analysis;
 pub mod bytecode;
 pub mod check;
 pub mod compile;
@@ -20,6 +21,7 @@ pub mod verify;
 pub mod vm;
 
 pub use gobo_syntax as syntax;
+pub use gobo_syntax::Fix;
 use gobo_syntax::{Diagnostic, Severity};
 use ty::HostSig;
 
@@ -240,7 +242,7 @@ fn first_where<T>(xs: [T], pred: fn(T) -> bool) -> T? {
 "#;
 
 /// The prelude's items followed by the user's, and how many items the prelude contributes.
-fn with_prelude(user: &gobo_syntax::ast::Module) -> (gobo_syntax::ast::Module, usize) {
+pub(crate) fn with_prelude(user: &gobo_syntax::ast::Module) -> (gobo_syntax::ast::Module, usize) {
     static PRELUDE_AST: std::sync::OnceLock<gobo_syntax::ast::Module> = std::sync::OnceLock::new();
     let p = PRELUDE_AST.get_or_init(|| {
         let parsed = gobo_syntax::parse_module(PRELUDE);
@@ -256,7 +258,7 @@ fn with_prelude(user: &gobo_syntax::ast::Module) -> (gobo_syntax::ast::Module, u
     (gobo_syntax::ast::Module { items }, n)
 }
 
-fn parse_errors(parsed: &gobo_syntax::Parsed) -> bool {
+pub(crate) fn parse_errors(parsed: &gobo_syntax::Parsed) -> bool {
     parsed
         .diagnostics
         .iter()

@@ -272,10 +272,57 @@ pub fn analyze(hir: &mut Hir, info: &EcsInfo) -> Vec<Diagnostic> {
         } else {
             "hooks run to completion in one frame: start a coroutine instead (`coro run()` runs after `on start` and may `wait`)"
         };
-        diags.push(
-            Diagnostic::error("E0230", format!("{what} cannot wait: {culprit}"), span)
-                .with_help(help),
-        );
+        let mut d = Diagnostic::error("E0230", format!("{what} cannot wait: {culprit}"), span)
+            .with_help(help);
+        // the call chain, one label per hop (the related locations of the editor): the hook
+        // calls `a`; `a` calls `b`; `b` suspends here
+        if facts[i].direct.is_none() {
+            let name_of = |c: FnId| {
+                let n = hir.fns.get(c as usize).map_or("?", |g| g.name.as_str());
+                n.rsplit("::").next().unwrap_or(n).to_string()
+            };
+            let user = |c: FnId| (c as usize) >= hir.prelude_fns && (c as usize) < hir.fns.len();
+            let first = facts[i]
+                .calls
+                .iter()
+                .find(|(c, _)| yields.get(*c as usize).copied().unwrap_or(false))
+                .map(|(c, _)| *c);
+            let mut seen = HashSet::new();
+            let mut cur = first;
+            while let Some(c) = cur {
+                if !seen.insert(c) || !user(c) {
+                    break;
+                }
+                let me = name_of(c);
+                if let Some((sp, what)) = facts[c as usize].direct {
+                    d = d.with_label(sp, format!("`{me}` suspends here (`{what}`)"));
+                    break;
+                }
+                let next = facts[c as usize]
+                    .calls
+                    .iter()
+                    .find(|(n, _)| yields.get(*n as usize).copied().unwrap_or(false))
+                    .copied();
+                match next {
+                    Some((n, sp)) => {
+                        d = d.with_label(
+                            sp,
+                            format!("`{me}` calls `{}`, which can suspend", name_of(n)),
+                        );
+                        cur = Some(n);
+                    }
+                    None => {
+                        // declared `coro` without a suspension of its own
+                        d = d.with_label(
+                            hir.fns[c as usize].span,
+                            format!("`{me}` is declared `coro`"),
+                        );
+                        break;
+                    }
+                }
+            }
+        }
+        diags.push(d);
     }
     for (f, y) in hir.fns.iter_mut().zip(yields) {
         f.may_yield = y;

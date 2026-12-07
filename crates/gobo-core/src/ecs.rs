@@ -385,6 +385,8 @@ struct Subst {
     scopes: Vec<HashSet<String>>,
     /// `Some(requires_transform)` inside a behaviour: `self.entity.pos` is rewritten.
     entity_props: Option<bool>,
+    /// Where and what to insert to add `requires Transform` to the behaviour (the fix-it).
+    requires_fix: Option<(Span, String)>,
     errors: Vec<Diagnostic>,
     /// The behaviour's methods (those with a `self`, and every `coro`): a bare call `chase(p)`
     /// inside the behaviour means `self.chase(p)`.
@@ -799,6 +801,14 @@ impl Subst {
                 )
                 .with_help("add `requires Transform` to the behaviour, then use `self.transform` or `self.entity.pos`"),
             );
+            if let Some((at, text)) = self.requires_fix.clone()
+                && let Some(d) = self.errors.last_mut()
+            {
+                d.fixes.push(crate::Fix {
+                    title: "Add `requires Transform`".to_string(),
+                    edits: vec![(Span::new(at.end, at.end), text)],
+                });
+            }
             return;
         }
         let tr = field(path("self", span), "transform", span);
@@ -1111,7 +1121,13 @@ impl Pass {
             .filter(|f| f.coro || f.params.iter().any(|p| p.name.name == "self"))
             .map(|f| f.name.name.clone())
             .collect();
+        // `requires Transform` goes after the name, or joins the list
+        let requires_fix = match b.requires.last() {
+            Some(r) => (r.span, ", Transform".to_string()),
+            None => (b.name.span, " requires Transform".to_string()),
+        };
         let new_subst = |map: &HashMap<String, Expr>| Subst {
+            requires_fix: Some(requires_fix.clone()),
             map: map.clone(),
             scopes: Vec::new(),
             entity_props: Some(has_transform),
@@ -2078,6 +2094,7 @@ impl Pass {
                 .map(|(k, (v, _))| (v.name.clone(), cell(k)))
                 .collect(),
             scopes: Vec::new(),
+            requires_fix: None,
             entity_props: None,
             errors: Vec::new(),
             methods: HashSet::new(),

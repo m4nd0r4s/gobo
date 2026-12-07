@@ -39,6 +39,11 @@ impl Checker<'_> {
                         .map(|v| v.name.as_str()),
                 ) {
                     d = d.with_help(format!("a variant with a similar name exists: `{s}`"));
+                    // the variant name is the tail of the written path
+                    if d.span.len() as usize >= v_name.len() {
+                        let sp = Span::new(d.span.end - v_name.len() as u32, d.span.end);
+                        d = d.with_fix(format!("Change to `{s}`"), vec![(sp, s.clone())]);
+                    }
                 }
                 self.err(d);
                 Err(())
@@ -635,6 +640,11 @@ impl Checker<'_> {
                             .map(|v| v.name.as_str()),
                     ) {
                         d = d.with_help(format!("a variant with a similar name exists: `{s}`"));
+                        // the variant name is the tail of the written path
+                        if d.span.len() as usize >= path.len() {
+                            let sp = Span::new(d.span.end - path.len() as u32, d.span.end);
+                            d = d.with_fix(format!("Change to `{s}`"), vec![(sp, s.clone())]);
+                        }
                     }
                     self.err(d);
                     None
@@ -845,6 +855,38 @@ impl Checker<'_> {
 
     // ---- match --------------------------------------------------------------------------
 
+    /// The fix-it for a missing case: a new arm after the last one, in the layout of the last.
+    fn missing_arm_fix(&self, case: &str, arms: &[ast::MatchArm]) -> Option<crate::Fix> {
+        let last = arms.last()?;
+        let at = last.span.end as usize;
+        let before = self.src.get(..at)?;
+        // a trailing comma may sit inside or just after the arm
+        let after = self.src.get(at..)?;
+        let skipped = after.len() - after.trim_start_matches([' ', '\t']).len();
+        let (insert_at, comma) = if before.ends_with(',') {
+            (at, false)
+        } else if after[skipped..].starts_with(',') {
+            (at + skipped + 1, false)
+        } else {
+            (at, true)
+        };
+        let line_start = self.src[..last.span.start as usize]
+            .rfind('\n')
+            .map_or(0, |i| i + 1);
+        let indent: String = self.src[line_start..]
+            .chars()
+            .take_while(|c| *c == ' ' || *c == '\t')
+            .collect();
+        let text = format!(
+            "{}\n{indent}{case} => fail(\"not handled\"),",
+            if comma { "," } else { "" }
+        );
+        Some(crate::Fix {
+            title: format!("Add the missing arm `{case}`"),
+            edits: vec![(Span::new(insert_at as u32, insert_at as u32), text)],
+        })
+    }
+
     pub(super) fn match_expr(
         &mut self,
         scrut: &ast::Expr,
@@ -927,14 +969,18 @@ impl Checker<'_> {
             }
             match exhaust::check_exhaustive(&tys, sty, &prior) {
                 Outcome::Exhaustive => {}
-                Outcome::Missing(w) => diags.push(
-                    Diagnostic::error(
+                Outcome::Missing(w) => {
+                    let mut d = Diagnostic::error(
                         "E0180",
                         format!("non-exhaustive `match`: `{w}` is not covered"),
                         scrut.span,
                     )
-                    .with_help("add an arm for it, or a catch-all `_ => ..`"),
-                ),
+                    .with_help("add an arm for it, or a catch-all `_ => ..`");
+                    if let Some(f) = self.missing_arm_fix(&w, arms) {
+                        d.fixes.push(f);
+                    }
+                    diags.push(d);
+                }
                 Outcome::TooComplex => diags.push(
                     Diagnostic::error(
                         "E0180",

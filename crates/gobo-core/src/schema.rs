@@ -226,6 +226,66 @@ pub struct TypeTable {
     pub fns: Vec<FnDesc>,
 }
 
+/// The unit quaternion `[x, y, z, w]` for Euler angles in **degrees** about X (pitch), Y (yaw)
+/// and Z (roll), applied in Bevy's default `EulerRot::YXZ` order (yaw, then pitch, then roll):
+/// the three degree fields of the Details panel.
+pub fn quat_from_euler_deg(x: f64, y: f64, z: f64) -> [f64; 4] {
+    let (sx, cx) = (x.to_radians() * 0.5).sin_cos();
+    let (sy, cy) = (y.to_radians() * 0.5).sin_cos();
+    let (sz, cz) = (z.to_radians() * 0.5).sin_cos();
+    let mul = |a: [f64; 4], b: [f64; 4]| {
+        [
+            a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+            a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+            a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+            a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+        ]
+    };
+    mul(
+        mul([0.0, sy, 0.0, cy], [sx, 0.0, 0.0, cx]),
+        [0.0, 0.0, sz, cz],
+    )
+}
+
+/// The Euler angles in degrees `[x, y, z]` (pitch, yaw, roll) of a quaternion `[x, y, z, w]`,
+/// the inverse of [`quat_from_euler_deg`] (the quaternion is normalised first; at the poles,
+/// pitch of +-90 degrees, roll is reported as 0).
+pub fn quat_to_euler_deg(q: [f64; 4]) -> [f64; 3] {
+    let n = q.iter().map(|v| v * v).sum::<f64>().sqrt();
+    let [x, y, z, w] = if n > 0.0 {
+        [q[0] / n, q[1] / n, q[2] / n, q[3] / n]
+    } else {
+        [0.0, 0.0, 0.0, 1.0]
+    };
+    let r02 = 2.0 * (x * z + y * w);
+    let r10 = 2.0 * (x * y + z * w);
+    let r11 = 1.0 - 2.0 * (x * x + z * z);
+    let r12 = 2.0 * (y * z - x * w);
+    let r20 = 2.0 * (x * z - y * w);
+    let r22 = 1.0 - 2.0 * (x * x + y * y);
+    let pitch = (-r12).clamp(-1.0, 1.0).asin();
+    let (yaw, roll) = if r12.abs() < 0.999_999_9 {
+        (r02.atan2(r22), r10.atan2(r11))
+    } else {
+        ((-r20).atan2(1.0 - 2.0 * (y * y + z * z)), 0.0)
+    };
+    [pitch.to_degrees(), yaw.to_degrees(), roll.to_degrees()]
+}
+
+impl Value {
+    /// A `Quat` as the Euler angles the Details panel shows, in degrees `[x, y, z]`.
+    pub fn quat_euler_deg(&self) -> Option<[f64; 3]> {
+        match self {
+            Value::Vec(v) if v.len() == 4 => Some(quat_to_euler_deg([v[0], v[1], v[2], v[3]])),
+            _ => None,
+        }
+    }
+    /// The `Quat` value for Euler angles in degrees (a field edited as three numbers).
+    pub fn quat_from_euler_deg(x: f64, y: f64, z: f64) -> Value {
+        Value::Vec(quat_from_euler_deg(x, y, z).to_vec())
+    }
+}
+
 /// Build the type table of `src` without compiling or running anything.
 pub fn type_table(module: &str, src: &str, host: &[HostSig]) -> Result<TypeTable, Vec<Diagnostic>> {
     let hir = crate::check_decls(src, host)?;
@@ -1648,6 +1708,12 @@ impl RonParser<'_> {
             },
             TypeRef::Vec2 => Value::Vec(self.numbers(2)?),
             TypeRef::Vec3 => Value::Vec(self.numbers(3)?),
+            // a rotation may be written as Euler angles in degrees: `Euler(0, 90, 0)`
+            TypeRef::Quat if matches!(self.peek(), Some(Tok::Ident(i)) if i == "Euler") => {
+                self.at += 1;
+                let e = self.numbers(3)?;
+                Value::quat_from_euler_deg(e[0], e[1], e[2])
+            }
             TypeRef::Vec4 | TypeRef::Quat => Value::Vec(self.numbers(4)?),
             TypeRef::Color => match self.peek().cloned() {
                 Some(Tok::Ident(i)) if i == "Rgba" || i == "Srgb" => {
