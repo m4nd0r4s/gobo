@@ -373,6 +373,7 @@ pub struct GoboRuntime {
     /// Names of the codecs the host registered (their `.goboi` is part of the interface).
     host_codecs: Vec<String>,
     extra_interface: String,
+    extra_modules: Vec<(&'static str, Vec<gobo::HostFnDesc>)>,
     behaviour_cids: HashMap<String, ComponentId>,
     by_component: HashMap<ComponentId, String>,
     script_comps: HashMap<String, (ComponentId, Vec<String>)>,
@@ -446,6 +447,7 @@ impl GoboRuntime {
             codec_ix: HashMap::new(),
             host_codecs: Vec::new(),
             extra_interface: String::new(),
+            extra_modules: Vec::new(),
             behaviour_cids: HashMap::new(),
             by_component: HashMap::new(),
             script_comps: HashMap::new(),
@@ -482,6 +484,12 @@ impl GoboRuntime {
     pub fn add_interface(&mut self, text: &str) {
         self.extra_interface.push_str(text);
         self.extra_interface.push('\n');
+    }
+
+    /// A host module of the game's own (written with `#[gobo::module(ctx = HostCtx)]`), for
+    /// scripts loaded afterwards.
+    pub fn add_module(&mut self, m: gobo::Module<HostCtx>) {
+        self.extra_modules.push((m.name, m.fns));
     }
 
     /// Queue a script version; the next script stage applies it first.
@@ -531,12 +539,15 @@ impl GoboRuntime {
     }
 
     fn engine(&self) -> Engine<HostCtx> {
-        Engine::<HostCtx>::new()
+        let mut e = Engine::<HostCtx>::new()
             .interface(&self.interface())
             .module(EntityApi::module())
             .module(TimeApi::module())
-            .module(LogApi::module())
-            .ecs_hooks(fetch, commit, command)
+            .module(LogApi::module());
+        for (name, fns) in &self.extra_modules {
+            e = e.module(gobo::Module::new(name, fns.clone()));
+        }
+        e.ecs_hooks(fetch, commit, command)
             .limits(self.limits)
             .dispatch(self.dispatch)
     }

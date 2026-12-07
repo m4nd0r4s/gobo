@@ -17,8 +17,9 @@ pub struct HostCtx {
 }
 
 impl HostCtx {
+    /// The world a host function works on, borrowed for the duration of the call.
     #[allow(clippy::mut_from_ref)]
-    fn world(&self) -> &mut World {
+    pub fn world(&self) -> &mut World {
         // SAFETY: the stage creates the context from a live `&mut World` and does not touch the
         // world while the VM runs
         unsafe { &mut *self.world }

@@ -737,6 +737,8 @@ version = "0.0.0"
 dependencies = [
  "bevy",
  "bevy_gobo",
+ "gobo",
+ "gobo-core",
  "mlua",
  "rhai",
 ]
