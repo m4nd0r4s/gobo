@@ -14,6 +14,7 @@ pub mod ecs;
 pub mod exhaust;
 pub mod hir;
 pub mod log;
+pub mod project;
 pub mod repl;
 pub mod schema;
 pub mod sugar;
@@ -24,7 +25,7 @@ pub mod vm;
 
 pub use gobo_syntax as syntax;
 pub use gobo_syntax::Fix;
-use gobo_syntax::{Diagnostic, Severity};
+use gobo_syntax::{Diagnostic, Severity, Span};
 use ty::HostSig;
 
 /// The standard prelude, written in Gobo and compiled with every module: the `Problem` type and
@@ -366,7 +367,6 @@ pub fn check_source_assets(
     if parse_errors(&parsed) {
         return Err(parsed.diagnostics);
     }
-    let (mut module, prelude_items) = with_prelude(&parsed.module);
     let mut iface = builtin_interface_items();
     if let Some(i) = interface {
         let ip = gobo_syntax::parse_interface(i);
@@ -375,12 +375,27 @@ pub fn check_source_assets(
         }
         iface.extend(ip.module.items);
     }
+    check_user_module(parsed.module, src.len() as u32, iface, host, bodies, assets)
+}
+
+/// The rest of the front end for a user module (one file, or the linked files of a project) and
+/// the interface items (builtins first): the prelude and the interface go in front, `use asset`
+/// expands (generated text goes past `src_len`), the sugar and ECS passes desugar, the checker runs.
+pub(crate) fn check_user_module(
+    user_module: gobo_syntax::ast::Module,
+    src_len: u32,
+    iface: Vec<gobo_syntax::ast::Item>,
+    host: &[HostSig],
+    bodies: bool,
+    assets: Option<&dyn assets::AssetSchemaProvider>,
+) -> Result<hir::Hir, Vec<Diagnostic>> {
+    let (mut module, prelude_items) = with_prelude(&user_module);
     let mut interface_items = iface.len();
     let user: Vec<_> = module.items.split_off(prelude_items);
     module.items.extend(iface);
     module.items.extend(user);
     // `use asset "path" as name` becomes the structs of the asset's schema
-    let ex = assets::expand(&mut module, src.len() as u32, assets);
+    let ex = assets::expand(&mut module, src_len, assets);
     if ex
         .diags
         .iter()
@@ -430,6 +445,161 @@ pub fn check_source_assets(
     hir.ecs = ds.info;
     hir.asset_deps = ex.deps;
     Ok(hir)
+}
+
+/// The prelude parsed once.
+pub fn prelude_module() -> &'static gobo_syntax::ast::Module {
+    static PRELUDE_AST: std::sync::OnceLock<gobo_syntax::ast::Module> = std::sync::OnceLock::new();
+    PRELUDE_AST.get_or_init(|| gobo_syntax::parse_module(PRELUDE).module)
+}
+
+/// A project parsed and linked: the files as one module whose spans index the map's text.
+pub struct LinkedProject {
+    pub map: gobo_syntax::SourceMap,
+    /// The user's items of every file, renamed `module::Name` and with spans in `map`.
+    pub module: gobo_syntax::ast::Module,
+    /// Lexer, parser, lowering and linking diagnostics (spans in `map`), in file order.
+    pub diagnostics: Vec<Diagnostic>,
+    /// Names a file used that another file declares (see [`project::attach_hints`]).
+    pub hints: Vec<project::Hint>,
+    /// `module -> item names`.
+    pub items: std::collections::BTreeMap<String, Vec<String>>,
+}
+
+impl LinkedProject {
+    pub fn has_errors(&self) -> bool {
+        self.diagnostics
+            .iter()
+            .any(|d| d.severity == Severity::Error)
+    }
+}
+
+/// Parse every file and link them (see [`project`]). `interface` is the host's items (without the
+/// builtins): their names are reserved.
+pub fn link_project(
+    sources: &[project::ProjectSource],
+    interface: &[gobo_syntax::ast::Item],
+) -> LinkedProject {
+    let mut map = gobo_syntax::SourceMap::default();
+    let mut parsed = Vec::new();
+    let mut diagnostics = Vec::new();
+    let mut seen: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for (i, s) in sources.iter().enumerate() {
+        let base = map.text().len() as u32;
+        map.push(&s.path, &s.module, &s.text);
+        let p = gobo_syntax::parse_module(&s.text);
+        for mut d in p.diagnostics.iter().cloned() {
+            d.shift(base);
+            diagnostics.push(d);
+        }
+        if !s.module.is_empty() && seen.insert(&s.module, i).is_some() {
+            diagnostics.push(
+                Diagnostic::error(
+                    "E0255",
+                    format!("two files define the module `{}`", s.module),
+                    Span::new(base, base),
+                )
+                .with_help("a module is named by its path under the script root"),
+            );
+        }
+        parsed.push((p, base));
+    }
+    let mut iface = builtin_interface_items();
+    iface.extend(interface.iter().cloned());
+    let reserved = project::reserved_names(prelude_module(), &iface);
+    let inputs: Vec<project::FileInput<'_>> = sources
+        .iter()
+        .zip(&parsed)
+        .map(|(s, (p, base))| project::FileInput {
+            module: &s.module,
+            ast: &p.module,
+            base: *base,
+        })
+        .collect();
+    let linked = project::link(&inputs, &reserved);
+    diagnostics.extend(linked.diags);
+    LinkedProject {
+        map,
+        module: linked.module,
+        diagnostics,
+        hints: linked.hints,
+        items: linked.items,
+    }
+}
+
+/// A failed project compile: the diagnostics and the map to render them against.
+#[derive(Debug)]
+pub struct ProjectError {
+    pub map: gobo_syntax::SourceMap,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+impl ProjectError {
+    pub fn render(&self) -> String {
+        self.map.render_all(&self.diagnostics)
+    }
+}
+
+/// Parse, link and check a project (no code generation). `interface` is the host's `.goboi` text.
+pub fn check_project(
+    sources: &[project::ProjectSource],
+    interface: Option<&str>,
+    host: &[HostSig],
+    bodies: bool,
+    assets: Option<&dyn assets::AssetSchemaProvider>,
+) -> Result<(hir::Hir, gobo_syntax::SourceMap), ProjectError> {
+    let mut iface_items = Vec::new();
+    let mut early = Vec::new();
+    if let Some(i) = interface {
+        let ip = gobo_syntax::parse_interface(i);
+        if parse_errors(&ip) {
+            early = ip.diagnostics.clone();
+        }
+        iface_items = ip.module.items;
+    }
+    let mut lp = link_project(sources, &iface_items);
+    if !early.is_empty() || lp.has_errors() {
+        let mut d = early;
+        d.extend(lp.diagnostics);
+        return Err(ProjectError {
+            map: lp.map,
+            diagnostics: d,
+        });
+    }
+    let mut iface = builtin_interface_items();
+    iface.extend(iface_items);
+    let len = lp.map.text().len() as u32;
+    match check_user_module(
+        std::mem::take(&mut lp.module),
+        len,
+        iface,
+        host,
+        bodies,
+        assets,
+    ) {
+        Ok(h) => Ok((h, lp.map)),
+        Err(mut d) => {
+            project::attach_hints(&mut d, &lp.hints);
+            Err(ProjectError {
+                map: lp.map,
+                diagnostics: d,
+            })
+        }
+    }
+}
+
+/// Compile a project against the host's interface (the multi-file [`compile_with_assets`]).
+pub fn compile_project(
+    sources: &[project::ProjectSource],
+    interface: Option<&str>,
+    host: &[HostSig],
+    assets: Option<&dyn assets::AssetSchemaProvider>,
+) -> Result<(bytecode::Program, gobo_syntax::SourceMap), ProjectError> {
+    let (hir, map) = check_project(sources, interface, host, true, assets)?;
+    match compile::compile_with(&hir, compile::Options::default()) {
+        Ok(p) => Ok((p, map)),
+        Err(diagnostics) => Err(ProjectError { map, diagnostics }),
+    }
 }
 
 /// Check declarations only (types, defaults, attributes, signatures): what the type table needs.

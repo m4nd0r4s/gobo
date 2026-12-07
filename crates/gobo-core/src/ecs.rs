@@ -840,6 +840,8 @@ struct Pass {
     components: HashSet<String>,
     events: HashSet<String>,
     messages: HashSet<String>,
+    /// Every type the program declares (structs, enums, components, ..), prelude and host included.
+    types: HashSet<String>,
     /// Items synthesized for the host interface (module marker, fetch/commit/removed).
     host_items: Vec<Item>,
     extra_structs: Vec<Item>,
@@ -871,6 +873,7 @@ pub fn desugar(module: Module, skip: usize) -> Desugared {
         components: HashSet::new(),
         events: HashSet::new(),
         messages: HashSet::new(),
+        types: HashSet::new(),
         host_items: Vec::new(),
         extra_structs: Vec::new(),
         cur_system: String::new(),
@@ -880,6 +883,23 @@ pub fn desugar(module: Module, skip: usize) -> Desugared {
         cmds: HashSet::new(),
         n_access: 0,
     };
+    for it in &module.items {
+        match it {
+            Item::Struct(d) => {
+                p.types.insert(d.name.name.clone());
+            }
+            Item::Ecs(d) => {
+                p.types.insert(d.decl.name.name.clone());
+            }
+            Item::Enum(d) => {
+                p.types.insert(d.name.name.clone());
+            }
+            Item::Behaviour(d) => {
+                p.types.insert(d.name.name.clone());
+            }
+            _ => {}
+        }
+    }
     // 1. the names of the ECS types
     for it in module.items.iter().skip(skip) {
         match it {
@@ -985,6 +1005,32 @@ pub fn desugar(module: Module, skip: usize) -> Desugared {
 }
 
 impl Pass {
+    /// `name` is not a component (or resource) where one is needed. When no type of that name is
+    /// declared anywhere, say so (with a spelling suggestion; the project linker adds "declared in
+    /// `bullets`: add `use bullets::Bullet`"); otherwise `fallback` explains the role.
+    fn not_a_component(&mut self, name: &str, span: Span, fallback: &str, help: &str) {
+        const BUILTIN: &[&str] = &[
+            "int", "float", "bool", "string", "Vec3", "Entity", "Option", "Set", "Map",
+        ];
+        if !name.is_empty() && !self.types.contains(name) && !BUILTIN.contains(&name) {
+            let mut d = Diagnostic::error(
+                "E0122",
+                format!("cannot find type `{name}` in this scope"),
+                span,
+            );
+            let cands = self.components.iter().map(String::as_str);
+            if let Some(s) = crate::check::suggest_name(name, cands) {
+                d = d.with_help(format!("a component with a similar name exists: `{s}`"));
+                d = d.with_rename_fix(&s);
+            } else if !help.is_empty() {
+                d = d.with_help(help.to_string());
+            }
+            self.diags.push(d);
+        } else {
+            self.err("E0222", fallback, span, help);
+        }
+    }
+
     fn err(&mut self, code: &'static str, msg: impl Into<String>, span: Span, help: &str) {
         let d = Diagnostic::error(code, msg, span);
         self.diags.push(if help.is_empty() {
@@ -1615,10 +1661,10 @@ impl Pass {
             ExprKind::Removed(t) if self.in_system => {
                 let comp = type_name(t).unwrap_or("").to_string();
                 if !self.components.contains(&comp) {
-                    self.err(
-                        "E0222",
-                        format!("`{comp}` is not a component"),
+                    self.not_a_component(
+                        &comp,
                         t.span,
+                        &format!("`{comp}` is not a component"),
                         "`removed<C>()` takes a component type",
                     );
                     e.kind = ExprKind::Error;
@@ -1670,7 +1716,7 @@ impl Pass {
                 AccessOp::Res => "declare it with `resource Name { .. }`",
                 _ => "declare it with `component`, or have the host declare it in its interface",
             };
-            self.err("E0222", format!("`{tname}` is not a {what}"), ty.span, help);
+            self.not_a_component(&tname, ty.span, &format!("`{tname}` is not a {what}"), help);
             return;
         };
         let id = int(base_id + idx as i64, span);
@@ -1957,10 +2003,17 @@ impl Pass {
                     )
                 }
                 _ => {
-                    self.err(
-                        "E0222",
+                    // `Option<X>` points at `X`
+                    let (n, at) = match &it.ty.kind {
+                        TypeKind::Generic(g, args) if g == "Option" && args.len() == 1 => {
+                            (type_name(&args[0]).unwrap_or(""), args[0].span)
+                        }
+                        _ => (type_name(&it.ty).unwrap_or(""), it.ty.span),
+                    };
+                    self.not_a_component(
+                        n,
+                        at,
                         "a query item is `Entity`, a component, or `Option<Component>`",
-                        it.ty.span,
                         "write `query<mut Health, Entity, Option<Regen>>`",
                     );
                     ok = false;
@@ -2003,8 +2056,13 @@ impl Pass {
             for t in &f.types {
                 match type_name(t) {
                     Some(n) if self.components.contains(n) => names.push(n.to_string()),
-                    _ => {
-                        self.err("E0222", "a filter takes component types", t.span, "");
+                    n => {
+                        self.not_a_component(
+                            n.unwrap_or(""),
+                            t.span,
+                            "a filter takes component types",
+                            "",
+                        );
                         ok = false;
                     }
                 }

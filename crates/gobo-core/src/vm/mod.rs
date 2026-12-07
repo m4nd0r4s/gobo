@@ -254,9 +254,8 @@ pub(crate) struct LogState {
     /// `LogGate` skips a level below this one (`LogLevel as u8`).
     pub(crate) min: u8,
     sink: Box<dyn LogSink>,
-    file: Arc<str>,
-    text: Option<Arc<str>>,
-    line_starts: Vec<u32>,
+    /// Where a script offset is (file, line, column): the program's sources.
+    map: Option<Arc<gobo_syntax::SourceMap>>,
 }
 
 impl LogState {
@@ -264,9 +263,7 @@ impl LogState {
         LogState {
             min: LogLevel::Info as u8,
             sink: Box::new(TerminalSink),
-            file: Arc::from(""),
-            text: None,
-            line_starts: Vec::new(),
+            map: None,
         }
     }
 }
@@ -330,6 +327,11 @@ impl ScriptError {
         }
     }
     pub fn render(&self, file: &str, src: &str) -> String {
+        self.render_map(&gobo_syntax::SourceMap::single(file, src))
+    }
+
+    /// As [`ScriptError::render`], naming the file each frame is in.
+    pub fn render_map(&self, map: &gobo_syntax::SourceMap) -> String {
         use std::fmt::Write;
         let mut s = String::new();
         match &self.kind {
@@ -348,7 +350,7 @@ impl ScriptError {
             }
         }
         for fr in &self.frames {
-            let (l, c) = gobo_syntax::diag::line_col(src, fr.offset);
+            let (file, l, c) = map.line_col(fr.offset);
             let _ = writeln!(s, "  at {} ({file}:{l}:{c})", fr.func);
         }
         s
@@ -504,15 +506,13 @@ impl Vm {
     /// Tell the VM which script it runs: records then carry `file`, a line and a column. Without
     /// it a record has the function name only.
     pub fn set_source(&mut self, file: &str, text: &str) {
-        let mut starts = vec![0u32];
-        for (i, b) in text.bytes().enumerate() {
-            if b == b'\n' {
-                starts.push(i as u32 + 1);
-            }
-        }
-        self.log.file = Arc::from(file);
-        self.log.text = Some(Arc::from(text));
-        self.log.line_starts = starts;
+        self.log.map = Some(Arc::new(gobo_syntax::SourceMap::single(file, text)));
+    }
+
+    /// As [`Vm::set_source`] for a program of several files (a project): a record names the file
+    /// its offset is in.
+    pub fn set_source_map(&mut self, map: Arc<gobo_syntax::SourceMap>) {
+        self.log.map = Some(map);
     }
 
     /// Build the record of a `Log` op and hand it to the sink (never inlined: the hot loop only
@@ -535,16 +535,12 @@ impl Vm {
             let func = &self.prog.funcs[fi];
             (func.name.clone(), func.spans.get(k).copied().unwrap_or(0))
         };
-        let (line, column) = match &self.log.text {
-            Some(t) => {
-                let starts = &self.log.line_starts;
-                let l = starts.partition_point(|s| *s <= off).max(1);
-                let start = starts[l - 1] as usize;
-                let end = (off as usize).min(t.len());
-                let col = t.get(start..end).map_or(0, |seg| seg.chars().count() + 1);
-                (l as u32, col as u32)
+        let (file, line, column): (Arc<str>, u32, u32) = match &self.log.map {
+            Some(m) => {
+                let (f, l, c) = m.line_col(off);
+                (Arc::from(f), l as u32, c as u32)
             }
-            None => (0, 0),
+            None => (Arc::from(""), 0, 0),
         };
         let print = kind == crate::log::KIND_PRINT;
         let rec = LogRecord {
@@ -555,7 +551,7 @@ impl Vm {
             },
             print,
             message: unsafe { obj::str_text(msg) }.unwrap_or_default(),
-            file: self.log.file.clone(),
+            file,
             line,
             column,
             function: func,

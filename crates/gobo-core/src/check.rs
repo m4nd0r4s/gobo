@@ -1283,6 +1283,10 @@ impl Checker<'_> {
                 if let Some(&id) = self.struct_ids.get(n.as_str()) {
                     return Ty::Struct(id);
                 }
+                // an enum of another file of the project is `module::Name`
+                if let Some(&id) = self.enum_ids.get(n.as_str()) {
+                    return Ty::Enum(id);
+                }
                 // `module::Type`: the module part only qualifies the name
                 let full = n.as_str();
                 let n = n.rsplit("::").next().unwrap_or(n);

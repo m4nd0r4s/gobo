@@ -85,8 +85,12 @@ pub(crate) struct DebugState {
     pub(crate) hook: Option<Box<dyn DebugHook>>,
     /// Per function, per instruction: [`BP`] and [`LINE`].
     pub(crate) flags: Vec<Box<[u8]>>,
-    /// Byte offset of every line start of the source.
+    /// Byte offset of every line start of the source (the concatenation of the project's files).
     line_starts: Vec<u32>,
+    /// The files: line numbers the debugger reports count from each file's first line.
+    map: gobo_syntax::SourceMap,
+    /// The (global, 1-based) line each file starts at.
+    first_line: Vec<u32>,
     step: Option<Step>,
     pub(crate) pause: Arc<AtomicBool>,
     /// Tasks that must stop at their first instruction when they next run.
@@ -127,7 +131,18 @@ impl Vm {
     /// Attach a debugger: the VM runs the debug dispatcher until [`Vm::detach_debugger`].
     /// `source` is the text the program was compiled from (it gives the lines).
     pub fn attach_debugger(&mut self, hook: Box<dyn DebugHook>, source: &str) {
-        let starts = line_starts(source);
+        self.attach_debugger_map(hook, &gobo_syntax::SourceMap::single("", source));
+    }
+
+    /// As [`Vm::attach_debugger`] for a program of several files: breakpoints are set per file
+    /// ([`Vm::set_breakpoints_in`]) and [`Vm::file_of`] says which file an offset is in.
+    pub fn attach_debugger_map(&mut self, hook: Box<dyn DebugHook>, map: &gobo_syntax::SourceMap) {
+        let starts = line_starts(map.text());
+        let first_line: Vec<u32> = map
+            .files()
+            .iter()
+            .map(|f| line_at(&starts, f.start))
+            .collect();
         let prog = self.prog.clone();
         let mut flags: Vec<Box<[u8]>> = Vec::with_capacity(prog.funcs.len());
         for (i, f) in prog.funcs.iter().enumerate() {
@@ -149,6 +164,8 @@ impl Vm {
             hook: Some(hook),
             flags,
             line_starts: starts,
+            map: map.clone(),
+            first_line,
             step: None,
             pause: Arc::new(AtomicBool::new(false)),
             break_tasks: Vec::new(),
@@ -192,23 +209,37 @@ impl Vm {
         }
     }
 
-    /// Set the breakpoints of the file: `lines` are 1-based. A line without code moves to the
-    /// next line that has some (at most ten lines on); the result is the line each one landed
-    /// on (`None`: no code there). Replaces the earlier set.
+    /// Set the breakpoints of the first (or only) file: see [`Vm::set_breakpoints_in`].
     pub fn set_breakpoints(&mut self, lines: &[u32]) -> Vec<Option<u32>> {
+        self.set_breakpoints_in(0, lines)
+    }
+
+    /// Set the breakpoints of file `file` (its index in the source map): `lines` are 1-based
+    /// lines of that file. A line without code moves to the next line that has some (at most ten
+    /// lines on); the result is the line each one landed on (`None`: no code there). Replaces the
+    /// earlier set of that file; the other files keep theirs.
+    pub fn set_breakpoints_in(&mut self, file: usize, lines: &[u32]) -> Vec<Option<u32>> {
         let prog = self.prog.clone();
         let Some(d) = self.dbg.as_mut() else {
             return vec![None; lines.len()];
         };
-        for fl in d.flags.iter_mut() {
-            for b in fl.iter_mut() {
-                *b &= !BP;
+        let (Some(f0), Some(sf)) = (d.first_line.get(file).copied(), d.map.files().get(file))
+        else {
+            return vec![None; lines.len()];
+        };
+        let (lo, hi) = (sf.start, sf.start + sf.len + 1);
+        let in_file = |off: u32| off >= lo && off < hi;
+        for (i, f) in prog.funcs.iter().enumerate() {
+            for (k, b) in d.flags[i].iter_mut().enumerate() {
+                if in_file(f.spans[k]) {
+                    *b &= !BP;
+                }
             }
         }
         let mut code_lines: Vec<u32> = Vec::new();
         for (i, f) in prog.funcs.iter().enumerate() {
             for (k, fl) in d.flags[i].iter().enumerate() {
-                if fl & LINE != 0 {
+                if fl & LINE != 0 && in_file(f.spans[k]) {
                     code_lines.push(line_at(&d.line_starts, f.spans[k]));
                 }
             }
@@ -216,7 +247,8 @@ impl Vm {
         code_lines.sort_unstable();
         code_lines.dedup();
         let mut landed = Vec::new();
-        for &want in lines {
+        for &want_local in lines {
+            let want = f0 + want_local.max(1) - 1;
             let at = code_lines
                 .iter()
                 .copied()
@@ -225,23 +257,33 @@ impl Vm {
             if let Some(l) = at {
                 for (i, f) in prog.funcs.iter().enumerate() {
                     for k in 0..d.flags[i].len() {
-                        if d.flags[i][k] & LINE != 0 && line_at(&d.line_starts, f.spans[k]) == l {
+                        if d.flags[i][k] & LINE != 0
+                            && in_file(f.spans[k])
+                            && line_at(&d.line_starts, f.spans[k]) == l
+                        {
                             d.flags[i][k] |= BP;
                         }
                     }
                 }
             }
-            landed.push(at);
+            landed.push(at.map(|l| l - f0 + 1));
         }
         self.sync_flag_pointers();
         landed
     }
 
-    /// The 1-based line of a byte offset of the source the debugger was attached with.
+    /// The 1-based line of a byte offset in its file (of the source the debugger was attached with).
     pub fn line_of(&self, offset: u32) -> u32 {
-        self.dbg
-            .as_ref()
-            .map_or(0, |d| line_at(&d.line_starts, offset))
+        self.dbg.as_ref().map_or(0, |d| {
+            let f = d.map.locate(offset).0;
+            let first = d.first_line.get(f).copied().unwrap_or(1);
+            line_at(&d.line_starts, offset).saturating_sub(first) + 1
+        })
+    }
+
+    /// The index (in the source map) of the file a byte offset is in.
+    pub fn file_of(&self, offset: u32) -> usize {
+        self.dbg.as_ref().map_or(0, |d| d.map.locate(offset).0)
     }
 
     /// Make the task stop at its first instruction when it next runs (DAP `pause` of a waiting

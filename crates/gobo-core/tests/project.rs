@@ -1,0 +1,248 @@
+//! L4d: file = module, with `use`: several files linked into one program.
+use gobo_core::project::ProjectSource;
+use gobo_core::vm::{Limits, Vm};
+use gobo_core::{check_project, compile_project};
+use std::sync::Arc;
+
+fn src(files: &[(&str, &str)]) -> Vec<ProjectSource> {
+    files
+        .iter()
+        .map(|(m, t)| ProjectSource {
+            path: format!("scripts/{}.gobo", m.replace("::", "/")),
+            module: m.to_string(),
+            text: t.to_string(),
+        })
+        .collect()
+}
+
+fn errors(files: &[(&str, &str)]) -> String {
+    match check_project(&src(files), None, &[], true, None) {
+        Ok(_) => panic!("expected errors"),
+        Err(e) => e.render(),
+    }
+}
+
+fn run_int(files: &[(&str, &str)], func: &str) -> i64 {
+    let (prog, _) = match compile_project(&src(files), None, &[], None) {
+        Ok(p) => p,
+        Err(e) => panic!("{}", e.render()),
+    };
+    let mut vm = Vm::new(Arc::new(prog), vec![], Limits::default()).unwrap();
+    let id = vm.program().func_index(func).expect("function");
+    let mut ret = [0u64; 1];
+    unsafe { vm.call(std::ptr::null_mut(), id, &[], &mut ret).unwrap() };
+    ret[0] as i64
+}
+
+const UTIL: &str = r#"
+struct Pt { x: int, y: int }
+enum Kind { Small, Big(n: int) }
+trait Area { fn area(self) -> int }
+impl Area for Pt { fn area(self) -> int { self.x * self.y } }
+impl Pt { fn new(x: int, y: int) -> Pt { Pt { x: x, y: y } } fn sum(self) -> int { self.x + self.y } }
+fn double(x: int) -> int { x * 2 }
+fn weight(k: Kind) -> int { match k { Kind::Small => 1, Kind::Big(n) => n } }
+fn clampi<T: Num>(a: T) -> T { a }
+"#;
+
+#[test]
+fn imports_by_name_list_glob_and_path() {
+    let main = r#"
+use util::{double, Pt}
+use util::Kind
+fn main() -> int {
+    let p = Pt { x: 3, y: 4 }
+    let q = util::Pt::new(1, 2)
+    let k = Kind::Big(10)
+    double(p.x) + p.sum() + q.sum() + util::weight(k) + util::weight(Kind::Small)
+}
+"#;
+    // 6 + 7 + 3 + 10 + 1
+    assert_eq!(run_int(&[("util", UTIL), ("main", main)], "main::main"), 27);
+    let glob =
+        "use util::*\nfn main() -> int { double(Pt::new(2, 5).sum()) + weight(Kind::Big(4)) }";
+    assert_eq!(run_int(&[("util", UTIL), ("main", glob)], "main::main"), 18);
+}
+
+#[test]
+fn traits_generics_and_module_aliases() {
+    let main = r#"
+use util::Area
+use enemies::formation
+fn main() -> int {
+    let p = util::Pt { x: 3, y: 5 }
+    p.area() + formation::count() + util::clampi(4)
+}
+"#;
+    let form = "fn count() -> int { 100 }";
+    assert_eq!(
+        run_int(
+            &[("util", UTIL), ("enemies::formation", form), ("main", main)],
+            "main::main"
+        ),
+        15 + 100 + 4
+    );
+}
+
+#[test]
+fn the_same_name_in_two_modules_is_two_items() {
+    let a = "struct Config { n: int }\nfn make() -> Config { Config { n: 1 } }\nfn get() -> int { make().n }";
+    let b = "struct Config { n: int, m: int }\nfn make() -> Config { Config { n: 20, m: 3 } }\nfn get() -> int { let c = make()\n c.n + c.m }";
+    let m = "use a\nuse b\nfn main() -> int { a::get() + b::get() }";
+    assert_eq!(run_int(&[("a", a), ("b", b), ("m", m)], "m::main"), 24);
+}
+
+#[test]
+fn cycles_between_files_are_fine() {
+    let a = "use b::Leaf\nstruct Tree { v: int, kids: [Leaf] }\nfn total(t: Tree) -> int { t.v + b::leaves(t.kids) }";
+    let b = "use a::Tree\nstruct Leaf { n: int }\nfn leaves(xs: [Leaf]) -> int { var s = 0\n for x in xs { s += x.n }\n s }\nfn back(t: Tree) -> int { t.v }";
+    let m = "use a::*\nuse b::Leaf\nfn main() -> int { total(Tree { v: 1, kids: [Leaf { n: 2 }, Leaf { n: 3 }] }) + b::back(Tree { v: 10, kids: [] }) }";
+    assert_eq!(run_int(&[("a", a), ("b", b), ("m", m)], "m::main"), 16);
+}
+
+#[test]
+fn a_local_variable_shadows_an_import() {
+    let m = "use util::double\nfn main() -> int { let double = 5\n double + util::double(1) }";
+    assert_eq!(run_int(&[("util", UTIL), ("m", m)], "m::main"), 7);
+}
+
+#[test]
+fn unknown_type_hints_the_import() {
+    let a = "component Bullet { vx: float }";
+    let b = "system s() { for (var b) in query<mut Bullet>() { b.vx = 1.0 } }";
+    let e = errors(&[("bullets", a), ("player", b)]);
+    assert!(e.contains("declared in module `bullets`"), "{e}");
+    assert!(e.contains("use bullets::Bullet"), "{e}");
+    assert!(!e.contains("a query item is"), "{e}");
+}
+
+#[test]
+fn import_errors() {
+    let e = errors(&[("util", UTIL), ("m", "use util::Pt2\nfn f() {}")]);
+    assert!(e.contains("module `util` has no item `Pt2`"), "{e}");
+    assert!(e.contains("`Pt`"), "{e}");
+    let e = errors(&[("util", UTIL), ("m", "use util::Pt\nstruct Pt { z: int }")]);
+    assert!(e.contains("also declares it"), "{e}");
+    assert!(e.contains("declared here"), "{e}");
+    let other = "struct Pt { q: int }";
+    let e = errors(&[
+        ("util", UTIL),
+        ("other", other),
+        ("m", "use util::Pt\nuse other::Pt"),
+    ]);
+    assert!(e.contains("imported twice"), "{e}");
+    let e = errors(&[
+        ("util", UTIL),
+        ("other", other),
+        ("m", "use util::*\nuse other::*\nfn f(p: Pt) {}"),
+    ]);
+    assert!(e.contains("ambiguous"), "{e}");
+}
+
+#[test]
+fn diagnostics_carry_their_file() {
+    let e = errors(&[
+        ("util", UTIL),
+        ("m", "fn main() -> int {\n    let x: int = \"s\"\n    x\n}"),
+    ]);
+    assert!(e.contains("scripts/m.gobo:2:"), "{e}");
+}
+
+const IFACE: &str = "\
+@component struct Transform { translation: Vec3, rotation: Quat, scale: Vec3 }
+module math
+fn lerp2(a: float, b: float) -> float
+";
+
+#[test]
+fn ecs_names_are_module_qualified_and_resolve_across_files() {
+    let bullets = r#"
+component Bullet { vx: float = 1.0 }
+event Hit { damage: float }
+resource Score { points: int = 0 }
+fn speed() -> float { 3.0 }
+"#;
+    let player = r#"
+use bullets::{Bullet, Hit, Score}
+use math::lerp2
+
+@schedule(Update) @after(bullets_move)
+system bullets_move(dt: float) {
+    for (var b, var t) in query<mut Bullet, mut Transform>() {
+        t.translation = Vec3(t.translation.x + b.vx * dt, 0.0, 0.0)
+        b.vx = lerp2(b.vx, bullets::speed())
+    }
+}
+
+behaviour Shooter requires Transform {
+    export rate: float = 2.0
+    on update(dt: float) {
+        let s = res<Score>()
+    }
+    on event(e: Hit) { rate = e.damage }
+}
+
+@schedule(Update) @after(bullets_move)
+system count() {
+    for e in removed<Bullet>() { let gone = e }
+}
+"#;
+    let (hir, _) = check_project(
+        &src(&[("bullets", bullets), ("player", player)]),
+        Some(IFACE),
+        &[],
+        true,
+        None,
+    )
+    .unwrap_or_else(|e| panic!("{}", e.render()));
+    let names =
+        |v: &[gobo_core::ecs::TypeInfo]| v.iter().map(|t| t.name.clone()).collect::<Vec<_>>();
+    assert!(names(&hir.ecs.components).contains(&"bullets::Bullet".to_string()));
+    assert!(names(&hir.ecs.events).contains(&"bullets::Hit".to_string()));
+    assert!(names(&hir.ecs.resources).contains(&"bullets::Score".to_string()));
+    assert!(
+        hir.ecs
+            .behaviours
+            .iter()
+            .any(|b| b.name == "player::Shooter")
+    );
+    assert!(
+        hir.ecs
+            .systems
+            .iter()
+            .any(|s| s.name == "player::bullets_move")
+    );
+    // the host's own component keeps its name
+    assert!(names(&hir.ecs.components).contains(&"Transform".to_string()));
+}
+
+#[test]
+fn behaviours_with_coroutines_across_files() {
+    let a = "component Mood { n: int = 0 }\nenum State { Idle, Run }\nfn pick(n: int) -> State { if n > 1 { State::Run } else { State::Idle } }";
+    let b = r#"
+use a::{Mood, State, pick}
+behaviour Walker requires Transform {
+    var st: State = State::Idle
+    coro fn sneak(var self) {
+        wait(0.5)
+        st = pick(2)
+        match st { State::Run => { let m = self.entity.get<Mood>() }, State::Idle => {} }
+    }
+    on update(dt: float) { if st == State::Run { st = State::Idle } }
+    fn helper(self) -> int { 3 }
+}
+"#;
+    let (hir, _) = check_project(&src(&[("a", a), ("b", b)]), Some(IFACE), &[], true, None)
+        .unwrap_or_else(|e| panic!("{}", e.render()));
+    let beh = hir
+        .ecs
+        .behaviours
+        .iter()
+        .find(|x| x.name == "b::Walker")
+        .expect("behaviour");
+    assert!(
+        beh.hooks.iter().any(|h| h.func.starts_with("b::Walker")),
+        "{:?}",
+        beh.hooks
+    );
+}

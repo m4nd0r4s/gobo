@@ -15,7 +15,12 @@ impl Checker<'_> {
         let Some((en_name, v_name)) = path.rsplit_once("::") else {
             return Ok(None);
         };
-        let en_name = en_name.rsplit("::").next().unwrap_or(en_name);
+        // an enum of another file of the project is named `module::Name`
+        let en_name = if self.enum_ids.contains_key(en_name) {
+            en_name
+        } else {
+            en_name.rsplit("::").next().unwrap_or(en_name)
+        };
         let Some(&en) = self.enum_ids.get(en_name) else {
             return Ok(None);
         };
