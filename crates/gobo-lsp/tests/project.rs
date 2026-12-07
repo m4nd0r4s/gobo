@@ -28,7 +28,7 @@ use math::lerp2
 use ecs::{system, query}
 
 @system fn fly(dt: float) {
-    for (var b, var t) in query<mut Bullet, mut Transform>() {
+    for (b, t) in query<mut Bullet, mut Transform>() {
         t.translation = Vec3(t.translation.x + b.vx * dt * speed_boost(), 0.0, 0.0)
         b.vx = lerp2(b.vx, 1.0)
     }

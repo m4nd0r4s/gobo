@@ -417,7 +417,7 @@ impl Slider {
 #[test]
 fn scripts_read_other_entities_and_resources() {
     let src = r#"
-use ecs::{res, set_res, component, resource, behaviour, on}
+use ecs::{res, insert_res, component, resource, behaviour, on}
 @component struct Health { current: float = 10.0 }
 @resource struct Score { points: int = 5 }
 @behaviour
@@ -434,7 +434,7 @@ impl Watcher {
         if let Some(h) = target.get<Health>() { seen = h.current } else { seen = -1.0 }
         let s = res<Score>()
         pts = s.points
-        set_res(Score { points: s.points + 1 })
+        insert_res(Score { points: s.points + 1 })
     }
 }
 "#;

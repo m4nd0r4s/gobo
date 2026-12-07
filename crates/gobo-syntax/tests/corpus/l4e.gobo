@@ -1,6 +1,6 @@
 use math
 use rand
-use ecs::{res, set_res, spawn, send, component, resource, message, system}
+use ecs::{res, insert_res, spawn, send, component, resource, message, system}
 // L4e: struct update syntax, spawn, insert, remove, std math and rand
 struct P { x: float, y: float = 2.0 }
 @resource struct Game { score: int = 0, lives: int = 3 }
@@ -10,10 +10,9 @@ struct P { x: float, y: float = 2.0 }
 fn bumped(g: Game) -> Game { Game { score: g.score + 1, ..g } }
 
 @system fn fire(dt: float) {
-    var g = res<Game>()
+    var g = res<mut Game>()
     g.lives -= 1
-    set_res(g)
-    set_res(Game { score: 5, ..bumped(g) })
+    insert_res(Game { score: 5, ..bumped(g) })
     let e = spawn(Bullet { vy: 14.0 }, Transform { translation: Vec3(1.0, 2.0, 0.0) })
     e.insert(Bullet { vy: rand::range(1.0, 2.0) })
     e.remove<Bullet>()

@@ -336,3 +336,9 @@ pub fn migrate_l4f(src: &str) -> String {
     }
     apply(src, &edits)
 }
+
+/// The current form of a script: [`crate::migrate4g::migrate_l4g`] (it renames what the L4f step
+/// would import), then [`migrate_l4f`].
+pub fn migrate(src: &str) -> String {
+    migrate_l4f(&crate::migrate4g::migrate_l4g(src))
+}

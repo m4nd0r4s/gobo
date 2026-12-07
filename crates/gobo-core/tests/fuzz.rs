@@ -91,7 +91,7 @@ const TOKENS: &[&str] = &[
     "e.get<Health>()",
     "e.has<Health>()",
     "res<Score>()",
-    "set_res(Score {})",
+    "insert_res(Score {})",
     "behaviour ",
     "component ",
     "event ",

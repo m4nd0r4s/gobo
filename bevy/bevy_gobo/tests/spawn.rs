@@ -1,4 +1,4 @@
-//! L4e: `spawn`, `despawn`, `insert`, `remove`, `set_res(any expression)`, struct update syntax,
+//! L4e: `spawn`, `despawn`, `insert`, `remove`, `insert_res(any expression)`, struct update syntax,
 //! optional components and messages in both directions between scripts and Rust, headless.
 use bevy::prelude::*;
 use bevy_gobo::*;
@@ -60,7 +60,7 @@ fn app_with_rust_types() -> App {
 }
 
 const SPAWNER: &str = r#"
-use ecs::{query, res, set_res, spawn, component, resource, system}
+use ecs::{query, res, insert_res, spawn, component, resource, system}
 @component struct Bullet { vy: float = 1.0, hostile: bool = false }
 @resource struct Wave { n: int = 0, last: Entity? = none }
 
@@ -68,13 +68,13 @@ use ecs::{query, res, set_res, spawn, component, resource, system}
     let w = res<Wave>()
     if w.n < 3 {
         let e = spawn(Bullet { vy: 14.0 }, Transform { translation: Vec3(1.0, 1.0, 0.0) }, Hp { cur: 5.0, max: 9.0 })
-        set_res(Wave { n: w.n + 1, last: Some(e) })
+        insert_res(Wave { n: w.n + 1, last: Some(e) })
     }
 }
 
 
 @system(Update, after: [fire]) fn fly(dt: float) {
-    for (e, var b, var t) in query<Entity, mut Bullet, mut Transform>() {
+    for (e, b, t) in query<Entity, mut Bullet, mut Transform>() {
         t.translation.y += b.vy * dt
         if t.translation.y > 1.5 { e.despawn() }
     }
@@ -116,7 +116,7 @@ fn despawn_waits_for_the_end_of_the_stage() {
 use ecs::{query, component, system}
 @component struct Mark { n: int = 0 }
 @system(Update) fn a() {
-    for (e, var m) in query<Entity, mut Mark>() {
+    for (e, m) in query<Entity, mut Mark>() {
         m.n += 1
         e.despawn()
         // still alive and readable until the stage ends
@@ -160,21 +160,20 @@ use ecs::{query, component, system}
 }
 
 #[test]
-fn set_res_takes_variables_and_update_syntax() {
+fn insert_res_takes_variables_and_update_syntax() {
     let mut app = app();
     load(
         &mut app,
         r#"
-use ecs::{res, set_res, resource, system}
+use ecs::{res, insert_res, resource, system}
 @resource struct Game { score: int = 0, lives: int = 3, speed: float = 1.0 }
 fn bumped(g: Game, by: int) -> Game { Game { score: g.score + by, ..g } }
 
 @system(Update) fn s() {
-    var g = res<Game>()
+    var g = res<mut Game>()
     g.lives -= 1
-    set_res(g)
-    set_res(bumped(res<Game>(), 10))
-    set_res(Game { speed: 2.5, ..res<Game>() })
+    insert_res(bumped(res<Game>(), 10))
+    insert_res(Game { speed: 2.5, ..res<Game>() })
 }
 "#,
     );
@@ -189,14 +188,14 @@ fn bumped(g: Game, by: int) -> Game { Game { score: g.score + by, ..g } }
 }
 
 #[test]
-fn a_wrong_value_for_set_res_says_what_it_wanted() {
+fn a_wrong_value_for_insert_res_says_what_it_wanted() {
     let mut app = app();
     let r = app.world_mut().gobo_load(
-        "use ecs::{set_res, resource, system}\n\n@resource struct G { n: int = 0 }\nstruct P { x: float }\n@system(Update) fn s() {\n    let p = P { x: 1.0 }\n    set_res(p)\n}\n",
+        "use ecs::{insert_res, resource, system}\n\n@resource struct G { n: int = 0 }\nstruct P { x: float }\n@system(Update) fn s() {\n    let p = P { x: 1.0 }\n    insert_res(p)\n}\n",
     );
     let why = r.rejected.expect("must be rejected");
     assert!(
-        why.contains("`set_res` takes a value of a `resource` type, not `P`"),
+        why.contains("`insert_res` takes a value of a `resource` type, not `P`"),
         "{why}"
     );
     assert!(!why.contains("cannot find function"), "{why}");
@@ -324,4 +323,36 @@ fn a_changed_export_default_reaches_the_instances_that_still_hold_the_old_one() 
     );
     assert!(r.to_ron().contains("exports_updated"));
     assert!(r.to_string().contains("export defaults changed"));
+}
+
+#[test]
+fn mut_bindings_write_back_after_each_change() {
+    let mut app = app_with_rust_types();
+    load(
+        &mut app,
+        r#"
+use ecs::{res, resource, system, query, spawn}
+
+@resource struct Game { score: int = 0 }
+
+@system(Update) fn s() {
+    var game = res<mut Game>()
+    game.score += 1
+    if game.score > 100 { return }
+    game.score += 1
+    for e in query<Entity>(with: Hp) {
+        if let Some(h) = e.get<mut Hp>() { h.cur += 1.0 }
+    }
+}
+"#,
+    );
+    let e = app.world_mut().spawn(Hp { cur: 1.0, max: 9.0 }).id();
+    frames(&mut app, 3);
+    let v = app
+        .world()
+        .resource::<GoboRuntime>()
+        .resource_value("Game")
+        .unwrap();
+    assert_eq!(v.field("score").and_then(Value::as_i64), Some(6));
+    assert_eq!(app.world().get::<Hp>(e).unwrap().cur, 4.0);
 }

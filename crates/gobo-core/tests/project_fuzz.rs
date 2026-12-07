@@ -13,7 +13,7 @@ const FILES: [(&str, &str); 3] = [
     ),
     (
         "player",
-        "use bullets::{Bullet, Kind, spawn}\nuse bullets\nuse ecs::{query, system, behaviour, on}\n@system fn fly(dt: float) {\n    for var b in query<mut Bullet>() { b.vx = bullets::spawn(Kind::Fast(2)).vx }\n}\n@behaviour\nstruct P { var k: Kind = Kind::Slow }\n\nimpl P {\n @on(update) fn update(var self, dt: float) { match k { Kind::Slow => {}, Kind::Fast(n) => { let x = n } } }\n}\n",
+        "use bullets::{Bullet, Kind, spawn}\nuse bullets\nuse ecs::{query, system, behaviour, on}\n@system fn fly(dt: float) {\n    for b in query<mut Bullet>() { b.vx = bullets::spawn(Kind::Fast(2)).vx }\n}\n@behaviour\nstruct P { var k: Kind = Kind::Slow }\n\nimpl P {\n @on(update) fn update(var self, dt: float) { match k { Kind::Slow => {}, Kind::Fast(n) => { let x = n } } }\n}\n",
     ),
     (
         "enemies::formation",

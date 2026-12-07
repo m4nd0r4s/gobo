@@ -11,7 +11,7 @@
 //!   locals as parameters and runs it in a short-lived VM under fuel against the real world.
 //!   A *watch* (read-only) may call only reads (`get<C>()`, `has<C>()`, `res<R>()`,
 //!   `entity::named`, `time::..`); the REPL (project tier) may also issue commands (`insert`,
-//!   `remove`, `trigger`, `send`, `set_res`, `despawn`), which take effect like a script's own.
+//!   `remove`, `trigger`, `send`, `insert_res`, `despawn`), which take effect like a script's own.
 //!
 //! The port speaks to one editor at a time. After a hot reload the VM is another one: the
 //! debugger attaches to it on the next frame and the breakpoints are put back.

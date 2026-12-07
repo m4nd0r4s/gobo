@@ -1,5 +1,5 @@
 // L3 syntax: coroutines, race and all, waits, and the typed accessors.
-use ecs::{res, set_res, send, component, resource, message, behaviour, on}
+use ecs::{res, insert_res, send, component, resource, message, behaviour, on}
 use time::{wait, wait_frames, yield_frame, next_frame, wait_until, tween, tween_from}
 @component struct Health { hp: float = 100.0 }
 @resource struct Score { points: int = 0 }
@@ -40,7 +40,7 @@ impl Guard {
             tween(width, 3.0, 0.5, ease::in_out_cubic)
             tween_from(self.entity.pos, Vec3(0.0, 0.0, 0.0), Vec3(1.0, 0.0, 0.0), 1.0, Ease::Linear)
             let dt = next_frame()
-            if player.has<Health>() and res<Score>().points > 3 { set_res(Score { points: 0 }) }
+            if player.has<Health>() and res<Score>().points > 3 { insert_res(Score { points: 0 }) }
             send(Beat { n: n })
         }
     }

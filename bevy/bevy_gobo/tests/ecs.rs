@@ -52,7 +52,7 @@ use ecs::{query, insert, component, system}
 @component struct Dead { }
 
 @system(Update) fn regenerate(dt: float) {
-    for (var health, regen) in query<mut Health, Regen>(without: Dead) {
+    for (health, regen) in query<mut Health, Regen>(without: Dead) {
         health.current = math::min(health.max, health.current + regen.per_second * dt)
     }
 }
@@ -111,7 +111,7 @@ use ecs::{query, component, system}
 @component struct Hit { count: int = 0 }
 @component struct Log { seen: int = 0 }
 @system fn watch() {
-    for (var log, hit) in query<mut Log, Hit>(changed: Hit) { log.seen += 1 }
+    for (log, hit) in query<mut Log, Hit>(changed: Hit) { log.seen += 1 }
 }
 "#,
     );
@@ -151,7 +151,7 @@ use ecs::{query, removed, component, system}
 @component struct Marker { }
 @component struct Stats { added: int = 0, removed: int = 0 }
 @system fn count() {
-    for var s in query<mut Stats>() {
+    for s in query<mut Stats>() {
         for e in query<Entity>(added: Marker) { s.added += 1 }
         for e in removed<Marker>() { s.removed += 1 }
     }
@@ -503,7 +503,7 @@ fn rust_components_work_in_scripts_by_derive_and_by_reflection() {
         r#"use math
 use ecs::{query, system}
 @system fn heal(dt: float) {
-    for (var hp, var s) in query<mut Hp, mut Speed>() {
+    for (hp, s) in query<mut Hp, mut Speed>() {
         hp.cur = math::min(hp.max, hp.cur + 30.0 * dt)
         if hp.cur >= hp.max { s.boost = true }
         s.value += 1.0
@@ -586,13 +586,13 @@ fn sparse_set_components_and_many_archetypes_take_the_same_paths() {
         r#"
 use ecs::{query, system, behaviour, on}
 @system fn charge(dt: float) {
-    for (var hp, var c) in query<mut Hp, mut Charge>() {
+    for (hp, c) in query<mut Hp, mut Charge>() {
         c.level = c.level + 1.0
         hp.cur = hp.cur + c.level
     }
 }
 @system fn only_hp() {
-    for var hp in query<mut Hp>(changed: Hp) { hp.max = hp.max + 1.0 }
+    for hp in query<mut Hp>(changed: Hp) { hp.max = hp.max + 1.0 }
 }
 @behaviour(requires: [Charge])
 struct Pump {

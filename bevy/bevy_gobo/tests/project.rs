@@ -42,7 +42,7 @@ use bullets::{Bullet, Score}
 use ecs::{query, res, system, behaviour, on}
 
 @system(Update) fn fly(dt: float) {
-    for var b in query<mut Bullet>() {
+    for b in query<mut Bullet>() {
         b.x += b.vx * dt * bullets::speed_boost()
     }
 }

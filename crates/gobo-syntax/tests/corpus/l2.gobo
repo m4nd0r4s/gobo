@@ -49,10 +49,10 @@ impl Door {
 
 
 @system(Update, after: [regenerate]) fn regenerate(dt: float) {
-    for (var health, regen) in query<mut Health, Regen>(without: Regen, changed: Health) {
+    for (health, regen) in query<mut Health, Regen>(without: Regen, changed: Health) {
         health.current = math::min(health.max, health.current + regen.per_second * dt)
     }
-    for var h in query<mut Health>() { h.current ?= 0.0 }
+    for h in query<mut Health>() { h.current ?= 0.0 }
     for (e, maybe) in query<Entity, Option<Regen>>(any_of: (Health, Regen)) { let x = e }
     for e in removed<Regen>() { let y = e }
 }

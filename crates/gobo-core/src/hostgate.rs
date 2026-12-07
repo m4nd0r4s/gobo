@@ -247,7 +247,7 @@ pub fn check(parsed: &Parsed, src: &str) -> Vec<Diagnostic> {
     let sc = scan(parsed);
     let mut out = Vec::new();
     if !sc.old_items.is_empty() {
-        let edits = crate::migrate::l4f_edits(parsed, src);
+        let edits = vec![(Span::new(0, src.len() as u32), crate::migrate::migrate(src))];
         for (i, (kw, span)) in sc.old_items.iter().enumerate() {
             let mut d = Diagnostic::error(
                 "E0260",
@@ -268,6 +268,22 @@ pub fn check(parsed: &Parsed, src: &str) -> Vec<Diagnostic> {
                 d.fixes.push(Fix {
                     title: "Migrate this file to the L4f syntax".into(),
                     edits: edits.clone(),
+                });
+            }
+            out.push(d);
+        }
+        return out;
+    }
+    let legacy = crate::migrate4g::findings(parsed, src);
+    if !legacy.is_empty() {
+        let all: Vec<(Span, String)> = legacy.iter().flat_map(|f| f.edits.clone()).collect();
+        for (i, f) in legacy.iter().enumerate() {
+            let mut d = Diagnostic::error("E0261", f.msg.clone(), f.span)
+                .with_help(format!("{}; `gobo migrate FILE` rewrites the file", f.help));
+            if i == 0 {
+                d.fixes.push(Fix {
+                    title: "Migrate this file to the L4g syntax".into(),
+                    edits: all.clone(),
                 });
             }
             out.push(d);

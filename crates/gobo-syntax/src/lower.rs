@@ -948,6 +948,9 @@ impl Cx<'_> {
                     "remove" => AccessOp::Remove,
                     _ => AccessOp::Res,
                 };
+                let mutable = n
+                    .child_tokens()
+                    .any(|t| t.kind() == K::Ident && t.text() == "mut");
                 let ty = nodes().find(|c| is_type(c.kind()));
                 let base = if op == AccessOp::Res {
                     None
@@ -961,6 +964,7 @@ impl Cx<'_> {
                         base,
                         op,
                         ty: self.ty(t),
+                        mutable,
                     },
                     None => ExprKind::Error,
                 }

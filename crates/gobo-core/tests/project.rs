@@ -109,7 +109,7 @@ fn a_local_variable_shadows_an_import() {
 #[test]
 fn unknown_type_hints_the_import() {
     let a = "use ecs::component\n\n@component struct Bullet { vx: float }";
-    let b = "use ecs::{query, system}\n\n@system fn s() { for (var b) in query<mut Bullet>() { b.vx = 1.0 } }";
+    let b = "use ecs::{query, system}\n\n@system fn s() { for (b) in query<mut Bullet>() { b.vx = 1.0 } }";
     let e = errors(&[("bullets", a), ("player", b)]);
     assert!(e.contains("declared in module `bullets`"), "{e}");
     assert!(e.contains("use bullets::Bullet"), "{e}");
@@ -170,7 +170,7 @@ use ecs::{query, removed, res, system, behaviour, on}
 
 
 @system(Update, after: [bullets_move]) fn bullets_move(dt: float) {
-    for (var b, var t) in query<mut Bullet, mut Transform>() {
+    for (b, t) in query<mut Bullet, mut Transform>() {
         t.translation = Vec3(t.translation.x + b.vx * dt, 0.0, 0.0)
         b.vx = lerp2(b.vx, bullets::speed())
     }

@@ -5,7 +5,7 @@
 //! modules** that a script imports like any other module:
 //!
 //! ```gobo
-//! use ecs::{spawn, query, res, set_res, send, component, system, behaviour}
+//! use ecs::{spawn, query, res, insert_res, send, component, system, behaviour}
 //! use time::wait
 //!
 //! @component struct Bullet { vy: float = 14.0 }
@@ -144,13 +144,13 @@ pub const ECS: HostModule = HostModule {
         ),
         f(
             "res",
-            "res<R>() -> R",
-            "A copy of the resource `R` (write it back with `set_res`).",
+            "res<[mut] R>() -> R",
+            "A copy of the resource `R`. `var g = res<mut R>()` writes the copy back after each change; `let g = res<R>()` is read-only.",
             true,
         ),
         f(
-            "set_res",
-            "set_res(value: R)",
+            "insert_res",
+            "insert_res(value: R)",
             "Replace the resource of the type of `value`.",
             false,
         ),

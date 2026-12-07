@@ -51,7 +51,7 @@ impl Mover {
 }
 
 @system(Update) fn regenerate(dt: float) {
-    for (var health, regen) in query<mut Health, Regen>(without: Dead) {
+    for (health, regen) in query<mut Health, Regen>(without: Dead) {
         health.current = math::min(health.max, health.current + regen.per_second * dt)
     }
 }
@@ -240,16 +240,16 @@ fn state_must_be_plain_data() {
 
 #[test]
 fn query_diagnostics() {
-    let head = "use ecs::{component, system, query, res, set_res, spawn, send}\n\n@component struct A { x: float = 0.0 }\n@component struct B { y: float = 0.0 }\n";
+    let head = "use ecs::{component, system, query, res, insert_res, spawn, send}\n\n@component struct A { x: float = 0.0 }\n@component struct B { y: float = 0.0 }\n";
     has_error(
         &format!("{head}@system fn s() {{ for (a, b) in query<A>() {{ }} }}"),
         "E0224",
         "2 variables",
     );
     has_error(
-        &format!("{head}@system fn s() {{ for a in query<mut A>() {{ }} }}"),
-        "E0224",
-        "write `var a`",
+        &format!("{head}@system fn s() {{ for var a in query<mut A>() {{ }} }}"),
+        "E0261",
+        "`var` is not written",
     );
     has_error(
         &format!("{head}@system fn s() {{ for var a in query<A>() {{ }} }}"),
@@ -414,4 +414,43 @@ impl Pulse {
     // 3.0 s: the repeating 0.5 s timer lapped 6 times, the one-shot finished exactly once
     assert_eq!(data[off("laps")] as i64, 6);
     assert_eq!(data[off("once_done")] as i64, 1);
+}
+
+#[test]
+fn write_access_is_spelled_mut_and_a_copy_is_never_silently_dropped() {
+    let head = "use ecs::{component, resource, system, query, res, insert_res}\nuse time::wait\n\n@component struct A { x: float = 0.0 }\n@resource struct G { n: int = 0 }\n";
+    // ok: a mut resource binding, a mut query item without `var`, a mut get
+    compile(&format!(
+        "{head}@system fn s() {{ var g = res<mut G>()\n g.n += 1\n for a in query<mut A>() {{ a.x += 1.0 }}\n for e in query<Entity>() {{ if let Some(a) = e.get<mut A>() {{ a.x = 2.0 }} }} }}"
+    ))
+    .unwrap_or_else(|e| panic!("{e:?}"));
+    // a read-only copy
+    has_error(
+        &format!("{head}@system fn s() {{ var g = res<G>()\n g.n += 1 }}"),
+        "E0264",
+        "read-only copy",
+    );
+    has_error(
+        &format!("{head}@system fn s() {{ let g = res<mut G>() }}"),
+        "E0264",
+        "bound with `var`",
+    );
+    has_error(
+        &format!("{head}@system fn s() {{ for a in query<A>() {{ a.x = 1.0 }} }}"),
+        "E0265",
+        "read-only",
+    );
+    has_error(
+        &format!(
+            "{head}@system fn s() {{ for e in query<Entity>() {{ if let Some(a) = e.get<A>() {{ a.x = 1.0 }} }} }}"
+        ),
+        "E0110",
+        "var",
+    );
+    // held across a wait
+    has_error(
+        &format!("{head}coro fn c() {{ var g = res<mut G>()\n wait(1.0)\n g.n += 1 }}"),
+        "E0263",
+        "held across a suspension",
+    );
 }

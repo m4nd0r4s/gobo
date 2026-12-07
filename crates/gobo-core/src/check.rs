@@ -4072,12 +4072,12 @@ impl Checker<'_> {
         hx(ret, HKind::Call(Callee::Intrinsic(which), hargs), span)
     }
 
-    /// `set_res(x)`, `send(x)`, `insert(e, x)` and `trigger(e, x)` of a value of the wrong type
-    /// reach the checker as `x.$set_res()` (see the ECS pass): say what the call wanted.
+    /// `insert_res(x)`, `send(x)`, `insert(e, x)` and `trigger(e, x)` of a value of the wrong type
+    /// reach the checker as `x.$insert_res()` (see the ECS pass): say what the call wanted.
     fn command_value_error(&mut self, b: &HExpr, m: &ast::Ident) -> Option<Diagnostic> {
         let (call, role, how) = match m.name.as_str() {
-            "$set_res" => (
-                "set_res",
+            "$insert_res" => (
+                "insert_res",
                 "resource",
                 "declare it with `resource Name { .. }`",
             ),

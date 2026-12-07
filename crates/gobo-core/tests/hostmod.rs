@@ -26,7 +26,7 @@ fn the_old_keywords_are_an_error_with_a_migration_fix() {
 
 #[test]
 fn migration_is_lossless_and_idempotent() {
-    let new = migrate::migrate_l4f(OLD);
+    let new = migrate::migrate(OLD);
     assert!(new.contains("// a door"), "{new}");
     assert!(
         new.contains("    // each frame\n    @on(update) fn update(var self, dt: float)"),
@@ -47,7 +47,8 @@ fn migration_is_lossless_and_idempotent() {
         "{new}"
     );
     assert_eq!(codes(&new), Vec::<String>::new(), "{new}");
-    assert_eq!(migrate::migrate_l4f(&new), new);
+    assert!(new.contains("for (h) in query<mut Hp>()"), "{new}");
+    assert_eq!(migrate::migrate(&new), new);
 }
 
 #[test]

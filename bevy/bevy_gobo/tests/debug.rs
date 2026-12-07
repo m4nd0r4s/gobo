@@ -152,7 +152,7 @@ fn the_repl_reads_and_writes_the_running_world_in_its_tiers() {
     let e = ed.eval("entity::named(\"nobody\")", "repl").unwrap_err();
     assert!(e.contains("nobody"), "{e}");
     // the console may write: a resource and a component, live
-    ed.eval("set_res(Score { points: 41 })", "repl").unwrap();
+    ed.eval("insert_res(Score { points: 41 })", "repl").unwrap();
     assert_eq!(
         ed.eval("res<Score>().points + 1", "repl").as_deref(),
         Ok("42")
@@ -173,7 +173,7 @@ fn the_repl_reads_and_writes_the_running_world_in_its_tiers() {
     // a watch is read-only: it can read but not change the world
     assert_eq!(ed.eval("res<Score>().points", "watch").as_deref(), Ok("41"));
     let e = ed
-        .eval("set_res(Score { points: 0 })", "watch")
+        .eval("insert_res(Score { points: 0 })", "watch")
         .unwrap_err();
     assert!(e.contains("read-only"), "{e}");
     assert_eq!(

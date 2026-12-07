@@ -877,13 +877,18 @@ impl<'a> Parser<'a> {
             && matches!(self.tok_text(1), "get" | "has" | "remove")
             && self.tok(2).kind == K::Lt
             && !self.tok(2).nl_before
-            && self.tok(3).kind == K::Ident
-            && self.tok(4).kind == K::Gt
+            && ((self.tok(3).kind == K::Ident && self.tok(4).kind == K::Gt)
+                || (self.tok_text(3) == "mut"
+                    && self.tok(4).kind == K::Ident
+                    && self.tok(5).kind == K::Gt))
     }
 
     /// `<C>()` after `get`, `has`, `remove` or `res`.
     fn access_tail(&mut self) {
         self.bump(); // `<`
+        if self.at(K::Ident) && self.text() == "mut" && self.tok(1).kind == K::Ident {
+            self.bump(); // `mut`: `res<mut R>()`, `e.get<mut C>()`
+        }
         self.ty();
         self.expect(K::Gt, "`>`");
         if self.expect(K::LParen, "`()`") {
@@ -1525,7 +1530,10 @@ impl<'a> Parser<'a> {
                 if self.text() == "res"
                     && self.tok(1).kind == K::Lt
                     && self.tok(2).kind == K::Ident
-                    && self.tok(3).kind == K::Gt =>
+                    && (self.tok(3).kind == K::Gt
+                        || (self.tok_text(2) == "mut"
+                            && self.tok(3).kind == K::Ident
+                            && self.tok(4).kind == K::Gt)) =>
             {
                 self.start(K::AccessExpr);
                 self.bump(); // `res`

@@ -368,9 +368,9 @@ fn migrate_cmd(args: &[String]) -> ExitCode {
             for (a, b, raw) in string_literals(&src) {
                 out.push_str(&src[at..a]);
                 if raw {
-                    out.push_str(&gobo_core::migrate::migrate_l4f(&src[a..b]));
+                    out.push_str(&gobo_core::migrate::migrate(&src[a..b]));
                 } else if let Some(text) = unescape(&src[a..b]) {
-                    let new = gobo_core::migrate::migrate_l4f(&text);
+                    let new = gobo_core::migrate::migrate(&text);
                     if new == text {
                         out.push_str(&src[a..b]);
                     } else {
@@ -384,7 +384,7 @@ fn migrate_cmd(args: &[String]) -> ExitCode {
             out.push_str(&src[at..]);
             out
         } else {
-            gobo_core::migrate::migrate_l4f(&src)
+            gobo_core::migrate::migrate(&src)
         };
         if out != src {
             dirty = true;

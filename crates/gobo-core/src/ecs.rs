@@ -15,6 +15,7 @@
 //!   which the loop names stand for the row's cells, and one host call that writes the changed
 //!   cells back. The whole query costs two host calls, not two per entity.
 //! * Everything else (`event`, `message`, `resource`, `component`) is a plain struct with a role.
+use crate::ecs_wb as wb;
 use crate::hir::Hir;
 use gobo_syntax::ast::*;
 use gobo_syntax::{Diagnostic, Span};
@@ -867,6 +868,9 @@ struct Pass {
     n_spawn: u32,
     /// Components with no fields (markers): `get<C>()` cannot carry a row of zero words, so it tests `has`.
     markers: HashSet<String>,
+    /// Functions that may suspend (`coro`s of the program), for the write-back rule.
+    coro_fns: HashSet<String>,
+    n_wb: u32,
 }
 
 /// The result of [`desugar`].
@@ -901,6 +905,8 @@ pub fn desugar(module: Module, skip: usize) -> Desugared {
         dyn_ops: Vec::new(),
         n_spawn: 0,
         markers: HashSet::new(),
+        coro_fns: HashSet::new(),
+        n_wb: 0,
     };
     for it in &module.items {
         match it {
@@ -924,6 +930,9 @@ pub fn desugar(module: Module, skip: usize) -> Desugared {
             Item::Behaviour(d) => p.behaviours.push(d.name.name.clone()),
             Item::Fn(f) => {
                 p.user_fns.insert(f.name.name.clone());
+                if f.coro {
+                    p.coro_fns.insert(f.name.name.clone());
+                }
             }
             Item::System(f) => {
                 p.user_fns.insert(f.name.name.clone());
@@ -1075,6 +1084,231 @@ impl Pass {
             d
         } else {
             d.with_help(help)
+        });
+    }
+
+    /// `var g = res<mut G>()`: the copy is written back after each statement that changes it.
+    fn writebacks(&mut self, b: &mut Block) {
+        let mut i = 0;
+        while i < b.stmts.len() {
+            let found = match &b.stmts[i] {
+                Stmt::Let(l) => match &l.init.kind {
+                    ExprKind::Access {
+                        op: AccessOp::Res,
+                        ty,
+                        mutable,
+                        ..
+                    } => Some((
+                        l.name.name.clone(),
+                        l.mutable,
+                        *mutable,
+                        type_name(ty).unwrap_or("").to_string(),
+                        l.span,
+                    )),
+                    _ => None,
+                },
+                _ => None,
+            };
+            i += 1;
+            let Some((name, is_var, is_mut, ty, span)) = found else {
+                continue;
+            };
+            if !is_mut {
+                if is_var {
+                    self.err(
+                        "E0264",
+                        format!("`{name}` is a read-only copy of `{ty}`: changing it changes nothing"),
+                        span,
+                        &format!("write `var {name} = res<mut {ty}>()` to change the resource, or `let {name} = res<{ty}>()` to read it"),
+                    );
+                }
+                continue;
+            }
+            if !is_var {
+                self.err(
+                    "E0264",
+                    format!("`res<mut {ty}>()` is bound with `var`"),
+                    span,
+                    &format!("write `var {name} = res<mut {ty}>()`"),
+                );
+                continue;
+            }
+            let rest = b.stmts.split_off(i);
+            let mut tmp = Block {
+                stmts: rest,
+                tail: b.tail.take(),
+                span: b.span,
+            };
+            let coros = &self.coro_fns;
+            let waits = |n: &str| {
+                coros.contains(n)
+                    || crate::hostmod::module("time").is_some_and(|m| m.function(n).is_some())
+            };
+            if let Some(sp) = wb::first_suspension(&tmp.stmts, &tmp.tail, &waits) {
+                self.err(
+                    "E0263",
+                    format!("`{name}` (`res<mut {ty}>()`) is held across a suspension"),
+                    sp,
+                    "the copy would be stale when the coroutine resumes: end its scope before the wait, or read the resource again after it",
+                );
+            }
+            let nm = name.clone();
+            wb::instrument_block(&mut tmp, &name, &move |sp| Expr {
+                kind: ExprKind::Call {
+                    callee: Box::new(path("insert_res", sp)),
+                    args: vec![Arg {
+                        var: false,
+                        expr: path(&nm, sp),
+                    }],
+                },
+                span: sp,
+            });
+            b.stmts.extend(tmp.stmts);
+            b.tail = tmp.tail;
+        }
+    }
+
+    /// `if let Some(t) = e.get<mut C>() { .. }` (and the `match` of a `let .. else`): `t` is a copy
+    /// that is written back to `e` after each statement that changes it.
+    fn get_mut_binding(&mut self, e: &mut Expr) {
+        let is_get_mut = |s: &Expr| {
+            matches!(
+                &s.kind,
+                ExprKind::Access {
+                    op: AccessOp::Get,
+                    mutable: true,
+                    ..
+                }
+            )
+        };
+        let span = e.span;
+        let hit = match &e.kind {
+            ExprKind::IfLet { scrut, .. } | ExprKind::Match { scrut, .. } => is_get_mut(scrut),
+            _ => false,
+        };
+        if !hit {
+            return;
+        }
+        self.n_wb += 1;
+        let (ent, tmp) = (format!("$e{}", self.n_wb), format!("$t{}", self.n_wb));
+        let mut target = None;
+        {
+            let scrut = match &mut e.kind {
+                ExprKind::IfLet { scrut, .. } | ExprKind::Match { scrut, .. } => scrut,
+                _ => return,
+            };
+            if let ExprKind::Access { base, mutable, .. } = &mut scrut.kind {
+                target = Some(base.take().map_or_else(|| path("self", span), |b| *b));
+                *base = Some(Box::new(path(&ent, span)));
+                *mutable = false;
+            }
+        }
+        let target = target.unwrap_or_else(|| path("self", span));
+        let (ent2, tmp2) = (ent.clone(), tmp.clone());
+        let bind = |pat: &mut Pat, body: &mut dyn FnMut(&str, &str), this: &mut Pass| {
+            if let PatKind::Variant(v, ps) = &mut pat.kind
+                && v == "Some"
+                && ps.len() == 1
+                && let PatKind::Bind(n) = &mut ps[0].kind
+            {
+                let user = std::mem::replace(n, tmp2.clone());
+                body(&user, &ent2);
+                return;
+            }
+            this.err(
+                "E0264",
+                "bind a `get<mut C>()` result with `Some(name)`",
+                pat.span,
+                "`e.get<mut C>()` is an option: `if let Some(c) = e.get<mut C>() { c.x = 1 }`",
+            );
+        };
+        let tmpname = tmp.clone();
+        let mk_wb = |user: &str, ent: &str| {
+            let (u, en) = (user.to_string(), ent.to_string());
+            move |sp: Span| Expr {
+                kind: ExprKind::Call {
+                    callee: Box::new(path("insert", sp)),
+                    args: vec![
+                        Arg {
+                            var: false,
+                            expr: path(&en, sp),
+                        },
+                        Arg {
+                            var: false,
+                            expr: path(&u, sp),
+                        },
+                    ],
+                },
+                span: sp,
+            }
+        };
+        let var_let = |user: &str, sp: Span| {
+            Stmt::Let(LetStmt {
+                mutable: true,
+                name: ident(user, sp),
+                ty: None,
+                init: path(&tmpname, sp),
+                span: sp,
+            })
+        };
+        let mut inner = std::mem::replace(&mut e.kind, ExprKind::Error);
+        match &mut inner {
+            ExprKind::IfLet { pat, then, .. } => {
+                let mut user = String::new();
+                bind(pat, &mut |u, _| user = u.to_string(), self);
+                if !user.is_empty() {
+                    let f = mk_wb(&user, &ent);
+                    wb::instrument_block(then, &user, &f);
+                    then.stmts.insert(0, var_let(&user, span));
+                }
+            }
+            ExprKind::Match { arms, .. } => {
+                for arm in arms {
+                    let mut user = String::new();
+                    bind(&mut arm.pat, &mut |u, _| user = u.to_string(), self);
+                    if user.is_empty() {
+                        continue;
+                    }
+                    let f = mk_wb(&user, &ent);
+                    let sp = arm.body.span;
+                    let body = std::mem::replace(
+                        &mut arm.body,
+                        Expr {
+                            kind: ExprKind::Unit,
+                            span: sp,
+                        },
+                    );
+                    let mut blk = match body.kind {
+                        ExprKind::Block(b) => b,
+                        _ => Block {
+                            stmts: vec![],
+                            tail: Some(Box::new(body)),
+                            span: sp,
+                        },
+                    };
+                    wb::instrument_block(&mut blk, &user, &f);
+                    blk.stmts.insert(0, var_let(&user, sp));
+                    arm.body = Expr {
+                        kind: ExprKind::Block(blk),
+                        span: sp,
+                    };
+                }
+            }
+            _ => {}
+        }
+        e.kind = ExprKind::Block(Block {
+            stmts: vec![
+                Stmt::Let(LetStmt {
+                    mutable: false,
+                    name: ident(&ent, span),
+                    ty: None,
+                    init: target,
+                    span,
+                }),
+                Stmt::Expr(Expr { kind: inner, span }),
+            ],
+            tail: None,
+            span,
         });
     }
 
@@ -1628,6 +1862,7 @@ impl Pass {
     // ---- queries: find `for .. in query<..>` and `removed<C>()` -------------------------------
 
     fn rewrite_block(&mut self, b: &mut Block) {
+        self.writebacks(b);
         for s in &mut b.stmts {
             match s {
                 Stmt::Let(l) => self.rewrite(&mut l.init),
@@ -1641,6 +1876,7 @@ impl Pass {
 
     fn rewrite(&mut self, e: &mut Expr) {
         let span = e.span;
+        self.get_mut_binding(e);
         // children first, so nested queries get their own ids in source order
         match &mut e.kind {
             ExprKind::Interp(parts) => {
@@ -1794,7 +2030,7 @@ impl Pass {
     /// `e.get<C>()`, `e.has<C>()`, `res<R>()` become calls of typed row functions.
     fn access(&mut self, e: &mut Expr) {
         let span = e.span;
-        let ExprKind::Access { base, op, ty } = std::mem::replace(&mut e.kind, ExprKind::Error)
+        let ExprKind::Access { base, op, ty, .. } = std::mem::replace(&mut e.kind, ExprKind::Error)
         else {
             return;
         };
@@ -2049,7 +2285,7 @@ impl Pass {
                     ),
                     _ => return,
                 },
-                (ExprKind::Path(f), 1) if f == "set_res" => match lit_name(&args[0].expr) {
+                (ExprKind::Path(f), 1) if f == "insert_res" => match lit_name(&args[0].expr) {
                     Some(n) if self.info.resources.iter().any(|r| r.name == n) => {
                         (OP_SET_RES, None, Some(args[0].expr.clone()), n)
                     }
@@ -2136,7 +2372,7 @@ impl Pass {
             return false;
         }
         let (op, method, value, target) = match (f.as_str(), args.len()) {
-            ("set_res", 1) => (OP_SET_RES, "$set_res", &args[0].expr, None),
+            ("insert_res", 1) => (OP_SET_RES, "$insert_res", &args[0].expr, None),
             ("send", 1) => (OP_SEND, "$send", &args[0].expr, None),
             ("insert", 2) => (OP_INSERT, "$insert", &args[1].expr, Some(&args[0].expr)),
             ("trigger", 2) => (OP_TRIGGER, "$trigger", &args[1].expr, Some(&args[0].expr)),
@@ -2183,7 +2419,7 @@ impl Pass {
             let (names, method): (Vec<String>, &str) = match op {
                 OP_SET_RES => (
                     self.info.resources.iter().map(|t| t.name.clone()).collect(),
-                    "$set_res",
+                    "$insert_res",
                 ),
                 OP_SEND => (
                     self.info.messages.iter().map(|t| t.name.clone()).collect(),
@@ -2449,20 +2685,23 @@ impl Pass {
             };
         }
         for ((v, var_flag), it) in vars.iter().zip(&items) {
-            if it.mutable && !var_flag {
-                self.err(
-                    "E0224",
-                    format!("`{}` is a `mut` item: write `var {}`", v.name, v.name),
-                    v.span,
-                    "`var` marks the bindings that write back to the component",
-                );
-            }
             if !it.mutable && *var_flag {
                 self.err(
                     "E0224",
                     format!("`{}` is not `mut` in the query", v.name),
                     v.span,
                     "write `mut` before the component in `query<..>` to write it",
+                );
+            }
+            if !it.mutable
+                && matches!(it.kind, QItemKind::Component(_))
+                && let Some(sp) = wb::first_mutation(&body, &v.name)
+            {
+                self.err(
+                    "E0265",
+                    format!("`{}` is read-only: its query item is not `mut`", v.name),
+                    sp,
+                    "write `mut` before the component in `query<..>` to change it; a change to a read-only copy would be lost",
                 );
             }
         }

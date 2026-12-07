@@ -1,0 +1,277 @@
+//! `gobo migrate` for L4g: the rules that bring an L4f file to the L4g syntax.
+//!
+//! Every rule returns [`Finding`]s: where the old form is, what it is called, and the edits that
+//! rewrite it. The language server shows each finding as an error (`E0261`) whose quick fix is
+//! the whole migration of the file, and `gobo migrate` applies all edits. A rule may only edit
+//! what it finds, so comments and layout stay and a migrated file has no findings.
+use crate::migrate::apply;
+use gobo_syntax::green::Node;
+use gobo_syntax::{Parsed, Span, SyntaxKind as K};
+
+/// One place that is written in the L4f way.
+#[derive(Debug, Clone)]
+pub struct Finding {
+    pub span: Span,
+    pub msg: String,
+    pub help: String,
+    pub edits: Vec<(Span, String)>,
+}
+
+fn walk<'t>(n: Node<'t>, f: &mut dyn FnMut(Node<'t>)) {
+    f(n);
+    for c in n.child_nodes() {
+        walk(c, f);
+    }
+}
+
+/// The span of a whole statement including its line when it stands alone on it.
+fn line_span(src: &str, cs: Span) -> Span {
+    let bytes = src.as_bytes();
+    let line_start = src[..cs.start as usize].rfind('\n').map_or(0, |i| i + 1);
+    let alone = src[line_start..cs.start as usize].trim().is_empty();
+    let mut end = cs.end as usize;
+    while end < bytes.len() && (bytes[end] == b' ' || bytes[end] == b'\t') {
+        end += 1;
+    }
+    if alone && end < bytes.len() && bytes[end] == b'\n' {
+        end += 1;
+    }
+    let start = if alone { line_start } else { cs.start as usize };
+    Span::new(start as u32, end as u32)
+}
+
+fn ident_text<'t>(n: Node<'t>) -> Vec<&'t str> {
+    n.child_tokens()
+        .filter(|t| t.kind() == K::Ident)
+        .map(|t| t.text())
+        .collect()
+}
+
+/// A call `name(arg)` of a free function: the callee's name.
+fn call_of<'t>(n: Node<'t>) -> Option<(&'t str, Node<'t>)> {
+    if n.kind() != K::CallExpr {
+        return None;
+    }
+    let callee = n.child_nodes().next()?;
+    if callee.kind() != K::PathExpr {
+        return None;
+    }
+    let ids = ident_text(callee);
+    if ids.len() != 1 {
+        return None;
+    }
+    Some((ids[0], callee))
+}
+
+fn args_of<'t>(call: Node<'t>) -> Vec<Node<'t>> {
+    call.child_node(K::ArgList)
+        .map(|al| al.child_nodes().filter(|a| a.kind() == K::Arg).collect())
+        .unwrap_or_default()
+}
+
+pub fn findings(parsed: &Parsed, src: &str) -> Vec<Finding> {
+    let mut out = Vec::new();
+    let root = parsed.tree.root();
+    res_mut(root, src, &mut out);
+    query_var(root, &mut out);
+    use_set_res(root, &mut out);
+    out.sort_by_key(|f| f.span.start);
+    out
+}
+
+/// `for (e, var t) in query<Entity, mut T>()`: `mut` in the query already means write-back.
+fn query_var(root: Node<'_>, out: &mut Vec<Finding>) {
+    walk(root, &mut |n| {
+        if n.kind() != K::ForExpr || n.child_node(K::QueryExpr).is_none() {
+            return;
+        }
+        // the `var` flags of the loop pattern, only where the query item is `mut`
+        let q = n.child_node(K::QueryExpr).unwrap();
+        let mut_items: Vec<bool> = {
+            // one entry per item: is it preceded by `mut`?
+            let mut v = Vec::new();
+            let mut depth = 0i32;
+            let mut mutated = false;
+            let mut started = false;
+            for t in q.children() {
+                match t.kind() {
+                    K::Lt if !started => {
+                        started = true;
+                        depth = 1;
+                        v.clear();
+                        mutated = false;
+                    }
+                    K::Gt if started && depth == 1 => break,
+                    K::Ident if started && depth == 1 && t.text() == "mut" => mutated = true,
+                    K::TypeRef | K::OptionType | K::ListType if started => {
+                        v.push(mutated);
+                        mutated = false;
+                    }
+                    _ => {}
+                }
+            }
+            v
+        };
+        let kids: Vec<Node<'_>> = n.children().collect();
+        let mut idx = 0usize;
+        for (k, t) in kids.iter().enumerate() {
+            if t.kind() == K::InKw {
+                break;
+            }
+            if t.kind() == K::VarKw && mut_items.get(idx).copied().unwrap_or(false) {
+                let mut end = t.span().end;
+                for w in &kids[k + 1..] {
+                    if w.kind() == K::Whitespace {
+                        end = w.span().end;
+                    } else {
+                        break;
+                    }
+                }
+                out.push(Finding {
+                    span: t.span(),
+                    msg: "`var` is not written in a query pattern".into(),
+                    help: "`mut` in `query<..>` already means that the binding writes back".into(),
+                    edits: vec![(Span::new(t.span().start, end), String::new())],
+                });
+            }
+            if t.kind() == K::Ident {
+                idx += 1;
+            }
+        }
+    });
+}
+
+/// `var g = res<G>(); ..; set_res(g)` is `var g = res<mut G>()`, and `set_res(x)` is `insert_res(x)`.
+fn res_mut(root: Node<'_>, src: &str, out: &mut Vec<Finding>) {
+    let mut handled: Vec<Span> = Vec::new();
+    walk(root, &mut |blk| {
+        if blk.kind() != K::Block {
+            return;
+        }
+        let kids: Vec<Node<'_>> = blk.child_nodes().collect();
+        for (i, st) in kids.iter().enumerate() {
+            if st.kind() != K::LetStmt || st.child_token(K::VarKw).is_none() {
+                continue;
+            }
+            let Some(name) = st.child_tokens().find(|t| t.kind() == K::Ident) else {
+                continue;
+            };
+            let Some(acc) = st.child_node(K::AccessExpr) else {
+                continue;
+            };
+            if ident_text(acc).first() != Some(&"res") {
+                continue;
+            }
+            let Some(ty) = acc.child_nodes().find(|c| matches!(c.kind(), K::TypeRef)) else {
+                continue;
+            };
+            if acc.child_tokens().any(|t| t.text() == "mut") {
+                continue;
+            }
+            // every `set_res(name)` statement after the binding, at any depth
+            let mut writes: Vec<Node<'_>> = Vec::new();
+            for later in &kids[i + 1..] {
+                walk(*later, &mut |x| {
+                    if x.kind() == K::ExprStmt
+                        && let Some(c) = x.child_nodes().next()
+                        && let Some(("set_res", _)) = call_of(c)
+                    {
+                        let a = args_of(c);
+                        if a.len() == 1 && a[0].content_span_text(src).trim() == name.text() {
+                            writes.push(x);
+                        }
+                    }
+                });
+            }
+            // a tail `set_res(g)` is a block tail: an ExprStmt-less CallExpr
+            if writes.is_empty() {
+                continue;
+            }
+            let mut edits = vec![(
+                Span::new(ty.span().start, ty.span().start),
+                "mut ".to_string(),
+            )];
+            for w in &writes {
+                handled.push(w.content_span());
+                edits.push((line_span(src, w.content_span()), String::new()));
+            }
+            out.push(Finding {
+                span: st.content_span(),
+                msg: format!(
+                    "`var {} = res<..>()` written back with `set_res`",
+                    name.text()
+                ),
+                help: "write `res<mut R>()`: the binding is written back after each change".into(),
+                edits,
+            });
+        }
+    });
+    // every other `set_res(x)` is `insert_res(x)`
+    walk(root, &mut |n| {
+        if let Some(("set_res", callee)) = call_of(n)
+            && !handled
+                .iter()
+                .any(|h| h.start <= n.span().start && n.span().end <= h.end + 1)
+            && let Some(t) = callee.child_tokens().find(|t| t.kind() == K::Ident)
+        {
+            out.push(Finding {
+                span: t.span(),
+                msg: "`set_res` is `insert_res`".into(),
+                help: "`insert_res(value)` replaces the resource".into(),
+                edits: vec![(t.span(), "insert_res".into())],
+            });
+        }
+    });
+}
+
+/// `use ecs::{.., set_res}` names `insert_res` now.
+fn use_set_res(root: Node<'_>, out: &mut Vec<Finding>) {
+    walk(root, &mut |n| {
+        if n.kind() == K::UseDecl && ident_text(n).first() == Some(&"ecs") {
+            for t in n.child_tokens() {
+                if t.kind() == K::Ident && t.text() == "set_res" {
+                    out.push(Finding {
+                        span: t.span(),
+                        msg: "`set_res` is `insert_res`".into(),
+                        help: "`insert_res(value)` replaces the resource".into(),
+                        edits: vec![(t.span(), "insert_res".into())],
+                    });
+                }
+            }
+        }
+    });
+}
+
+trait Text {
+    fn content_span_text<'a>(&self, src: &'a str) -> &'a str;
+}
+impl Text for Node<'_> {
+    fn content_span_text<'a>(&self, src: &'a str) -> &'a str {
+        let s = self.content_span();
+        &src[s.start as usize..s.end as usize]
+    }
+}
+
+/// The L4g form of a script: every rule applied until nothing is left to do.
+pub fn migrate_l4g(src: &str) -> String {
+    let mut cur = src.to_string();
+    for _ in 0..4 {
+        let parsed = gobo_syntax::parse_module(&cur);
+        if parsed
+            .diagnostics
+            .iter()
+            .any(|d| d.severity == gobo_syntax::Severity::Error)
+        {
+            break;
+        }
+        let edits: Vec<(Span, String)> = findings(&parsed, &cur)
+            .into_iter()
+            .flat_map(|f| f.edits)
+            .collect();
+        if edits.is_empty() {
+            break;
+        }
+        cur = apply(&cur, &edits);
+    }
+    cur
+}

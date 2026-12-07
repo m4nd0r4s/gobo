@@ -405,6 +405,8 @@ pub enum ExprKind {
         base: Option<Box<Expr>>,
         op: AccessOp,
         ty: TypeExpr,
+        /// `res<mut R>()`, `e.get<mut C>()`: the binding writes back.
+        mutable: bool,
     },
     /// `race { a  b }` and `all { a  b }`: every statement of the block is a branch task; `race`
     /// finishes with the first branch and cancels the others, `all` waits for every branch.
