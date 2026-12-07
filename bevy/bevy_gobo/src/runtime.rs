@@ -283,6 +283,8 @@ struct Loaded {
     btypes: Vec<BType>,
     systems: Vec<SysRt>,
     q: Box<QState>,
+    /// `(function, test name)` of every `@test` and `test \"..\"` of the script.
+    tests: Vec<(String, String)>,
 }
 
 struct Dead {
@@ -457,6 +459,8 @@ pub struct GoboRuntime {
     pub log: Vec<String>,
     /// Counts the scripts loaded so far (the debugger refreshes its snapshot when it changes).
     pub(crate) generation: u64,
+    /// Root tasks (owner 0: tests) that trapped: message and 1-based location.
+    pub root_traps: Vec<(String, Option<(u32, u32)>)>,
 }
 
 impl Default for GoboRuntime {
@@ -537,6 +541,7 @@ impl GoboRuntime {
             elapsed: 0.0,
             log: Vec::new(),
             generation: 0,
+            root_traps: Vec::new(),
         }
     }
 
@@ -728,6 +733,17 @@ impl GoboRuntime {
             }
         };
         let table = TypeTable::from_hir("gobo", &hir);
+        let tests: Vec<(String, String)> = hir
+            .fns
+            .iter()
+            .filter(|f| f.attrs.test)
+            .map(|f| {
+                (
+                    f.name.clone(),
+                    f.attrs.test_name.clone().unwrap_or_else(|| f.name.clone()),
+                )
+            })
+            .collect();
         drop(hir);
         let ecs = prog.ecs.clone();
         // 1. changes that would alter the ECS layout under live entities
@@ -1249,6 +1265,7 @@ impl GoboRuntime {
             btypes,
             systems,
             q,
+            tests,
         });
         // `on reload`: the state is already migrated
         let todo: Vec<usize> = self
@@ -1445,6 +1462,7 @@ struct Tasks<'a> {
     btypes: &'a [BType],
     names: &'a HashMap<u16, String>,
     problems: &'a mut Vec<Problem>,
+    root_traps: &'a mut Vec<(String, Option<(u32, u32)>)>,
     src: &'a str,
 }
 
@@ -1466,6 +1484,10 @@ impl Tasks<'_> {
 
 impl TaskHost for Tasks<'_> {
     fn enter(&mut self, owner: u64) -> Option<(*mut u64, usize)> {
+        if owner == 0 {
+            // a root task (a test) has no instance
+            return Some((std::ptr::null_mut(), 0));
+        }
         let world = self.world;
         let (arena, d, bt) = self.find(owner)?;
         if arena.state[d] != State::Active {
@@ -1480,6 +1502,9 @@ impl TaskHost for Tasks<'_> {
         Some((unsafe { arena.data.as_mut_ptr().add(d * stride) }, stride))
     }
     fn leave(&mut self, owner: u64, completed: bool) {
+        if owner == 0 {
+            return;
+        }
         let world = self.world;
         let Some((arena, d, bt)) = self.find(owner) else {
             return;
@@ -1491,6 +1516,11 @@ impl TaskHost for Tasks<'_> {
     }
     fn trapped(&mut self, owner: u64, err: ScriptError) {
         let src = self.src;
+        if owner == 0 {
+            self.root_traps
+                .push(gobo_core::testing::failure_of(src, &err));
+            return;
+        }
         let (tid, ..) = decode_owner(owner);
         let name = self.names.get(&tid).cloned().unwrap_or_default();
         let Some((arena, d, _)) = self.find(owner) else {
@@ -1597,6 +1627,7 @@ impl GoboRuntime {
             arenas,
             problems,
             type_names,
+            root_traps,
             ..
         } = self;
         let Some(ld) = loaded.as_mut() else { return };
@@ -1626,6 +1657,7 @@ impl GoboRuntime {
                 btypes,
                 names: type_names,
                 problems,
+                root_traps,
                 src,
             };
             let mut ctx = HostCtx {
@@ -1638,6 +1670,49 @@ impl GoboRuntime {
             unsafe { vm.run_tasks(&mut ctx as *mut HostCtx as *mut (), &mut host) };
         }
         retired.retain(|r| !r.rt.vm().tasks().is_empty());
+    }
+
+    /// The tests of the loaded script: `(function, name, is a coroutine)`. Only coroutine tests
+    /// (`@test coro fn`) can run in the app: they wait in game time.
+    pub fn tests(&self) -> Vec<(String, String, bool)> {
+        let Some(l) = self.loaded.as_ref() else {
+            return Vec::new();
+        };
+        l.tests
+            .iter()
+            .map(|(f, n)| {
+                let coro = l
+                    .prog
+                    .func_index(f)
+                    .is_some_and(|i| l.prog.funcs[i as usize].may_yield);
+                (f.clone(), n.clone(), coro)
+            })
+            .collect()
+    }
+
+    /// Start the parameterless coroutine `function` as a **root task** (owner 0, no instance):
+    /// how a `@test coro` runs in the app, in game time.
+    pub fn spawn_root_task(&mut self, function: &str) -> Result<(), String> {
+        let l = self.loaded.as_mut().ok_or("no script is loaded")?;
+        let id = l
+            .prog
+            .func_index(function)
+            .ok_or_else(|| format!("no function `{function}`"))?;
+        l.rt.vm_mut()
+            .spawn_task(id, 0)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    /// How many root tasks are alive.
+    pub fn root_tasks_alive(&self) -> usize {
+        self.loaded.as_ref().map_or(0, |l| {
+            l.rt.vm()
+                .task_infos()
+                .iter()
+                .filter(|t| t.owner == 0)
+                .count()
+        })
     }
 
     /// Start the coroutines marked `run` of the instance at dense index `d`.

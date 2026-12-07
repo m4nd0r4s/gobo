@@ -19,6 +19,7 @@ mod columns;
 mod debug;
 mod host;
 mod runtime;
+pub mod testing;
 
 pub use codec::*;
 pub use debug::{GoboDebugPlugin, GoboDebugServer};
