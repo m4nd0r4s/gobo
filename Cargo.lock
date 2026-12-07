@@ -75,6 +75,7 @@ name = "gobo-cli"
 version = "0.0.0"
 dependencies = [
  "gobo-core",
+ "gobo-lsp",
  "gobo-syntax",
 ]
 

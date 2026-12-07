@@ -1,0 +1,42 @@
+3:9 ShotA [message]
+    message ShotA
+3:17 n [field · int]
+    (field) n: int
+4:9 ShotB [message]
+    message ShotB
+4:17 n [field · int]
+    (field) n: int
+7:11 TurretTimer [behaviour]
+    behaviour TurretTimer requires Transform
+    A turret that fires `shots` times, half a second apart: a repeating Timer in `on update`.
+8:12 shots [export · int]
+    export shots: int
+    Shown in Details as a number field
+9:9 cooldown [var · Timer]
+    var cooldown: Timer
+10:9 fired [var · int]
+    var fired: int
+12:8 on update [hook]
+    on update(dt: float)
+22:11 TurretCoro [behaviour]
+    behaviour TurretCoro requires Transform
+    The same turret as a coroutine: the order of the code is the order of events.
+23:12 shots [export · int]
+    export shots: int
+    Shown in Details as a number field
+24:9 fired [var · int]
+    var fired: int
+26:10 run [coro · ()]
+    coro fn run()
+    _a coroutine: it can `wait`; a reload restarts it unless `@reload(finish)`_
+36:11 Recorder [behaviour]
+    behaviour Recorder
+    Counts what the turrets said, so a test can read it frame by frame.
+37:9 a [var · int]
+    var a: int
+38:9 b [var · int]
+    var b: int
+39:8 on message [hook]
+    on message(m: ShotA)
+40:8 on message [hook]
+    on message(m: ShotB)

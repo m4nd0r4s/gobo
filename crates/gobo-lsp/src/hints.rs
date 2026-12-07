@@ -256,7 +256,7 @@ pub fn inlay_hints(ws: &Workspace, doc: &Document, a: &FileAnalysis, range: Span
                 continue;
             }
             let start = doc.lines.line_start(l0);
-            let end = doc.lines.line_start(l0 + 1).min(doc.text.len() as u32);
+            let end = doc.lines.line_end(l0, doc.text.len());
             let end = (start as usize
                 + doc.text[start as usize..end as usize]
                     .trim_end_matches(['\n', '\r'])
@@ -325,8 +325,11 @@ pub fn signature_help(ws: &Workspace, doc: &Document, a: &FileAnalysis, offset: 
     let Some(open) = open else { return Json::Null };
     let head = upto[..open].trim_end();
     let name_start = head
-        .rfind(|c: char| !(c.is_alphanumeric() || c == '_' || c == ':'))
-        .map_or(0, |i| i + 1);
+        .char_indices()
+        .rev()
+        .take_while(|(_, c)| c.is_alphanumeric() || *c == '_' || *c == ':')
+        .last()
+        .map_or(head.len(), |(i, _)| i);
     let name = &head[name_start..];
     if name.is_empty() {
         return Json::Null;

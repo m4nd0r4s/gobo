@@ -1,0 +1,2 @@
+coro run() {  `self.`: a b curve entity secs transform trips run
+coro run() {  scope: a b curve run secs self trips

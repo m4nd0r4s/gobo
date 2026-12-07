@@ -13,6 +13,7 @@ path = "src/main.rs"
 [dependencies]
 gobo-core.workspace = true
 gobo-syntax.workspace = true
+gobo-lsp.workspace = true
 
 [lints]
 workspace = true

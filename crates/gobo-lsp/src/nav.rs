@@ -115,8 +115,12 @@ pub fn details_line(detail: &str, attrs: &[String]) -> String {
         }
     };
     if let Some(u) = arg("unit") {
-        how.push(' ');
-        how.push_str(u.trim_matches('"'));
+        let u = u.trim_matches('"');
+        if how.starts_with("a slider") {
+            how.push_str(&format!(" {u}"));
+        } else {
+            how.push_str(&format!(" ({u})"));
+        }
     }
     if let Some(g) = arg("group") {
         how.push_str(&format!(", group {}", g.trim_matches('"')));

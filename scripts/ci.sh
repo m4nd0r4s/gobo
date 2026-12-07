@@ -17,7 +17,12 @@
 #    GOBO_CI_BEVY=0 skips it (it compiles Bevy);
 # 6. the swap seam: the rowan differential test of the spikes (skipped if rowan is not
 #    available offline, unless GOBO_CI_STRICT is set);
-# 7. a short libFuzzer run of every target (parse, pipeline, verify, ron, fmt, interface) when
+# 6b. the language server (L4a): `gobo-lsp` builds in the `editor` profile (panic = unwind), a longer
+#    run of the edit fuzz (incremental re-parse against a full parse, every feature asked after
+#    every edit) and the keystroke latency budget (2,000 lines, 50 ms); and the VS Code extension's
+#    files are valid (node, if present);
+# 7. a short libFuzzer run of every target (parse, pipeline, verify, ron, fmt, interface,
+#    reparse, lsp) when
 #    nightly and cargo-fuzz exist (GOBO_FUZZ_SECS, default 20; set 0 to skip), seeded with the
 #    syntax corpus (L2 ECS and L3 coroutine syntax included) and fuzz/gobo.dict;
 #    the deterministic fuzz of the core tests (`mutated_sources_never_panic`) runs in step 3.
@@ -68,6 +73,17 @@ else
   echo "SKIP: bevy_gobo (GOBO_CI_BEVY=0)"
 fi
 
+step "language server: editor profile, edit fuzz, latency budget, VS Code extension files"
+cargo build --profile editor -p gobo-lsp -p gobo-cli
+GOBO_FUZZ_STEPS="${GOBO_LSP_FUZZ_STEPS:-400}" cargo test -p gobo-lsp --release --test robust
+GOBO_FUZZ_STEPS="${GOBO_LSP_FUZZ_STEPS:-400}" GOBO_FUZZ_SEED=7 cargo test -p gobo-syntax --release --test incremental
+cargo test -p gobo-lsp --release --test latency -- --nocapture
+if command -v node >/dev/null 2>&1; then
+  node editors/vscode/check.js
+else
+  echo "SKIP: node is not installed (the VS Code extension files were not checked)"
+fi
+
 step "swap seam: rowan differential test"
 if (cd spikes/lossless-tree && cargo test --release --offline >/dev/null 2>&1); then
   echo "ok: the flat tree and rowan agree on the corpus"
@@ -78,7 +94,7 @@ fi
 
 secs="${GOBO_FUZZ_SECS:-20}"
 if [ "$secs" != 0 ] && command -v cargo-fuzz >/dev/null 2>&1 && rustup toolchain list | grep -q '^nightly'; then
-  for t in parse pipeline verify ron fmt interface; do
+  for t in parse pipeline verify ron fmt interface reparse lsp; do
     step "fuzz $t (${secs}s)"
     # the sanitizer retains freed memory on macOS: do not trip over its RSS accounting
     # the corpus of the syntax tests (including the L3 coroutine syntax) seeds every target, and

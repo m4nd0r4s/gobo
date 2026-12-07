@@ -55,8 +55,17 @@ name = "gobo-fuzz"
 version = "0.0.0"
 dependencies = [
  "gobo-core",
+ "gobo-lsp",
  "gobo-syntax",
  "libfuzzer-sys",
+]
+
+[[package]]
+name = "gobo-lsp"
+version = "0.0.0"
+dependencies = [
+ "gobo-core",
+ "gobo-syntax",
 ]
 
 [[package]]

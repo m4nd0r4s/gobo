@@ -17,6 +17,7 @@ gobo-syntax = { path = "crates/gobo-syntax" }
 gobo-core = { path = "crates/gobo-core" }
 gobo-host = { path = "crates/gobo-host" }
 gobo-cli = { path = "crates/gobo-cli" }
+gobo-lsp = { path = "crates/gobo-lsp" }
 gobo-host-macros = { path = "crates/gobo-host-macros" }
 
 [workspace.lints.rust]
@@ -28,6 +29,15 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 debug = false
+
+# The language server keeps running after a bug in one request: it catches the panic, which
+# `panic = "abort"` (the release profile) would turn into a dead server.
+#   cargo build --profile editor -p gobo-lsp
+[profile.editor]
+inherits = "release"
+panic = "unwind"
+lto = "thin"
+codegen-units = 16
 
 [profile.bench]
 inherits = "release"

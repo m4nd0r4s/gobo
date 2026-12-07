@@ -44,6 +44,15 @@ impl LineIndex {
             .unwrap_or(*self.starts.last().unwrap())
     }
 
+    /// The offset where `line` ends, newline included: the start of the next line, or the end of
+    /// the text for the last one.
+    pub fn line_end(&self, line: u32, text_len: usize) -> u32 {
+        self.starts
+            .get(line as usize + 1)
+            .copied()
+            .unwrap_or(text_len as u32)
+    }
+
     /// The line (0-based) that holds `offset`.
     pub fn line_of(&self, offset: u32) -> u32 {
         self.starts.partition_point(|&s| s <= offset) as u32 - 1

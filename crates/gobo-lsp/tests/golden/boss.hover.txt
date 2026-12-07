@@ -1,0 +1,32 @@
+4:11 Health [component]
+    component Health
+4:20 hp [field · float]
+    (field) hp: float
+5:9 AttackLaunched [message]
+    message AttackLaunched
+5:26 phase [field · int]
+    (field) phase: int
+5:38 n [field · int]
+    (field) n: int
+7:11 Boss [behaviour]
+    behaviour Boss requires Health
+8:9 phase [var · int]
+    var phase: int
+9:9 attacks [var · int]
+    var attacks: int
+10:9 enraged [var · bool]
+    var enraged: bool
+12:10 run [coro · ()]
+    coro fn run()
+    _a coroutine: it can `wait`; a reload restarts it unless `@reload(finish)`_
+35:10 attack [coro · (kind: int)]
+    coro fn attack(kind: int)
+    _a coroutine: it can `wait`; a reload restarts it unless `@reload(finish)`_
+42:11 Arena [behaviour]
+    behaviour Arena
+43:9 seen [var · int]
+    var seen: int
+44:9 phase2 [var · int]
+    var phase2: int
+45:8 on message [hook]
+    on message(m: AttackLaunched)

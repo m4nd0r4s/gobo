@@ -182,7 +182,7 @@ pub fn encode(doc: &Document, a: &FileAnalysis) -> Vec<u32> {
         let mut from = s;
         while from < e {
             let line = doc.lines.line_of(from);
-            let line_end = doc.lines.line_start(line + 1).min(doc.text.len() as u32);
+            let line_end = doc.lines.line_end(line, doc.text.len());
             let to = e.min(line_end);
             let slice = &doc.text[from as usize..to as usize];
             let slice_trim = slice.trim_end_matches(['\n', '\r']);

@@ -1,0 +1,38 @@
+3:6 Wave [data]
+    data Wave
+4:12 count [export · int]
+    export count: int
+    Shown in Details as a number field
+5:23 gap [export · float]
+    export gap: float
+    Shown in Details as a number field (s)
+6:23 pause [export · float]
+    export pause: float
+    Shown in Details as a number field (s)
+8:9 EnemySpawned [message]
+    message EnemySpawned
+8:24 wave [field · int]
+    (field) wave: int
+8:35 index [field · int]
+    (field) index: int
+10:4 waves [fn · () -> [Wave]]
+    fn waves() -> [Wave]
+14:11 Spawner [behaviour]
+    behaviour Spawner
+15:9 wave_no [var · int]
+    var wave_no: int
+16:9 spawned [var · int]
+    var spawned: int
+17:9 done [var · bool]
+    var done: bool
+19:10 run [coro · ()]
+    coro fn run()
+    _a coroutine: it can `wait`; a reload restarts it unless `@reload(finish)`_
+33:11 Field [behaviour]
+    behaviour Field
+34:9 alive [var · int]
+    var alive: int
+35:9 last_wave [var · int]
+    var last_wave: int
+36:8 on message [hook]
+    on message(m: EnemySpawned)

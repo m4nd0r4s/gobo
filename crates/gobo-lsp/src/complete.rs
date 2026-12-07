@@ -91,7 +91,15 @@ impl Items {
         }
         self.out.push(o);
     }
-    fn json(self) -> Json {
+    /// The items sorted by `sortText` (the order of a hash map must not leak into the answer).
+    fn json(mut self) -> Json {
+        let key = |j: &Json| {
+            j.get("sortText")
+                .and_then(Json::as_str)
+                .unwrap_or("")
+                .to_string()
+        };
+        self.out.sort_by_key(key);
         obj([
             ("isIncomplete", false.into()),
             ("items", Json::Arr(self.out)),
@@ -328,8 +336,11 @@ pub fn complete(ws: &Workspace, doc: &Document, offset: u32) -> Json {
     if head.ends_with("::") && cx.before.len() == head.len() {
         let path = &head[..head.len() - 2];
         let name_start = path
-            .rfind(|c: char| !(c.is_alphanumeric() || c == '_'))
-            .map_or(0, |i| i + 1);
+            .char_indices()
+            .rev()
+            .take_while(|(_, c)| c.is_alphanumeric() || *c == '_')
+            .last()
+            .map_or(path.len(), |(i, _)| i);
         paths(&cx, &mut it, &path[name_start..]);
         return it.json();
     }
@@ -576,6 +587,24 @@ fn receiver_type(cx: &Cx<'_>, dot: u32) -> Option<String> {
         return Some(t);
     }
     // a placeholder after the dot
+    if let Some(t) = placeholder_type(cx, dot) {
+        return Some(t);
+    }
+    // the file does not parse around here: follow the written chain `a.b.c` through the
+    // declared types of the names in scope
+    chain_type(cx, dot)
+}
+
+fn placeholder_type(cx: &Cx<'_>, dot: u32) -> Option<String> {
+    let find = |a: &FileAnalysis| -> Option<String> {
+        a.core
+            .trace
+            .exprs
+            .iter()
+            .filter(|(s, _)| s.end == dot && !s.is_empty())
+            .max_by_key(|(s, _)| s.len())
+            .map(|(_, t)| a.core.ty_name(*t))
+    };
     let mut patched = cx.doc.text.clone();
     patched.insert_str(cx.offset as usize, "__c");
     let (parsed, _) = gobo_syntax::incremental::reparse(&cx.doc.parsed, &patched, false);
@@ -584,14 +613,68 @@ fn receiver_type(cx: &Cx<'_>, dot: u32) -> Option<String> {
     find(&a)
 }
 
+/// The type of `a.b.c` before the dot from declarations only: the first name is a local or a
+/// field of the enclosing behaviour (or `self`), the rest are struct fields.
+fn chain_type(cx: &Cx<'_>, dot: u32) -> Option<String> {
+    let text = &cx.doc.text[..dot as usize];
+    let start = text
+        .char_indices()
+        .rev()
+        .take_while(|(_, c)| c.is_alphanumeric() || *c == '_' || *c == '.')
+        .last()
+        .map_or(text.len(), |(i, _)| i);
+    let chain = &text[start..];
+    let mut parts = chain.split('.');
+    let first = parts.next()?;
+    let ix = &cx.a.index;
+    let off = cx.offset;
+    let behaviour = ix.defs.iter().enumerate().find(|(_, b)| {
+        b.origin == Origin::User
+            && b.kind == DefKind::Behaviour
+            && b.full.start <= off
+            && off <= b.full.end
+    });
+    let type_of_detail = |d: &str| d.split_once(": ").map(|(_, t)| t.trim().to_string());
+    let mut ty = if first == "self" {
+        behaviour?.1.name.clone()
+    } else {
+        let local = ix.defs.iter().rev().find(|d| {
+            d.name == first
+                && d.kind.is_local()
+                && d.scope.is_some_and(|s| s.start <= off && off <= s.end)
+        });
+        let def = match local {
+            Some(d) => d,
+            None => {
+                let (bid, _) = behaviour?;
+                ix.defs.iter().find(|d| {
+                    d.name == first
+                        && d.parent == Some(bid)
+                        && matches!(d.kind, DefKind::Export | DefKind::State)
+                })?
+            }
+        };
+        type_of_detail(&def.detail)?
+    };
+    for p in parts {
+        let owner = ty.trim_end_matches('?').to_string();
+        let id = ix.fields.get(&(owner, p.to_string()))?;
+        ty = type_of_detail(&ix.defs[*id].detail)?;
+    }
+    Some(ty)
+}
+
 fn struct_fields(cx: &Cx<'_>) -> Option<Items> {
     let text = &cx.doc.text;
     let upto = &text[..cx.offset as usize];
     let open = unmatched(upto, b'{', b'}')?;
     let head = upto[..open].trim_end();
     let name_start = head
-        .rfind(|c: char| !(c.is_alphanumeric() || c == '_' || c == ':'))
-        .map_or(0, |i| i + 1);
+        .char_indices()
+        .rev()
+        .take_while(|(_, c)| c.is_alphanumeric() || *c == '_' || *c == ':')
+        .last()
+        .map_or(head.len(), |(i, _)| i);
     let name = &head[name_start..];
     let last = name.rsplit("::").next().unwrap_or(name);
     if last.is_empty() || !last.chars().next().is_some_and(char::is_uppercase) {

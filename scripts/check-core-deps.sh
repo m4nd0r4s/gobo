@@ -11,7 +11,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-CORE=(gobo-syntax gobo-core gobo-host gobo-host-macros gobo gobo-cli)
+CORE=(gobo-syntax gobo-core gobo-host gobo-host-macros gobo gobo-cli gobo-lsp)
 FORBID='^(bevy|prism|wgpu|winit|mlua|rowan)'
 fail=0
 

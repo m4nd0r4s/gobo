@@ -1,0 +1,2 @@
+on message(m: AttackLaunched) {  `self.`: entity phase2 seen
+on message(m: AttackLaunched) {  scope: m phase2 seen self

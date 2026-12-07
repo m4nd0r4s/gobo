@@ -1,0 +1,2 @@
+on update(dt: float) {  `self.`: cooldown entity fired shots transform
+on update(dt: float) {  scope: cooldown dt fired self shots

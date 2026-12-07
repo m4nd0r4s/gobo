@@ -9,6 +9,7 @@
 //! gobo fmt [--check] FILE...           format in place (`--check`: list the files that would change)
 //! gobo test FILE [FILTER] [--junit F]  run `test "..." { }` blocks and `@test` functions
 //! gobo disasm FILE [FN]                the bytecode of the file's functions (or of FN)
+//! gobo lsp                             the language server over stdio (the same as `gobo-lsp`)
 //! ```
 use gobo_core::schema::{TypeRef, Value, type_table};
 use gobo_core::vm::{Limits, Vm};
@@ -330,6 +331,7 @@ fn main() -> ExitCode {
                 }
             }
         }
+        Some("lsp") => ExitCode::from(gobo_lsp::server::run_stdio() as u8),
         Some("fmt") => fmt_cmd(&args[1..]),
         Some("test") => test_cmd(&args[1..]),
         _ => fail(

@@ -525,7 +525,7 @@ fn completion_of_typed_names_and_paths() {
     );
     // `@reload(` and `on `
     let v = get(&mut c, "@reload(\n", 8);
-    assert_eq!(v, ["restart", "finish", "abort"]);
+    assert_eq!(v, ["abort", "finish", "restart"]);
     let v = get(&mut c, "on  }", 3);
     assert!(
         v.contains(&"update".to_string()) && v.contains(&"event".to_string()),
