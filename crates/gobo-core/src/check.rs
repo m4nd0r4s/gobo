@@ -327,7 +327,7 @@ fn suggest<'a>(name: &str, cands: impl Iterator<Item = &'a str>) -> Option<Strin
     cands
         .map(|c| (edit_distance(name, c), c))
         .filter(|(d, _)| *d <= max)
-        .min_by_key(|(d, _)| *d)
+        .min_by_key(|(d, c)| (*d, *c)) // ties go to the alphabetically first: the same answer on every run
         .map(|(_, c)| c.to_string())
 }
 
