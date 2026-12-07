@@ -111,6 +111,9 @@ says where the 5 ms go: `ecs::desugar` 23% of the flush (it clones and walks the
 would have cost a visible share of that; keeping the methods in a static table is what kept the number flat. Fix ideas are in bead
 `gobo-i2v.146`.
 
+**CI.** The full `scripts/ci.sh` (fmt, clippy `-D warnings`, the isolation check, tests on the host and `x86_64-apple-darwin`, `bevy_gobo`,
+the language server, the debugger, the nine fuzz targets for 20 s each) ended with `gate passed`.
+
 ## 5. Volley
 
 `gobo migrate scripts` rewrote `Vec3(` to `Vec3::new(`; by hand: `spots.is_empty()`, component writes
