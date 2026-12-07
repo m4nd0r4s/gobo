@@ -52,8 +52,9 @@ fn go(m: Mood, xs: [int]) -> Result<int, string> {
 test "t" { assert_eq(pick(1, 2), 2) }
 "#;
 
-const SEEDS: [&str; 7] = [
+const SEEDS: [&str; 8] = [
     NEW_SYNTAX,
+    include_str!("../../gobo-syntax/tests/corpus/l2.gobo"),
     include_str!("../../gobo-syntax/tests/corpus/weapon.gobo"),
     include_str!("../../gobo-syntax/tests/corpus/trees.gobo"),
     include_str!("../../gobo-syntax/tests/corpus/strings.gobo"),
@@ -63,6 +64,26 @@ const SEEDS: [&str; 7] = [
 ];
 
 const TOKENS: &[&str] = &[
+    "behaviour ",
+    "component ",
+    "event ",
+    "message ",
+    "system ",
+    "on update(dt: float) {",
+    "on event(e: Interacted) {",
+    "on change(h: Health, of: owner) {",
+    "requires ",
+    "query<mut Health, Regen>(without: Regen)",
+    "removed<Regen>()",
+    "?=",
+    "loop {",
+    "break",
+    "continue",
+    "while let Some(x) = y {",
+    "let (a, b) = ",
+    " else {",
+    "self.entity.pos",
+    "insert(e, Dead {})",
     "match ",
     "=>",
     "enum ",
