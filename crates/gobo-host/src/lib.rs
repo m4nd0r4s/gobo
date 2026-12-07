@@ -487,8 +487,14 @@ pub struct Engine<C> {
     rc_values: Option<gobo_core::vm::ValuesHostFn>,
     /// Where `use asset "path" as name` finds the asset's schema (none: it is an error).
     assets: Option<Arc<dyn gobo_core::assets::AssetSchemaProvider>>,
+    /// Where `print` and `log::*` go (a new sink for every runtime); none: the terminal.
+    log_sink: Option<LogSinkFactory>,
+    log_level: gobo_core::log::LogLevel,
     _c: PhantomData<fn(&mut C)>,
 }
+
+/// Makes the sink a new [`Runtime`] logs to.
+pub type LogSinkFactory = Arc<dyn Fn() -> Box<dyn gobo_core::log::LogSink> + Send + Sync>;
 
 impl<C> Default for Engine<C> {
     fn default() -> Self {
@@ -506,8 +512,25 @@ impl<C> Engine<C> {
             rows: None,
             rc_values: None,
             assets: None,
+            log_sink: None,
+            log_level: gobo_core::log::LogLevel::Info,
             _c: PhantomData,
         }
+    }
+    /// Where `print` and `log::*` of the scripts go: `make` is called for every runtime this engine
+    /// builds. Without one they go to the terminal (`gobo_core::log::TerminalSink`).
+    pub fn log_sink(
+        mut self,
+        make: impl Fn() -> Box<dyn gobo_core::log::LogSink> + Send + Sync + 'static,
+    ) -> Engine<C> {
+        self.log_sink = Some(Arc::new(make));
+        self
+    }
+    /// The least severe `log::*` level that reaches the sink (default `Info`). A call below it does
+    /// not even build its message.
+    pub fn log_level(mut self, level: gobo_core::log::LogLevel) -> Engine<C> {
+        self.log_level = level;
+        self
     }
     /// Give scripts `use asset "path" as name`: the provider answers what each asset holds
     /// (`gobo_core::assets`). Prism's `prism_gobo` plugs its asset database in here.
@@ -582,8 +605,16 @@ impl<C> Engine<C> {
 
     /// Compile, verify and instantiate a VM for `src`.
     pub fn load(&self, src: &str) -> Result<Runtime<C>, LoadError> {
+        self.load_file("", src)
+    }
+
+    /// As [`Engine::load`], telling the runtime the script's file name: log records carry it (with
+    /// the line and column of the call).
+    pub fn load_file(&self, file: &str, src: &str) -> Result<Runtime<C>, LoadError> {
         let (_, prog) = self.compile(src).map_err(LoadError::Compile)?;
-        self.instantiate(prog)
+        let mut rt = self.instantiate(prog)?;
+        rt.vm.set_source(file, src);
+        Ok(rt)
     }
 
     /// Bind the host functions a compiled program imports and build its VM.
@@ -621,6 +652,10 @@ impl<C> Engine<C> {
         }
         let mut vm = Vm::with_host(Arc::new(prog), entries, self.limits).map_err(LoadError::Vm)?;
         vm.set_dispatch(self.dispatch);
+        vm.set_log_level(self.log_level);
+        if let Some(make) = &self.log_sink {
+            vm.set_log_sink(make());
+        }
         Ok(Runtime {
             vm,
             _c: PhantomData,

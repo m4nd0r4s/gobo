@@ -3,15 +3,20 @@
 //! ```text
 //! gobo check FILE                      type-check and compile; print diagnostics
 //! gobo schema FILE [--json]            the type table (RON, or JSON), no code is run
-//! gobo run FILE FN [ARGS...]           call a function with int, float, bool or string arguments
+//! gobo run FILE FN [ARGS...] [--log LEVEL]  call a function with int, float, bool or string arguments;
+//!                                      `print` goes to stdout, `log::*` to stderr (`GOBO_LOG` sets the level)
 //! gobo validate FILE TYPE INSTANCE     run the type's validator on a .data.ron instance
 //! gobo repl                            read-eval-print loop (`:help` inside)
 //! gobo fmt [--check] FILE...           format in place (`--check`: list the files that would change)
 //! gobo dap                      a debug adapter over stdio that runs a script or a test (VS Code)
-//! gobo test FILE [FILTER] [--junit F] [--json]  run `test "..." { }` blocks and `@test` functions
+//! gobo test FILE [FILTER] [--junit F] [--json] [--log LEVEL] [--show-output | --nocapture]
+//!                                      run `test "..." { }` blocks and `@test` functions; what a test
+//!                                      prints is shown under the failing ones (and the passing ones
+//!                                      with `--show-output`; `--nocapture` streams it as it happens)
 //! gobo disasm FILE [FN]                the bytecode of the file's functions (or of FN)
 //! gobo lsp                             the language server over stdio (the same as `gobo-lsp`)
 //! ```
+use gobo_core::log::LogLevel;
 use gobo_core::schema::{TypeRef, Value, type_table};
 use gobo_core::vm::{Limits, Vm};
 use gobo_core::{compile_source, render_diagnostics};
@@ -27,6 +32,26 @@ fn module_name(path: &str) -> String {
     std::path::Path::new(path)
         .file_stem()
         .map_or("module".into(), |s| s.to_string_lossy().into_owned())
+}
+
+/// `--log LEVEL` (anywhere in `args`, removed) or the `GOBO_LOG` environment variable: the least
+/// severe `log::*` level that is shown. Default `info`.
+fn take_log_level(args: &mut Vec<String>) -> Result<LogLevel, String> {
+    let mut from_flag = None;
+    while let Some(i) = args.iter().position(|a| a == "--log") {
+        let v = (i + 1 < args.len())
+            .then(|| args.remove(i + 1))
+            .ok_or("`--log` needs a level: trace, debug, info, warn, error or off")?;
+        args.remove(i);
+        from_flag = Some(v);
+    }
+    let text = from_flag.or_else(|| std::env::var("GOBO_LOG").ok());
+    match text {
+        None => Ok(LogLevel::Info),
+        Some(t) => LogLevel::parse(&t).ok_or_else(|| {
+            format!("`{t}` is not a log level (trace, debug, info, warn, error, off)")
+        }),
+    }
 }
 
 fn arg_value(ty: &TypeRef, text: &str) -> Result<Value, String> {
@@ -45,7 +70,9 @@ fn arg_value(ty: &TypeRef, text: &str) -> Result<Value, String> {
 }
 
 fn run_cmd(args: &[String]) -> Result<(), String> {
-    let [file, func, rest @ ..] = args else {
+    let mut args = args.to_vec();
+    let level = take_log_level(&mut args)?;
+    let [file, func, rest @ ..] = args.as_slice() else {
         return Err("usage: gobo run FILE FN [ARGS...]".into());
     };
     let src = read(file)?;
@@ -71,6 +98,8 @@ fn run_cmd(args: &[String]) -> Result<(), String> {
         .collect::<Result<_, _>>()?;
     let prog = compile_source(&src, &[]).map_err(|d| render_diagnostics(file, &src, &d))?;
     let mut vm = Vm::new(Arc::new(prog), vec![], Limits::default()).map_err(|e| e.to_string())?;
+    vm.set_log_level(level);
+    vm.set_source(file, &src);
     let id = vm.program().func_index(func).unwrap();
     let v = vm
         .call_values_hostless(id, &vals)
@@ -169,8 +198,18 @@ fn fmt_cmd(args: &[String]) -> ExitCode {
 
 /// `gobo test FILE [FILTER] [--junit PATH]`: the exit code is 1 when a test fails.
 fn test_cmd(args: &[String]) -> ExitCode {
+    let mut args = args.to_vec();
+    let level = match take_log_level(&mut args) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::FAILURE;
+        }
+    };
     let mut junit_path = None;
     let mut json = false;
+    let mut show_output = false;
+    let mut nocapture = false;
     let mut positional = Vec::new();
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -178,12 +217,18 @@ fn test_cmd(args: &[String]) -> ExitCode {
             junit_path = it.next().cloned();
         } else if a == "--json" {
             json = true;
+        } else if a == "--show-output" {
+            show_output = true;
+        } else if a == "--nocapture" {
+            nocapture = true;
         } else {
             positional.push(a.clone());
         }
     }
     let Some(file) = positional.first() else {
-        eprintln!("usage: gobo test FILE [FILTER] [--junit PATH] [--json]");
+        eprintln!(
+            "usage: gobo test FILE [FILTER] [--junit PATH] [--json] [--log LEVEL] [--show-output | --nocapture]"
+        );
         return ExitCode::FAILURE;
     };
     let src = match read(file) {
@@ -196,7 +241,14 @@ fn test_cmd(args: &[String]) -> ExitCode {
     let filter = positional.get(1).map(String::as_str);
     // `--json`: one JSON object per line on stdout as the tests run (the Studio's Tests panel);
     // the plain-text report then goes to stderr so both can be had at once
-    let results = match gobo_core::testing::run_tests_with(&src, filter, &mut |e| {
+    // `--nocapture` lets the tests write to the terminal as they run; it is ignored with `--json`
+    // (stdout carries the JSON lines then, and the output is in each `test_result`)
+    let opts = gobo_core::testing::TestOptions {
+        file,
+        log_level: level,
+        capture: json || !nocapture,
+    };
+    let results = match gobo_core::testing::run_tests_opts(&src, filter, &opts, &mut |e| {
         if json {
             println!("{}", gobo_core::testing::json_line(file, e));
         }
@@ -210,10 +262,11 @@ fn test_cmd(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let text = gobo_core::testing::report_with(file, &results, show_output);
     if json {
-        eprint!("{}", gobo_core::testing::report(file, &results));
+        eprint!("{text}");
     } else {
-        print!("{}", gobo_core::testing::report(file, &results));
+        print!("{text}");
     }
     if let Some(p) = junit_path
         && let Err(e) = std::fs::write(&p, gobo_core::testing::junit(file, &results))
