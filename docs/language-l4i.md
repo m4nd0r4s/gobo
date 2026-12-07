@@ -124,7 +124,7 @@ No regression beyond noise: nothing on the runtime path changed (the new ops are
 loop the old closure form lowered to; `OP_REMOVE_RES` and the attach payload are host commands). The compile time of a program grew by the
 `E0232` walk only. The language-server number is **not improved** (`.146`, section 4).
 
-**CI.** The full `scripts/ci.sh` ended with `gate passed` (CI_PLACEHOLDER).
+**CI.** The full `scripts/ci.sh` ended with `gate passed` (fmt, clippy `-D warnings`, the isolation check, tests on the host and `x86_64-apple-darwin`, `bevy_gobo`, the language server, the debugger, the nine fuzz targets for 20 s each). The first full run found that the `asset` fuzz target lacked the exemption the `pipeline` target has for a script that declares `struct int` (the prelude's own errors carry prelude offsets: a known limit, not a regression); the target now exempts it.
 
 ## 7. Volley
 
