@@ -59,6 +59,10 @@ pub struct GoboDebugServer {
     shared: Shared,
     env: Arc<Mutex<Option<EvalEnv>>>,
     generation: u64,
+    /// The path the editor sees for the script (the `source` of the console's log lines).
+    script_path: String,
+    /// The debugger's log tap is on the runtime's router.
+    tap_installed: bool,
 }
 
 impl GoboDebugServer {
@@ -83,7 +87,10 @@ impl Plugin for GoboDebugPlugin {
         };
         let env = Arc::new(Mutex::new(None));
         let shared = Bridge::new(
-            Box::new(WorldEvaluator { env: env.clone() }),
+            Box::new(WorldEvaluator {
+                env: env.clone(),
+                out: gobo_core::log::LogBuffer::new(),
+            }),
             &self.script_path,
             t.rx,
             t.tx,
@@ -94,6 +101,8 @@ impl Plugin for GoboDebugPlugin {
             shared,
             env,
             generation: u64::MAX,
+            script_path: self.script_path.clone(),
+            tap_installed: false,
         });
         app.add_systems(Last, debug_poll);
     }
@@ -103,6 +112,14 @@ fn debug_poll(world: &mut World) {
     world.resource_scope(|world, mut server: Mut<GoboDebugServer>| {
         world.resource_scope(|world, mut rt: Mut<GoboRuntime>| {
             let rt = rt.bypass_change_detection();
+            // `print` and `log::*` also go to the editor's Debug Console, with source and line
+            // (the game's own log still gets them); a disconnected editor drops them
+            if !server.tap_installed {
+                let tap = server.shared.lock().unwrap().log_sink(&server.script_path);
+                rt.log_router().set_tap(Some(Box::new(tap)));
+                rt.apply_log_level();
+                server.tap_installed = true;
+            }
             if server.generation != rt.generation {
                 *server.env.lock().unwrap() = rt.eval_env();
                 server.generation = rt.generation;
@@ -140,12 +157,11 @@ pub(crate) struct EvalEnv {
 }
 
 impl EvalEnv {
-    fn engine(&self, fuel: i64) -> gobo::Engine<HostCtx> {
+    fn engine(&self, fuel: i64, out: gobo_core::log::LogBuffer) -> gobo::Engine<HostCtx> {
         let mut e = gobo::Engine::<HostCtx>::new()
             .interface(&self.interface)
             .module(crate::host::EntityApi::module())
-            .module(crate::host::TimeApi::module())
-            .module(crate::host::LogApi::module());
+            .module(crate::host::TimeApi::module());
         for (name, fns) in &self.extra_modules {
             e = e.module(gobo::Module::new(name, fns.clone()));
         }
@@ -160,6 +176,10 @@ impl EvalEnv {
             ..self.limits
         })
         .dispatch(Dispatch::Match)
+        // what an evaluation prints goes to the console of the editor (see `take_output`), not to
+        // the game's log
+        .log_level(gobo_core::log::LogLevel::Debug)
+        .log_sink(move || Box::new(out.clone()))
     }
 }
 
@@ -179,13 +199,13 @@ fn allowed(tier: Tier, name: &str) -> bool {
             read || name.starts_with("ecs$q::cmd_")
                 || name.starts_with("ecs$q::rc_set_")
                 || name == "entity::despawn"
-                || name.starts_with("log::")
         }
     }
 }
 
 pub(crate) struct WorldEvaluator {
     env: Arc<Mutex<Option<EvalEnv>>>,
+    out: gobo_core::log::LogBuffer,
 }
 
 fn hostctx<'a>(ctx: Ctx) -> Option<&'a mut HostCtx> {
@@ -214,7 +234,7 @@ impl Evaluator for WorldEvaluator {
             .clone()
             .ok_or("no script is loaded")?;
         let live = hostctx(ctx).ok_or("the game is not in a state to evaluate (no world)")?;
-        let engine = env.engine(fuel);
+        let engine = env.engine(fuel, self.out.clone());
         let probe = probe_source(&env.src, scope, input);
         let checked = engine.compile(&probe);
         let ret = ret_of_probe(checked.as_ref().map(|(h, _)| h).map_err(|d| d.as_slice()))?;
@@ -281,7 +301,6 @@ impl Evaluator for WorldEvaluator {
             lq.events.append(&mut q.events);
             lq.messages.append(&mut q.messages);
             lq.despawns.append(&mut q.despawns);
-            lq.log.append(&mut q.log);
         }
         r.map_err(|e| {
             let hint = if matches!(e.trap(), Some(gobo_core::vm::Trap::OutOfFuel)) {
@@ -291,6 +310,10 @@ impl Evaluator for WorldEvaluator {
             };
             format!("{e}{hint}")
         })
+    }
+
+    fn take_output(&mut self) -> Vec<gobo_core::log::LogRecord> {
+        self.out.take()
     }
 
     fn entity_name(&self, ctx: Ctx, bits: u64) -> Option<String> {

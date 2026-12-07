@@ -21,6 +21,17 @@ behaviour Shade {
         }
     }
 }
+behaviour Talker {
+    var frames: int = 0
+    on update(dt: float) {
+        frames += 1
+        if frames % 8 == 0 {
+            print(\"tick {frames}\")
+            log::warn(\"careful {frames}\")
+            log::debug(\"quiet {frames}\")
+        }
+    }
+}
 ";
 
 struct Game {
@@ -53,6 +64,8 @@ fn game() -> (std::net::SocketAddr, Game) {
         let e = w.spawn((Transform::default(), Name::new("shade_1"))).id();
         w.add_behaviour(e, "Shade", None).unwrap();
         w.spawn((Transform::default(), Name::new("target")));
+        let t = w.spawn((Transform::default(), Name::new("talker"))).id();
+        w.add_behaviour(t, "Talker", None).unwrap();
         tx.send(app.world().resource::<GoboDebugServer>().addr)
             .unwrap();
         while !d2.load(Ordering::Relaxed) {
@@ -290,4 +303,63 @@ fn a_breakpoint_in_a_behaviours_coroutine_freezes_the_game_and_not_the_editor() 
     ed.ok("continue", obj([("threadId", tid.into())]));
     std::thread::sleep(Duration::from_millis(600));
     assert!(ed.eval("1", "repl").is_ok(), "the game runs again");
+}
+
+#[test]
+fn print_and_log_reach_the_editors_console_with_source_and_line() {
+    let (addr, _game) = game();
+    let mut ed = Editor::connect(addr);
+    ed.ok("initialize", obj([]));
+    ed.ok("configurationDone", obj([]));
+    // the script prints every 8th frame; the editor sees it with the file and line of the call
+    let mut seen: Vec<(String, String, Option<String>, Option<i64>)> = Vec::new();
+    while !(seen.iter().any(|s| s.1.starts_with("tick "))
+        && seen.iter().any(|s| s.1.starts_with("[warn] careful")))
+    {
+        assert!(seen.len() < 60, "no print and warn in {seen:?}");
+        let o = ed.event("output");
+        let text = o
+            .path("body.output")
+            .and_then(Json::as_str)
+            .unwrap()
+            .to_string();
+        let cat = o
+            .path("body.category")
+            .and_then(Json::as_str)
+            .unwrap()
+            .to_string();
+        let path = o
+            .path("body.source.path")
+            .and_then(Json::as_str)
+            .map(str::to_string);
+        let line = o.path("body.line").and_then(Json::as_i64);
+        seen.push((cat, text, path, line));
+    }
+    let print = seen
+        .iter()
+        .find(|s| s.1.starts_with("tick "))
+        .expect("print");
+    assert_eq!(print.0, "stdout");
+    assert_eq!(print.2.as_deref(), Some("/game/shade.gobo"));
+    assert_eq!(print.3, Some(17), "{seen:?}");
+    let warn = seen
+        .iter()
+        .find(|s| s.1.starts_with("[warn] careful"))
+        .expect("warn");
+    assert_eq!(warn.0, "stderr");
+    assert_eq!(warn.3, Some(18));
+    // `debug` is below the default level: it never reaches the editor
+    assert!(!seen.iter().any(|s| s.1.contains("quiet")), "{seen:?}");
+    // a REPL line may print too, on the console
+    ed.eval("print(\"from the console\")", "repl").unwrap();
+    loop {
+        let o = ed.event("output");
+        if o.path("body.output")
+            .and_then(Json::as_str)
+            .unwrap()
+            .contains("from the console")
+        {
+            break;
+        }
+    }
 }

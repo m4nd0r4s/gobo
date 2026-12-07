@@ -165,7 +165,6 @@ pub(crate) struct QState {
     pub events: Vec<PendingEvent>,
     pub messages: Vec<PendingMessage>,
     pub despawns: Vec<Entity>,
-    pub log: Vec<String>,
     pub dt: f64,
     pub elapsed: f64,
     pub last_run: Tick,
@@ -205,14 +204,6 @@ impl TimeApi {
     }
     pub fn elapsed(ctx: &mut HostCtx) -> f64 {
         ctx.q().elapsed
-    }
-}
-
-pub struct LogApi;
-#[gobo::module(name = "log", ctx = HostCtx)]
-impl LogApi {
-    pub fn info(ctx: &mut HostCtx, message: String) {
-        ctx.q().log.push(message);
     }
 }
 

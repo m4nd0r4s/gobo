@@ -10,6 +10,10 @@ fn app() -> App {
     let mut app = App::new();
     app.add_plugins(GoboPlugin);
     app.world_mut().resource_mut::<GoboRuntime>().dt_override = Some(1.0 / 60.0);
+    // `take_log` reads what the scripts printed and logged
+    app.world_mut()
+        .resource_mut::<GoboRuntime>()
+        .capture_log(true);
     app
 }
 fn load(app: &mut App, src: &str) -> ReloadReport {

@@ -7,7 +7,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-bevy = { workspace = true }
+bevy = { workspace = true, features = ["bevy_log"] }
 gobo = { workspace = true }
 gobo-core = { workspace = true }
 gobo-dap = { workspace = true }

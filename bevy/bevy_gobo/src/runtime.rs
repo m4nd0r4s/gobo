@@ -455,8 +455,12 @@ pub struct GoboRuntime {
     pub dt_override: Option<f64>,
     pub fixed_dt: f64,
     elapsed: f64,
-    /// Lines scripts logged.
-    pub log: Vec<String>,
+    /// Where `print` and `log::*` go (see [`crate::LogRouter`]).
+    pub(crate) log: Arc<crate::log::LogRouter>,
+    /// The level `log::*` must reach, or `None`: whatever `tracing` currently enables.
+    log_level: Option<gobo_core::log::LogLevel>,
+    /// The file name records carry (`[info scripts.gobo:17]`, the `script` field).
+    script_name: String,
     /// Counts the scripts loaded so far (the debugger refreshes its snapshot when it changes).
     pub(crate) generation: u64,
     /// Root tasks (owner 0: tests) that trapped: message and 1-based location.
@@ -539,7 +543,9 @@ impl GoboRuntime {
             dt_override: None,
             fixed_dt: 1.0 / 64.0,
             elapsed: 0.0,
-            log: Vec::new(),
+            log: crate::log::LogRouter::new(),
+            log_level: None,
+            script_name: "scripts.gobo".to_string(),
             generation: 0,
             root_traps: Vec::new(),
         }
@@ -622,9 +628,68 @@ impl GoboRuntime {
         let a = self.arenas.get(behaviour)?;
         a.dense_of_entity(e).map(|d| a.state[d])
     }
-    /// Lines scripts logged since the last call.
+    /// What scripts printed and logged since the last call, as the messages (needs
+    /// [`GoboRuntime::capture_log`]).
     pub fn take_log(&mut self) -> Vec<String> {
-        std::mem::take(&mut self.log)
+        self.log.take().into_iter().map(|r| r.message).collect()
+    }
+
+    /// As [`GoboRuntime::take_log`], with the level, the place and the function of every record.
+    pub fn take_log_records(&mut self) -> Vec<gobo_core::log::LogRecord> {
+        self.log.take()
+    }
+
+    /// Keep what scripts print and log in a buffer for `take_log` (off by default: nobody would
+    /// drain it in a running game). While on, `info` and above are always recorded, whatever
+    /// `tracing` enables.
+    pub fn capture_log(&mut self, on: bool) {
+        self.log
+            .capture
+            .store(on, std::sync::atomic::Ordering::Relaxed);
+        self.apply_log_level();
+    }
+
+    /// Forward `print` and `log::*` to `tracing` (target `gobo`, on by default) or not.
+    pub fn forward_log_to_tracing(&mut self, on: bool) {
+        self.log
+            .tracing
+            .store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The least severe level scripts' `log::*` must reach to be built and sent (`None`: what
+    /// `tracing` enables, which `RUST_LOG` and the `LogPlugin` filter decide).
+    pub fn set_log_level(&mut self, level: Option<gobo_core::log::LogLevel>) {
+        self.log_level = level;
+        self.apply_log_level();
+    }
+
+    /// The name records carry for the script (default `scripts.gobo`).
+    pub fn set_script_name(&mut self, name: &str) {
+        self.script_name = name.to_string();
+    }
+
+    /// The router of this runtime: the debugger adds its tap here.
+    pub(crate) fn log_router(&self) -> &Arc<crate::log::LogRouter> {
+        &self.log
+    }
+
+    /// The level the VMs' gate gets: the explicit one, else `tracing`'s; capturing, or an editor's
+    /// debug console being attached, lowers it to `info` at most.
+    fn effective_log_level(&self) -> gobo_core::log::LogLevel {
+        use gobo_core::log::LogLevel;
+        let l = self.log_level.unwrap_or_else(crate::log::tracing_level);
+        if self.log.capture.load(std::sync::atomic::Ordering::Relaxed) || self.log.has_tap() {
+            l.min(LogLevel::Info)
+        } else {
+            l
+        }
+    }
+
+    pub(crate) fn apply_log_level(&mut self) {
+        let level = self.effective_log_level();
+        if let Some(l) = self.loaded.as_mut() {
+            l.rt.vm_mut().set_log_level(level);
+        }
     }
 
     fn interface(&self) -> String {
@@ -669,15 +734,17 @@ impl GoboRuntime {
         let mut e = Engine::<HostCtx>::new()
             .interface(&self.interface())
             .module(EntityApi::module())
-            .module(TimeApi::module())
-            .module(LogApi::module());
+            .module(TimeApi::module());
         for (name, fns) in &self.extra_modules {
             e = e.module(gobo::Module::new(name, fns.clone()));
         }
+        let router = self.log.clone();
         e.ecs_hooks(fetch, commit, command)
             .ecs_values(rc_values)
             .limits(self.limits)
             .dispatch(self.dispatch)
+            .log_level(self.effective_log_level())
+            .log_sink(move || Box::new(crate::log::RouterSink(router.clone())))
     }
 }
 
@@ -806,6 +873,7 @@ impl GoboRuntime {
         };
         let prog = rt.vm().program().clone();
         rt.vm_mut().set_dispatch(self.dispatch);
+        rt.vm_mut().set_source(&self.script_name, src);
 
         // 2. script components: dynamic Bevy components of the layout's width
         for c in ecs.components.iter().filter(|c| !c.host) {
@@ -2678,9 +2746,6 @@ impl GoboRuntime {
                     message: e.render("scripts.gobo", src).trim_end().to_string(),
                 });
             }
-        }
-        if let Some(l) = self.loaded.as_mut() {
-            self.log.append(&mut l.q.log);
         }
     }
 }
