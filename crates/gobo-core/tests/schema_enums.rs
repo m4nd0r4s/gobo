@@ -13,6 +13,7 @@ use editor::{Curve, CurveKey, Gradient, GradientStop, Problem}
 use math::Color
 use editor::{@visible_if, @was}
 use editor::@data
+use editor::@validate
 /// How the door reacts.
 enum Mode {
     Closed,
@@ -37,7 +38,7 @@ enum Mode {
 
 fn snap(a: float) -> float { math::clamp(a, 0.0, 180.0) }
 
-validate Door(self) -> [Problem] {
+@validate(Door) fn validate_door(self) -> [Problem] {
     var out: [Problem] = []
     match self.mode {
         Mode::Open(deg) => if deg > 170.0 { out.push(Problem::warn("almost fully open", "mode")) },

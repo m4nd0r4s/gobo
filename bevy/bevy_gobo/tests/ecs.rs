@@ -542,7 +542,7 @@ use math::Vec3
     let g = goboi_from_registry(app.world());
     assert!(
         g.text.contains(
-            "@component @module(\"ecs\") struct Speed {\n    value: float,\n    boost: bool,\n    at: Vec3,\n}"
+            "use math::Vec3\n\n@component @module(\"ecs\") struct Speed {\n    value: float,\n    boost: bool,\n    at: Vec3,\n}"
         ),
         "{}",
         g.text

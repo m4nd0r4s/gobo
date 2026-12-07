@@ -11,6 +11,7 @@ use editor::Problem
 use math::{Color, Vec3}
 use editor::{@group, @range, @unit}
 use editor::@data
+use editor::@validate
 /// Balance numbers for one weapon.
 @data struct WeaponStats {
     /// Damage dealt per hit.
@@ -30,7 +31,7 @@ use editor::@data
 }
 
 /// Run by the Studio on save.
-validate WeaponStats(self) -> [Problem] {
+@validate(WeaponStats) fn validate_weapon_stats(self) -> [Problem] {
     var out: [Problem] = []
     if self.damage / self.cooldown > 400.0 {
         out.push(Problem::warn("DPS above 400: is this the final boss?", "damage"))
@@ -265,19 +266,19 @@ fn attribute_and_declaration_errors() {
     );
     assert_eq!(
         codes(
-            "use editor::@data\n\n@data struct D { export x: int = 0 }\nvalidate Nope(self) { [] }"
+            "use editor::@data\nuse editor::@validate\n\n@data struct D { export x: int = 0 }\n@validate(Nope) fn validate_nope(self) { [] }"
         ),
         vec!["E0170"]
     );
     assert_eq!(
         codes(
-            "use editor::@data\n\n@data struct D { export x: int = 0 }\nvalidate D(self) -> int { 1 }"
+            "use editor::@data\nuse editor::@validate\n\n@data struct D { export x: int = 0 }\n@validate(D) fn validate_d(self) -> int { 1 }"
         ),
         vec!["E0171"]
     );
     assert_eq!(
         codes(
-            "use editor::@data\n\n@data struct D { export x: int = 0 }\nvalidate D(self) { [] }\nvalidate D(self) { [] }"
+            "use editor::@data\nuse editor::@validate\n\n@data struct D { export x: int = 0 }\n@validate(D) fn validate_d(self) { [] }\n@validate(D) fn validate_d_2(self) { [] }"
         ),
         vec!["E0172"]
     );

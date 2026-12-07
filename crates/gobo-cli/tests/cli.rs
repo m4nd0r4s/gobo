@@ -6,11 +6,12 @@ const SCRIPT: &str = r#"
 use editor::Problem
 use editor::{@menu, @range, @shortcut}
 use editor::@data
+use editor::@validate
 @data struct Weapon {
     @range(1, 500) export damage: float = 10.0
     @range(0.05, 5) export cooldown: float = 0.8
 }
-validate Weapon(self) -> [Problem] {
+@validate(Weapon) fn validate_weapon(self) -> [Problem] {
     var out: [Problem] = []
     if self.damage / self.cooldown > 400.0 { out.push(Problem::warn("too strong", "damage")) }
     if self.cooldown < 0.1 { out.push(Problem::error("too fast", "cooldown")) }
