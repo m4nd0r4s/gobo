@@ -27,6 +27,7 @@ coro fn slow() {
     log::info("woke")
 }
 use log
+use time::wait
 "#;
 
 fn modes() -> Vec<Dispatch> {

@@ -5,6 +5,7 @@ use gobo_core::testing::{
 };
 
 const SRC: &str = r#"
+use time::wait
 test "adds" { assert_eq(1 + 1, 2) }
 test "fails" { assert(1 + 1 == 3, "arithmetic \"broke\"") }
 @test coro fn waits_in_simulated_time() {
@@ -35,7 +36,7 @@ fn coroutine_tests_run_in_simulated_time_and_fail_with_a_location() {
     let late = by("fails_after_a_wait");
     assert!(!late.passed);
     assert_eq!(late.message.as_deref(), Some("late"));
-    assert_eq!(late.location.map(|l| l.0), Some(11), "{late:?}");
+    assert_eq!(late.location.map(|l| l.0), Some(12), "{late:?}");
     let never = by("never_ends");
     assert!(never.message.as_deref().unwrap().contains("did not finish"));
     // an hour of simulated time is fast
@@ -75,7 +76,7 @@ fn every_json_line_is_one_object_with_escapes() {
         .find(|l| l.contains("\"fails\"") && l.contains("failed"))
         .unwrap();
     assert!(fails.contains("arithmetic \\\"broke\\\""), "{fails}");
-    assert!(fails.contains("\"line\":3"), "{fails}");
+    assert!(fails.contains("\"line\":4"), "{fails}");
     assert!(lines[0].contains("we\\\"ird.gobo"));
 }
 

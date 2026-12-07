@@ -338,10 +338,15 @@ fn the_fingerprint_changes_with_any_part_of_the_schema() {
 fn an_asset_type_resolves_inside_a_behaviour() {
     let p = TestAssets::demo();
     let src = r#"
+use ecs::{component, behaviour}
 @component struct Transform { translation: Vec3, rotation: Quat, scale: Vec3 }
 use asset "vfx/beam_hit.vfx.ron" as beam_hit
-behaviour Target {
+@behaviour
+struct Target {
     var charge: float = 0.0
+}
+
+impl Target {
     fn absorb(var self, hit: beam_hit::Hit) { charge += hit.energy }
 }
 "#;

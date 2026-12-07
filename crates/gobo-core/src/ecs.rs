@@ -90,7 +90,7 @@ impl HookKind {
             "late_update" => HookKind::LateUpdate,
             "enable" => HookKind::Enable,
             "disable" => HookKind::Disable,
-            "destroy" => HookKind::Destroy,
+            "destroy" | "despawn" => HookKind::Destroy,
             "event" => HookKind::Event,
             "message" => HookKind::Message,
             "change" => HookKind::Change,
@@ -803,13 +803,13 @@ impl Subst {
                     ),
                     span,
                 )
-                .with_help("add `requires Transform` to the behaviour, then use `self.transform` or `self.entity.pos`"),
+                .with_help("add `requires: [Transform]` to the `@behaviour` attribute, then use `self.transform` or `self.entity.pos`"),
             );
             if let Some((at, text)) = self.requires_fix.clone()
                 && let Some(d) = self.errors.last_mut()
             {
                 d.fixes.push(crate::Fix {
-                    title: "Add `requires Transform`".to_string(),
+                    title: "Add `Transform` to `requires`".to_string(),
                     edits: vec![(Span::new(at.end, at.end), text)],
                 });
             }
@@ -1078,6 +1078,11 @@ impl Pass {
         });
     }
 
+    /// `on change` hooks name a component in their first parameter on purpose.
+    fn hook_param_is_change(&self, hook: &str) -> bool {
+        hook == "change"
+    }
+
     fn behaviour(&mut self, b: BehaviourDecl, out: &mut Vec<Item>) {
         let span = b.span;
         let name = b.name.name.clone();
@@ -1217,7 +1222,13 @@ impl Pass {
         // `requires Transform` goes after the name, or joins the list
         let requires_fix = match b.requires.last() {
             Some(r) => (r.span, ", Transform".to_string()),
-            None => (b.name.span, " requires Transform".to_string()),
+            None => match b.attrs.iter().find(|a| a.name.name == "behaviour") {
+                Some(a) if a.args.is_empty() && !a.text.contains('(') => {
+                    // replace the bare `@behaviour` (the edit swaps the span's text)
+                    (a.span, "(requires: [Transform])".to_string())
+                }
+                _ => (b.name.span, "".to_string()),
+            },
         };
         let new_subst = |map: &HashMap<String, Expr>| Subst {
             requires_fix: Some(requires_fix.clone()),
@@ -1234,12 +1245,56 @@ impl Pass {
         let mut hooks: Vec<HookInfo> = Vec::new();
         let mut seen: HashSet<String> = HashSet::new();
         for h in &b.hooks {
+            // L4f: `self` and the parameters the host injects (`e: Entity`, `var t: Transform` of
+            // a required component) are not hook arguments; the names stand for `self.entity`
+            // and `self.<component>`
+            let mut h2 = h.clone();
+            let mut hmap = map.clone();
+            let mut bad_inject = false;
+            h2.params.retain(|p| {
+                if p.name.name == "self" {
+                    return false;
+                }
+                let Some(t) = type_name(&p.ty) else {
+                    return true;
+                };
+                let target = if t == "Entity" {
+                    Some("entity".to_string())
+                } else if requires.iter().any(|r| r == t) {
+                    Some(snake_case(t))
+                } else if self.components.contains(t) && !self.hook_param_is_change(&h.name.name) {
+                    bad_inject = true;
+                    None
+                } else {
+                    None
+                };
+                match target {
+                    Some(f) => {
+                        hmap.insert(
+                            p.name.name.clone(),
+                            field(path("self", p.name.span), &f, p.name.span),
+                        );
+                        false
+                    }
+                    None => true,
+                }
+            });
+            if bad_inject {
+                self.err(
+                    "E0225",
+                    format!("a component parameter of `{}` is not required by `{name}`", h.name.name),
+                    h.name.span,
+                    "hooks get the components of their own entity that the behaviour lists in `requires: [..]`",
+                );
+                continue;
+            }
+            let h = &h2;
             let Some(kind) = HookKind::from_name(&h.name.name) else {
                 self.err(
                     "E0225",
                     format!("`{}` is not a behaviour hook", h.name.name),
                     h.name.span,
-                    "the hooks are start, update, fixed_update, late_update, enable, disable, destroy, event, message, change, reload and edit",
+                    "the hooks are start, update, fixed_update, late_update, enable, disable, despawn, event, message, change, reload and edit",
                 );
                 continue;
             };
@@ -1370,7 +1425,7 @@ impl Pass {
                 continue;
             }
             let mut body = h.body.clone();
-            let mut sub = new_subst(&map);
+            let mut sub = new_subst(&hmap);
             sub.push(
                 ps.iter()
                     .map(|p| p.name.name.clone())
@@ -2590,6 +2645,12 @@ pub fn validate(hir: &Hir, info: &EcsInfo) -> Vec<Diagnostic> {
     }
     for m in info.messages.iter().filter(|c| !c.host) {
         check(&m.name, "message", m.span);
+    }
+    // a script resource is copied in and out as a run of slots too: a `string` field used to
+    // crash the VM (bead .101); it is now an error (`Fire.name` as a string belongs in a component of
+    // the host, or in a behaviour, which may hold strings)
+    for r in info.resources.iter().filter(|c| !c.host) {
+        check(&r.name, "resource", r.span);
     }
     out
 }

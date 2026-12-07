@@ -108,8 +108,8 @@ fn a_local_variable_shadows_an_import() {
 
 #[test]
 fn unknown_type_hints_the_import() {
-    let a = "component Bullet { vx: float }";
-    let b = "system s() { for (var b) in query<mut Bullet>() { b.vx = 1.0 } }";
+    let a = "use ecs::component\n\n@component struct Bullet { vx: float }";
+    let b = "use ecs::{query, system}\n\n@system fn s() { for (var b) in query<mut Bullet>() { b.vx = 1.0 } }";
     let e = errors(&[("bullets", a), ("player", b)]);
     assert!(e.contains("declared in module `bullets`"), "{e}");
     assert!(e.contains("use bullets::Bullet"), "{e}");
@@ -157,33 +157,39 @@ fn lerp2(a: float, b: float) -> float
 #[test]
 fn ecs_names_are_module_qualified_and_resolve_across_files() {
     let bullets = r#"
-component Bullet { vx: float = 1.0 }
-event Hit { damage: float }
-resource Score { points: int = 0 }
+use ecs::{component, resource, event}
+@component struct Bullet { vx: float = 1.0 }
+@event struct Hit { damage: float }
+@resource struct Score { points: int = 0 }
 fn speed() -> float { 3.0 }
 "#;
     let player = r#"
 use bullets::{Bullet, Hit, Score}
 use math::lerp2
+use ecs::{query, removed, res, system, behaviour, on}
 
 @schedule(Update) @after(bullets_move)
-system bullets_move(dt: float) {
+@system fn bullets_move(dt: float) {
     for (var b, var t) in query<mut Bullet, mut Transform>() {
         t.translation = Vec3(t.translation.x + b.vx * dt, 0.0, 0.0)
         b.vx = lerp2(b.vx, bullets::speed())
     }
 }
 
-behaviour Shooter requires Transform {
+@behaviour(requires: [Transform])
+struct Shooter {
     export rate: float = 2.0
-    on update(dt: float) {
+}
+
+impl Shooter {
+    @on(update) fn update(var self, dt: float) {
         let s = res<Score>()
     }
-    on event(e: Hit) { rate = e.damage }
+    @on(event) fn event(var self, e: Hit) { rate = e.damage }
 }
 
 @schedule(Update) @after(bullets_move)
-system count() {
+@system fn count() {
     for e in removed<Bullet>() { let gone = e }
 }
 "#;
@@ -218,17 +224,23 @@ system count() {
 
 #[test]
 fn behaviours_with_coroutines_across_files() {
-    let a = "component Mood { n: int = 0 }\nenum State { Idle, Run }\nfn pick(n: int) -> State { if n > 1 { State::Run } else { State::Idle } }";
+    let a = "use ecs::component\n\n@component struct Mood { n: int = 0 }\nenum State { Idle, Run }\nfn pick(n: int) -> State { if n > 1 { State::Run } else { State::Idle } }";
     let b = r#"
 use a::{Mood, State, pick}
-behaviour Walker requires Transform {
+use ecs::{behaviour, on}
+use time::wait
+@behaviour(requires: [Transform])
+struct Walker {
     var st: State = State::Idle
+}
+
+impl Walker {
     coro fn sneak(var self) {
         wait(0.5)
         st = pick(2)
         match st { State::Run => { let m = self.entity.get<Mood>() }, State::Idle => {} }
     }
-    on update(dt: float) { if st == State::Run { st = State::Idle } }
+    @on(update) fn update(var self, dt: float) { if st == State::Run { st = State::Idle } }
     fn helper(self) -> int { 3 }
 }
 "#;

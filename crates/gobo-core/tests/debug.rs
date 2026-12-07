@@ -260,17 +260,7 @@ impl TaskHost for NoInstance {
     }
 }
 
-const CORO: &str = "coro fn brain(n: int) {
-    let a = n + 1
-    wait(1.0)
-    let b = a + 1
-    wait(1.0)
-    let c = b + 1
-}
-coro fn run() {
-    brain(10)
-}
-";
+const CORO: &str = "use time::wait\n\ncoro fn brain(n: int) {\n    let a = n + 1\n    wait(1.0)\n    let b = a + 1\n    wait(1.0)\n    let c = b + 1\n}\ncoro fn run() {\n    brain(10)\n}\n";
 
 fn frame(vm: &mut Vm, host: &mut NoInstance, dt: f64) {
     vm.begin_task_frame(dt);
@@ -300,7 +290,7 @@ fn a_suspended_task_has_a_stack_and_locals() {
         .collect();
     assert_eq!(
         lines,
-        vec![("brain".to_string(), 3), ("run".to_string(), 9)]
+        vec![("brain".to_string(), 5), ("run".to_string(), 11)]
     );
     let locals = st.locals(&prog, &st.frames[0]);
     let by: Vec<(String, Value)> = locals.into_iter().map(|(v, x)| (v.name, x)).collect();
@@ -318,7 +308,7 @@ fn a_breakpoint_inside_a_coroutine_and_a_step_over_a_wait_ends_on_the_next_line(
         CORO,
         vec![Resume::StepOver, Resume::StepOver, Resume::StepOver],
     );
-    vm.set_breakpoints(&[2]);
+    vm.set_breakpoints(&[4]);
     let run = vm.program().func_index("run").unwrap();
     vm.spawn_task(run, 1).unwrap();
     let mut host = NoInstance;
@@ -326,9 +316,9 @@ fn a_breakpoint_inside_a_coroutine_and_a_step_over_a_wait_ends_on_the_next_line(
     {
         let s = seen.lock().unwrap();
         let lines: Vec<u32> = s.iter().map(|x| x.stack[0].1).collect();
-        assert_eq!(lines, vec![2, 3], "{s:#?}");
+        assert_eq!(lines, vec![4, 5], "{s:#?}");
         assert!(s[0].task);
-        assert_eq!(s[0].stack[1], ("run".to_string(), 9));
+        assert_eq!(s[0].stack[1], ("run".to_string(), 11));
     }
     // 1.0 s wait: not due after another 0.25 s: nothing runs, nothing stops
     frame(&mut vm, &mut host, 0.25);
@@ -338,7 +328,7 @@ fn a_breakpoint_inside_a_coroutine_and_a_step_over_a_wait_ends_on_the_next_line(
     }
     let s = seen.lock().unwrap();
     let lines: Vec<u32> = s.iter().map(|x| x.stack[0].1).collect();
-    assert_eq!(lines, vec![2, 3, 4, 5], "{s:#?}");
+    assert_eq!(lines, vec![4, 5, 6, 7], "{s:#?}");
     assert_eq!(val(&s[2].locals, "a"), &Value::Int(11));
     assert_eq!(val(&s[3].locals, "b"), &Value::Int(12));
 }

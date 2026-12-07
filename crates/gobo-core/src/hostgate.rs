@@ -1,0 +1,314 @@
+//! The import rule for host modules (L4f), and the old ECS keywords.
+//!
+//! `spawn(..)`, `query<..>()`, `@component struct ..` and `wait(..)` are not part of the language:
+//! the host module `ecs` (or `time`) provides them, and a file asks for what it uses with one
+//! `use`: `use ecs::{spawn, query, component}`, `use ecs::*`, `use time::wait`. Like the standard
+//! modules' rule ([`crate::stdgate`]) the check is per file and syntactic; the language server's
+//! quick fix inserts the line.
+//!
+//! Since L4f the keywords `component`, `event`, `message`, `resource`, `system` and `behaviour`
+//! and the `on hook(..)` blocks are gone: a file that still uses them gets one error with a quick
+//! fix that is the whole [`crate::migrate`] rewrite of the file (`gobo migrate` does the same
+//! from the command line).
+use crate::hostmod::{self, HostModule};
+use gobo_syntax::green::Node;
+use gobo_syntax::{Diagnostic, Fix, Parsed, Span, SyntaxKind as K};
+use std::collections::{HashMap, HashSet};
+
+/// One thing a file uses from a host module without writing the module's name.
+#[derive(Clone, Debug)]
+pub struct Use {
+    pub module: &'static HostModule,
+    pub name: &'static str,
+    pub span: Span,
+    /// An attribute (`@component`) rather than a function.
+    pub attr: bool,
+}
+
+/// What the tree of a file says about host modules.
+#[derive(Default, Debug)]
+pub struct Scan {
+    /// Items still written with the L4e keywords (`component X {`, `system f(..)`, `behaviour B {`).
+    pub old_items: Vec<(&'static str, Span)>,
+    /// Uses of host-module names, one per occurrence.
+    pub uses: Vec<Use>,
+    /// The names imported from each host module (`*` for a glob).
+    pub imported: HashMap<&'static str, HashSet<String>>,
+    /// Imports that name no item of their module: `(module, item, span)`.
+    pub bad_imports: Vec<(&'static HostModule, String, Span)>,
+    /// Where a new `use` line goes: the end of the last `use`, or None.
+    pub uses_end: Option<u32>,
+}
+
+fn first_text<'t>(n: Node<'t>) -> Option<(&'t str, Span)> {
+    n.child_tokens()
+        .find(|t| !t.kind().is_trivia())
+        .map(|t| (t.text(), t.span()))
+}
+
+fn walk(n: Node<'_>, declared: &HashSet<&str>, out: &mut Vec<Use>) {
+    match n.kind() {
+        K::Attr => {
+            if let Some(t) = n
+                .child_tokens()
+                .find(|t| t.kind() == K::Ident || t.kind().is_keyword())
+                && let Some((m, a)) = hostmod::module_with_attr(t.text())
+            {
+                out.push(Use {
+                    module: m,
+                    name: a.name,
+                    span: t.span(),
+                    attr: true,
+                });
+            }
+        }
+        K::QueryExpr | K::RemovedExpr | K::AccessExpr => {
+            if let Some((text, span)) = first_text(n)
+                && let Some(m) = hostmod::modules_with_fn(text).next()
+                && let Some(fun) = m.function(text)
+            {
+                out.push(Use {
+                    module: m,
+                    name: fun.name,
+                    span,
+                    attr: false,
+                });
+            }
+        }
+        K::CallExpr => {
+            if let Some(callee) = n.child_nodes().next()
+                && callee.kind() == K::PathExpr
+            {
+                let idents: Vec<_> = callee
+                    .child_tokens()
+                    .filter(|t| t.kind() == K::Ident)
+                    .collect();
+                if idents.len() == 1 {
+                    let t = idents[0];
+                    if !declared.contains(t.text())
+                        && let Some(m) = hostmod::modules_with_fn(t.text()).next()
+                        && let Some(fun) = m.function(t.text())
+                        && !fun.generic
+                    {
+                        out.push(Use {
+                            module: m,
+                            name: fun.name,
+                            span: t.span(),
+                            attr: false,
+                        });
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    for c in n.child_nodes() {
+        walk(c, declared, out);
+    }
+}
+
+/// Reads the host-module facts of a parsed script file.
+pub fn scan(parsed: &Parsed) -> Scan {
+    let mut sc = Scan::default();
+    // names the file declares or imports from elsewhere shadow the host's: a `fn wait` is the
+    // script's own
+    let mut declared: HashSet<&str> = HashSet::new();
+    for it in &parsed.module.items {
+        match it {
+            gobo_syntax::ast::Item::Fn(f) => {
+                declared.insert(f.name.name.as_str());
+            }
+            gobo_syntax::ast::Item::Use(u) => {
+                sc.uses_end = Some(sc.uses_end.unwrap_or(0).max(u.span.end));
+                let host = u.path.first().and_then(|p| hostmod::module(&p.name));
+                match host {
+                    Some(m) if u.path.len() == 1 => {
+                        let set = sc.imported.entry(m.name).or_default();
+                        if u.glob {
+                            set.insert("*".into());
+                        }
+                        for n in &u.names {
+                            if m.item_names().any(|i| i == n.name) {
+                                set.insert(n.name.clone());
+                            } else {
+                                sc.bad_imports.push((m, n.name.clone(), n.span));
+                            }
+                        }
+                    }
+                    _ => {
+                        for n in &u.names {
+                            declared.insert(n.name.as_str());
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    for n in parsed.tree.root().child_nodes() {
+        match n.kind() {
+            K::EcsTypeDef | K::SystemDef | K::BehaviourDef => {
+                if let Some((text, span)) = first_text(n) {
+                    let kw: &'static str = match text {
+                        "component" => "component",
+                        "event" => "event",
+                        "message" => "message",
+                        "resource" => "resource",
+                        "system" => "system",
+                        _ => "behaviour",
+                    };
+                    sc.old_items.push((kw, span));
+                }
+            }
+            _ => {}
+        }
+        walk(n, &declared, &mut sc.uses);
+    }
+    // `on update(..)` hooks of an old behaviour are not attributes: nothing more to scan
+    sc
+}
+
+impl Scan {
+    /// Is `name` of `module` visible: imported by name or by glob, or a companion of an
+    /// imported attribute?
+    pub fn visible(&self, module: &HostModule, name: &str) -> bool {
+        let Some(set) = self.imported.get(module.name) else {
+            return false;
+        };
+        if set.contains("*") || set.contains(name) {
+            return true;
+        }
+        module
+            .attribute(name)
+            .and_then(|a| a.companion_of)
+            .is_some_and(|parent| set.contains(parent))
+    }
+}
+
+/// Where a new `use` line goes and what to write around it.
+pub fn use_edit(src: &str, uses_end: Option<u32>, line: &str) -> (Span, String) {
+    if let Some(e) = uses_end {
+        let e = e.min(src.len() as u32);
+        return (Span::new(e, e), format!("\n{line}"));
+    }
+    // before the first item, after a header comment: the last blank line of the leading comments
+    let mut offset = 0usize;
+    let mut insert_at = 0usize;
+    let mut blank_seen = false;
+    for l in src.split_inclusive('\n') {
+        let t = l.trim();
+        if t.is_empty() {
+            blank_seen = true;
+            offset += l.len();
+            insert_at = offset;
+            continue;
+        }
+        if t.starts_with("//") && !t.starts_with("///") {
+            offset += l.len();
+            if blank_seen {
+                continue;
+            }
+            insert_at = offset;
+            continue;
+        }
+        break;
+    }
+    let after_header = insert_at > 0;
+    let text = if after_header {
+        format!("{line}\n")
+    } else {
+        format!("{line}\n\n")
+    };
+    (Span::new(insert_at as u32, insert_at as u32), text)
+}
+
+/// The errors of a script file: leftover L4e keywords, imports of names a module does not export,
+/// and host-module names used without a `use`.
+pub fn check(parsed: &Parsed, src: &str) -> Vec<Diagnostic> {
+    if parsed.module.items.iter().any(
+        |i| matches!(i, gobo_syntax::ast::Item::Fn(f) if f.name.name == "__eval" || f.name.name == "__probe" || f.name.name == "__repl"),
+    ) {
+        return Vec::new();
+    }
+    let sc = scan(parsed);
+    let mut out = Vec::new();
+    if !sc.old_items.is_empty() {
+        let edits = crate::migrate::l4f_edits(parsed, src);
+        for (i, (kw, span)) in sc.old_items.iter().enumerate() {
+            let mut d = Diagnostic::error(
+                "E0260",
+                format!("`{kw}` declarations are attributes since L4f"),
+                *span,
+            )
+            .with_help(match *kw {
+                "system" => "write `@system fn name(..)` after `use ecs::system`; `gobo migrate FILE` rewrites the file".to_string(),
+                "behaviour" => "write `@behaviour(requires: ..) struct Name { .. @on(update) fn update(..) { .. } }` after `use ecs::behaviour`; `gobo migrate FILE` rewrites the file".to_string(),
+                _ => format!("write `@{kw} struct Name {{ .. }}` after `use ecs::{kw}`; `gobo migrate FILE` rewrites the file"),
+            });
+            if i == 0 {
+                d.fixes.push(Fix {
+                    title: "Migrate this file to the L4f syntax".into(),
+                    edits: edits.clone(),
+                });
+            }
+            out.push(d);
+        }
+        return out;
+    }
+    for (m, name, span) in &sc.bad_imports {
+        let mut d = Diagnostic::error(
+            "E0257",
+            format!("the host module `{}` has no item `{name}`", m.name),
+            *span,
+        );
+        if let Some(s) = crate::check::suggest_name(name, m.item_names()) {
+            d = d.with_help(format!("an item with a similar name exists: `{s}`"));
+            d = d.with_rename_fix(&s);
+        }
+        out.push(d);
+    }
+    let mut reported: HashSet<(&str, &str)> = HashSet::new();
+    for u in &sc.uses {
+        if sc.visible(u.module, u.name) {
+            continue;
+        }
+        let first = reported.insert((u.module.name, u.name));
+        let what = if u.attr {
+            format!("@{}", u.name)
+        } else {
+            format!("`{}`", u.name)
+        };
+        let what = what.trim_matches('`').to_string();
+        let mut d = Diagnostic::error(
+            "E0258",
+            format!(
+                "`{what}` comes from the host module `{}`, which this file does not import",
+                u.module.name
+            ),
+            u.span,
+        )
+        .with_help(format!(
+            "add `use {}::{}` at the top of the file",
+            u.module.name,
+            parent_of(u)
+        ));
+        if first {
+            let line = format!("use {}::{}", u.module.name, parent_of(u));
+            let (at, text) = use_edit(src, sc.uses_end, &line);
+            d.fixes.push(Fix {
+                title: format!("Add `{line}`"),
+                edits: vec![(at, text)],
+            });
+        }
+        out.push(d);
+    }
+    out
+}
+
+/// The name a `use` must list for this use (a companion needs its parent).
+fn parent_of(u: &Use) -> &'static str {
+    u.module
+        .attribute(u.name)
+        .and_then(|a| a.companion_of)
+        .unwrap_or(u.name)
+}

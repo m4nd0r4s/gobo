@@ -86,6 +86,7 @@ fn run(src: &str, names: &[&str], dt: f64, frames: usize) -> Vec<Vec<i64>> {
 #[test]
 fn waits_resume_in_creation_order_at_the_right_frame() {
     let src = r#"
+use time::{wait, wait_frames, yield_frame}
 coro fn a() { mark(1); wait(0.5); mark(2); yield_frame(); mark(3) }
 coro fn b() { mark(10); wait(0.25); mark(11); wait_frames(2); mark(12) }
 "#;
@@ -100,7 +101,7 @@ coro fn b() { mark(10); wait(0.25); mark(11); wait_frames(2); mark(12) }
 #[test]
 fn consecutive_waits_do_not_drift() {
     // dt = 1/64 is exact in binary: wait(0.5) is 32 frames, and a loop of them ticks every 32
-    let src = "coro fn t() { var n = 0\n loop { wait(0.5)\n n += 1\n mark(n) } }";
+    let src = "use time::wait\n\ncoro fn t() { var n = 0\n loop { wait(0.5)\n n += 1\n mark(n) } }";
     let m = run(src, &["t"], 1.0 / 64.0, 200);
     let at: Vec<usize> = m
         .iter()
@@ -115,6 +116,7 @@ fn consecutive_waits_do_not_drift() {
 #[test]
 fn race_finishes_with_the_first_branch_and_cancels_the_rest() {
     let src = r#"
+use time::wait
 coro fn r() {
     race {
         { wait(1.0); mark(1) }
@@ -132,6 +134,7 @@ coro fn r() {
 #[test]
 fn all_waits_for_every_branch() {
     let src = r#"
+use time::wait
 coro fn r() {
     all {
         { wait(0.5); mark(1) }
@@ -149,6 +152,7 @@ coro fn r() {
 #[test]
 fn branches_capture_values_and_nest() {
     let src = r#"
+use time::wait
 coro fn inner(tag: int) { wait(0.25); mark(tag) }
 coro fn r() {
     let base = 100
@@ -167,6 +171,7 @@ coro fn r() {
 #[test]
 fn locals_of_every_kind_survive_a_suspension() {
     let src = r#"
+use time::wait
 coro fn deep(n: int, xs: [int]) -> int {
     wait(0.25)
     var total = 0
@@ -191,6 +196,7 @@ coro fn r() {
 #[test]
 fn cancelling_an_owner_releases_everything_its_tasks_hold() {
     let src = r#"
+use time::wait
 coro fn hold() {
     var xs = [1, 2, 3]
     let s = "kept alive"
@@ -234,7 +240,7 @@ coro fn spin() {
 
 #[test]
 fn a_paused_owner_keeps_its_time() {
-    let src = "coro fn t() { wait(1.0)\n mark(1) }";
+    let src = "use time::wait\n\ncoro fn t() { wait(1.0)\n mark(1) }";
     for d in dispatchers() {
         let mut vm = vm_for(src, d);
         let mut cx = Ctx { marks: Vec::new() };
@@ -264,6 +270,7 @@ fn a_paused_owner_keeps_its_time() {
 #[test]
 fn a_trap_ends_the_owners_tasks_and_is_reported() {
     let src = r#"
+use time::wait
 coro fn bad() {
     wait(0.25)
     let xs: [int] = []
@@ -294,8 +301,7 @@ coro fn good() { loop { wait(0.25)
 
 #[test]
 fn each_task_knows_where_it_is_waiting() {
-    let src =
-        "coro fn a() {\n    wait(1.0)\n    mark(1)\n}\ncoro fn r() {\n    a()\n    mark(2)\n}\n";
+    let src = "use time::wait\n\ncoro fn a() {\n    wait(1.0)\n    mark(1)\n}\ncoro fn r() {\n    a()\n    mark(2)\n}\n";
     let mut vm = vm_for(src, Dispatch::Match);
     let mut cx = Ctx { marks: Vec::new() };
     let mut host = NoInstance { traps: vec![] };
@@ -307,12 +313,12 @@ fn each_task_knows_where_it_is_waiting() {
     assert_eq!(infos.len(), 1);
     let t = &infos[0];
     assert!(matches!(t.wait, Wait::Time(_)));
-    // innermost first: `a` waiting at line 2, called from `r` at line 6
+    // innermost first: `a` waiting at line 4, called from `r` at line 8
     let line = |off: u32| src[..off as usize].matches('\n').count() + 1;
     assert_eq!(t.stack[0].0, "a");
-    assert_eq!(line(t.stack[0].1), 2);
+    assert_eq!(line(t.stack[0].1), 4);
     assert_eq!(t.stack[1].0, "r");
-    assert_eq!(line(t.stack[1].1), 6);
+    assert_eq!(line(t.stack[1].1), 8);
 }
 
 fn err_of(src: &str) -> String {
@@ -326,14 +332,15 @@ fn err_of(src: &str) -> String {
 fn what_cannot_wait_is_a_compile_error_with_the_chain() {
     // a plain function that waits is inferred to be a coroutine; a closure may not call one
     let e = err_of(
-        "fn f() -> int { wait(1.0)\n 3 }\nfn g(xs: [int]) -> [int] { sort_by(xs, |x| { f()\n x }) }",
+        "use time::wait\n\nfn f() -> int { wait(1.0)\n 3 }\nfn g(xs: [int]) -> [int] { sort_by(xs, |x| { f()\n x }) }",
     );
     assert!(
         e.contains("E0230") && e.contains("a closure cannot wait"),
         "{e}"
     );
     assert!(e.contains("`f` can suspend"), "{e}");
-    let e = err_of("fn g(xs: [int]) -> bool { any(xs, |x| { wait(0.1)\n true }) }");
+    let e =
+        err_of("use time::wait\n\nfn g(xs: [int]) -> bool { any(xs, |x| { wait(0.1)\n true }) }");
     assert!(e.contains("E0230") && e.contains("`wait` suspends"), "{e}");
     // an empty race or a let in the block
     let e = err_of("coro fn r() { race { } }");
@@ -343,7 +350,7 @@ fn what_cannot_wait_is_a_compile_error_with_the_chain() {
     // a plain function that waits compiles (it is a coroutine now)
     assert!(
         compile_source(
-            "fn pause() { wait(1.0) }\ncoro fn r() { pause()\n mark(1) }",
+            "use time::wait\n\nfn pause() { wait(1.0) }\ncoro fn r() { pause()\n mark(1) }",
             &[sig()]
         )
         .is_ok()
@@ -352,7 +359,10 @@ fn what_cannot_wait_is_a_compile_error_with_the_chain() {
 
 #[test]
 fn the_host_cannot_call_a_coroutine_as_a_function() {
-    let mut vm = vm_for("coro fn a() { wait(1.0) }", Dispatch::Match);
+    let mut vm = vm_for(
+        "use time::wait\n\ncoro fn a() { wait(1.0) }",
+        Dispatch::Match,
+    );
     let f = vm.program().func_index("a").unwrap();
     let e = unsafe { vm.call(std::ptr::null_mut(), f, &[], &mut []) }.unwrap_err();
     assert!(e.to_string().contains("coroutine"), "{e}");
@@ -361,6 +371,7 @@ fn the_host_cannot_call_a_coroutine_as_a_function() {
 #[test]
 fn next_frame_returns_the_frames_dt() {
     let src = r#"
+use time::next_frame
 coro fn t() {
     var total = 0.0
     var n = 0
@@ -381,7 +392,7 @@ fn behaviour_coroutines_are_listed_with_their_reload_policy() {
     use gobo_core::ecs::ReloadPolicy;
     let iface = "@component struct Transform { translation: Vec3, rotation: Quat, scale: Vec3 }\n";
     let p = compile_with_interface(
-        "behaviour B {\n var n: int = 0\n coro run() { wait(1.0) }\n @reload(abort) coro helper() { n += 1 }\n @reload(restart) coro other(x: int) { n += x }\n}",
+        "use ecs::{behaviour, on}\nuse time::wait\n\n@behaviour\nstruct B {\n var n: int = 0\n}\n\nimpl B {\n @on(run) coro run(var self) { wait(1.0) }\n @reload(abort) coro helper() { n += 1 }\n @reload(restart) coro other(x: int) { n += x }\n}",
         iface,
         &[],
     )
@@ -395,15 +406,15 @@ fn behaviour_coroutines_are_listed_with_their_reload_policy() {
     // the rules `run` has
     for (src, what) in [
         (
-            "behaviour B { coro run(x: int) { } }",
+            "use ecs::{behaviour, on}\n\n@behaviour\nstruct B { }\n\nimpl B { @on(run) coro run(var self, x: int) { }\n}",
             "takes no parameters",
         ),
         (
-            "behaviour B { coro run() -> int { 1 } }",
+            "use ecs::{behaviour, on}\n\n@behaviour\nstruct B { }\n\nimpl B { @on(run) coro run(var self) -> int { 1 }\n}",
             "takes no parameters",
         ),
         (
-            "behaviour B { @reload(sometimes) coro run() { } }",
+            "use ecs::{behaviour, on}\n\n@behaviour\nstruct B { }\n\nimpl B { @reload(sometimes) @on(run) coro run(var self) { }\n}",
             "`@reload` takes",
         ),
     ] {
@@ -412,7 +423,7 @@ fn behaviour_coroutines_are_listed_with_their_reload_policy() {
         assert!(text.contains("E0227") && text.contains(what), "{text}");
     }
     // a hook that starts a race is the same mistake as one that waits
-    let src = "behaviour B { var n: int = 0\n on update(dt: float) { race { { n += 1 } } } }";
+    let src = "use ecs::{behaviour, on}\n\n@behaviour\nstruct B { var n: int = 0 }\n\nimpl B {\n @on(update) fn update(var self, dt: float) { race { { n += 1 } } }\n}";
     let e = compile_with_interface(src, iface, &[]).unwrap_err();
     let text = gobo_core::render_diagnostics("t.gobo", src, &e);
     assert!(
@@ -424,7 +435,7 @@ fn behaviour_coroutines_are_listed_with_their_reload_policy() {
 #[test]
 fn the_type_table_lists_coroutines_with_their_policy() {
     let iface = "@component struct Transform { translation: Vec3, rotation: Quat, scale: Vec3 }\n";
-    let src = "behaviour B {\n var n: int = 0\n coro run() { wait(1.0) }\n @reload(abort) coro helper() { n += 1 }\n}";
+    let src = "use ecs::{behaviour, on}\nuse time::wait\n\n@behaviour\nstruct B {\n var n: int = 0\n}\n\nimpl B {\n @on(run) coro run(var self) { wait(1.0) }\n @reload(abort) coro helper() { n += 1 }\n}";
     let t = gobo_core::schema::type_table("t", src, &[]);
     // (the table needs the interface for `requires`; this one needs none)
     let t = t.unwrap_or_else(|_| panic!("{iface}"));

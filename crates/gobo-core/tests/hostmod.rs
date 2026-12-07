@@ -1,0 +1,112 @@
+//! L4f: the ECS vocabulary and `wait` come from host modules (`use ecs::..`, `use time::..`), the
+//! L4e keywords are errors with a migration fix, and `gobo migrate` rewrites them losslessly.
+use gobo_core::{compile_with_interface, migrate};
+
+const IFACE: &str =
+    "@component struct Transform { translation: Vec3, rotation: Quat, scale: Vec3 }\n";
+
+fn codes(src: &str) -> Vec<String> {
+    match compile_with_interface(src, IFACE, &[]) {
+        Ok(_) => vec![],
+        Err(d) => d.into_iter().map(|d| d.code.to_string()).collect(),
+    }
+}
+
+const OLD: &str = "// a door\ncomponent Hp { cur: float = 1.0 }\n\nbehaviour Door requires Transform {\n    export speed: float = 2.0\n    var t: float = 0.0\n    // each frame\n    on update(dt: float) { t += dt * speed }\n    coro run() { loop { wait(1.0) } }\n}\n\nsystem heal(dt: float) {\n    for (var h) in query<mut Hp>() { h.cur += dt }\n}\n";
+
+#[test]
+fn the_old_keywords_are_an_error_with_a_migration_fix() {
+    let d = compile_with_interface(OLD, IFACE, &[]).unwrap_err();
+    assert!(d.iter().all(|d| d.code == "E0260"), "{d:?}");
+    let fix = &d[0].fixes[0];
+    assert!(fix.title.contains("Migrate"));
+    let fixed = migrate::apply(OLD, &fix.edits);
+    assert_eq!(codes(&fixed), Vec::<String>::new(), "{fixed}");
+}
+
+#[test]
+fn migration_is_lossless_and_idempotent() {
+    let new = migrate::migrate_l4f(OLD);
+    assert!(new.contains("// a door"), "{new}");
+    assert!(
+        new.contains("    // each frame\n    @on(update) fn update(var self, dt: float)"),
+        "{new}"
+    );
+    assert!(
+        new.contains("@behaviour(requires: [Transform])\nstruct Door"),
+        "{new}"
+    );
+    assert!(new.contains("@on(run) coro run(var self)"), "{new}");
+    assert!(
+        new.contains("use ecs::{query, component, system, behaviour, on}"),
+        "{new}"
+    );
+    assert!(new.contains("use time::wait"), "{new}");
+    assert_eq!(codes(&new), Vec::<String>::new(), "{new}");
+    assert_eq!(migrate::migrate_l4f(&new), new);
+}
+
+#[test]
+fn host_names_need_their_import() {
+    let src =
+        "@component struct A { x: float = 0.0 }\n@system fn s() { for a in query<A>() { } }\n";
+    let d = compile_with_interface(src, IFACE, &[]).unwrap_err();
+    let msgs: Vec<_> = d.iter().map(|d| (d.code, d.message.clone())).collect();
+    assert!(
+        msgs.iter()
+            .any(|(c, m)| *c == "E0258" && m.contains("component")),
+        "{msgs:?}"
+    );
+    assert!(msgs.iter().any(|(_, m)| m.contains("system")), "{msgs:?}");
+    assert!(msgs.iter().any(|(_, m)| m.contains("query")), "{msgs:?}");
+    // the quick fix adds the line
+    let fix = &d[0].fixes[0];
+    assert!(fix.edits[0].1.contains("use ecs::"), "{:?}", fix.edits);
+    // `wait` is `time`'s
+    let w = "coro fn c() { wait(1.0) }\n";
+    let d = compile_with_interface(w, IFACE, &[]).unwrap_err();
+    assert!(d[0].message.contains("time"), "{d:?}");
+    assert_eq!(
+        codes("use time::wait\ncoro fn c() { wait(1.0) }\n"),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn a_glob_import_and_companion_attributes() {
+    let src = "use ecs::*\n@component struct A { x: float = 0.0 }\n@system @schedule(PostUpdate)\nfn s() { for a in query<A>() { } }\n";
+    assert_eq!(codes(src), Vec::<String>::new());
+    // `@schedule` comes with `system`
+    let src = "use ecs::{component, system, query}\n@component struct A { x: float = 0.0 }\n@system @schedule(PostUpdate)\nfn s() { for a in query<A>() { } }\n";
+    assert_eq!(codes(src), Vec::<String>::new());
+}
+
+#[test]
+fn an_import_of_a_name_the_module_lacks_is_an_error() {
+    let d = compile_with_interface("use ecs::spwan\n", IFACE, &[]).unwrap_err();
+    assert_eq!(d[0].code, "E0257");
+    assert!(d[0].help.as_deref().unwrap_or("").contains("spawn"));
+}
+
+#[test]
+fn hooks_get_injected_parameters() {
+    let src = "use ecs::{behaviour, on, Entity}\n\n@behaviour(requires: [Transform])\nstruct B {\n    export speed: float = 1.0\n    angle: float = 0.0\n}\n\nimpl B {\n    @on(update)\n    fn update(var self, dt: float, var t: Transform, e: Entity) {\n        t.translation.x += dt * self.speed\n    }\n    @on(despawn) fn cleanup(self) { }\n}\n";
+    assert_eq!(codes(src), Vec::<String>::new(), "{src}");
+    // a component the behaviour does not require cannot be injected
+    let bad = src.replace("requires: [Transform]", "requires: []");
+    assert!(!codes(&bad).is_empty());
+}
+
+#[test]
+fn a_script_resource_must_be_plain_data() {
+    // bead .101: a `string` field in a script resource used to crash the VM
+    let src = "use ecs::{resource, res}\n@resource struct Names { who: string = \"a\" }\nfn f() -> int { 1 }\n";
+    let d = compile_with_interface(src, IFACE, &[]).unwrap_err();
+    assert!(
+        d.iter()
+            .any(|d| d.code == "E0226" && d.message.contains("resource `Names`")),
+        "{d:?}"
+    );
+    let ok = "use ecs::resource\n@resource struct Score { n: int = 0 }\n";
+    assert!(compile_with_interface(ok, IFACE, &[]).is_ok());
+}

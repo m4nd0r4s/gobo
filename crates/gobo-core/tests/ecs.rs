@@ -9,49 +9,57 @@ const IFACE: &str = "\
 ";
 
 const DOOR: &str = r#"use math
-component Health { max: float = 100.0, current: float = 100.0 }
-component Regen { per_second: float = 2.0 }
-component Dead { }
-event Interacted { by: Entity }
-event Damaged { amount: float }
+use ecs::{query, removed, component, event, system, behaviour, on}
+@component struct Health { max: float = 100.0, current: float = 100.0 }
+@component struct Regen { per_second: float = 2.0 }
+@component struct Dead { }
+@event struct Interacted { by: Entity }
+@event struct Damaged { amount: float }
 
 /// A hinged door.
 @after(Mover)
-behaviour Door requires Transform {
+@behaviour(requires: [Transform])
+struct Door {
     @range(0, 180) export open_angle: float = 90.0
     export locked: bool = false
     var openness: float = 0.0
     var target: float = 0.0
+}
 
-    on update(dt: float) {
+impl Door {
+    @on(update) fn update(var self, dt: float) {
         openness = math::approach(openness, target, 2.0 * dt)
         self.entity.rotation = Quat { x: 0.0, y: openness * open_angle, z: 0.0, w: 1.0 }
     }
 
-    on event(e: Interacted) {
+    @on(event) fn event(var self, e: Interacted) {
         if locked { return }
         target = if target == 0.0 { 1.0 } else { 0.0 }
     }
 
-    on start() { openness = 0.25 }
+    @on(start) fn start(var self) { openness = 0.25 }
 }
 
-behaviour Mover requires Transform {
+@behaviour(requires: [Transform])
+struct Mover {
     export speed: float = 2.0
-    on update(dt: float) {
+}
+
+impl Mover {
+    @on(update) fn update(var self, dt: float) {
         self.entity.pos = self.entity.pos + Vec3(speed * dt, 0.0, 0.0)
     }
 }
 
 @schedule(Update)
-system regenerate(dt: float) {
+@system fn regenerate(dt: float) {
     for (var health, regen) in query<mut Health, Regen>(without: Dead) {
         health.current = math::min(health.max, health.current + regen.per_second * dt)
     }
 }
 
 @schedule(Update) @after(regenerate)
-system reap() {
+@system fn reap() {
     for (e, health) in query<Entity, Health>(without: Dead, changed: Health) {
         if health.current <= 0.0 { let gone = e }
     }
@@ -122,11 +130,16 @@ fn the_table_describes_behaviours_hooks_systems_and_queries() {
 #[test]
 fn a_behaviour_hook_runs_in_bulk_on_a_flat_instance() {
     let src = r#"
-behaviour Counter {
+use ecs::{behaviour, on}
+@behaviour
+struct Counter {
     export step: int = 2
     var n: int = 0
     var ticks: int = 0
-    on update(dt: float) {
+}
+
+impl Counter {
+    @on(update) fn update(var self, dt: float) {
         n += step
         ticks += 1
         if n > 5 { n = 0 }
@@ -169,7 +182,7 @@ behaviour Counter {
 
 #[test]
 fn self_entity_pos_needs_transform_and_says_how_to_fix_it() {
-    let src = "behaviour B { on update(dt: float) { self.entity.pos = Vec3(0.0, 0.0, 0.0) } }";
+    let src = "use ecs::{behaviour, on}\n\n@behaviour\nstruct B { }\n\nimpl B { @on(update) fn update(var self, dt: float) { self.entity.pos = Vec3(0.0, 0.0, 0.0) }\n}";
     has_error(src, "E0221", "needs the entity's `Transform`");
     let es = gobo_core::compile_with_interface(src, IFACE, &[]).unwrap_err();
     assert!(
@@ -177,43 +190,51 @@ fn self_entity_pos_needs_transform_and_says_how_to_fix_it() {
             .help
             .as_deref()
             .unwrap_or("")
-            .contains("requires Transform")
+            .contains("requires: [Transform]")
     );
 }
 
 #[test]
 fn hook_signatures_and_names_are_checked() {
-    has_error("behaviour B { on update() { } }", "E0225", "dt: float");
     has_error(
-        "behaviour B { on jump() { } }",
+        "use ecs::{behaviour, on}\n\n@behaviour\nstruct B { }\n\nimpl B { @on(update) fn update(var self) { }\n}",
+        "E0225",
+        "dt: float",
+    );
+    has_error(
+        "use ecs::{behaviour, on}\n\n@behaviour\nstruct B { }\n\nimpl B { @on(jump) fn jump(var self) { }\n}",
         "E0225",
         "not a behaviour hook",
     );
     has_error(
-        "behaviour B { on event(e: Nope) { } }",
+        "use ecs::{behaviour, on}\n\n@behaviour\nstruct B { }\n\nimpl B { @on(event) fn event(var self, e: Nope) { }\n}",
         "E0225",
         "takes one event value",
     );
     has_error(
-        "behaviour B { on start() { }\n on start() { } }",
+        "use ecs::{behaviour, on}\n\n@behaviour\nstruct B { }\n\nimpl B { @on(start) fn start(var self) { }\n @on(start) fn start(var self) { }\n}",
         "E0225",
         "declared twice",
     );
-    has_error("behaviour B requires Nope { }", "E0220", "not a component");
+    has_error(
+        "use ecs::behaviour\n\n@behaviour(requires: [Nope])\nstruct B { }",
+        "E0220",
+        "not a component",
+    );
 }
 
 #[test]
 fn state_must_be_plain_data() {
     // a behaviour may hold strings and lists (the host keeps them, `.44`); a payload enum or a
     // struct with a heap field is still not flat
-    assert!(compile("behaviour B { export name: string = \"x\"\n var xs: [int] = [] }").is_ok());
+    assert!(compile("use ecs::behaviour\n\n@behaviour\nstruct B { export name: string = \"x\"\n var xs: [int] = [] }").is_ok());
     has_error(
-        "enum Mood { Idle, Chasing(target: Entity) }\nbehaviour B { var m: Mood = Mood::Idle }",
+        "use ecs::behaviour\n\nenum Mood { Idle, Chasing(target: Entity) }\n@behaviour\nstruct B { var m: Mood = Mood::Idle }",
         "E0226",
         "must be plain data",
     );
     has_error(
-        "component C { names: [string] }",
+        "use ecs::component\n\n@component struct C { names: [string] }",
         "E0226",
         "component `C` must be plain data",
     );
@@ -221,24 +242,24 @@ fn state_must_be_plain_data() {
 
 #[test]
 fn query_diagnostics() {
-    let head = "component A { x: float = 0.0 }\ncomponent B { y: float = 0.0 }\n";
+    let head = "use ecs::{component, system, query, res, set_res, spawn, send}\n\n@component struct A { x: float = 0.0 }\n@component struct B { y: float = 0.0 }\n";
     has_error(
-        &format!("{head}system s() {{ for (a, b) in query<A>() {{ }} }}"),
+        &format!("{head}@system fn s() {{ for (a, b) in query<A>() {{ }} }}"),
         "E0224",
         "2 variables",
     );
     has_error(
-        &format!("{head}system s() {{ for a in query<mut A>() {{ }} }}"),
+        &format!("{head}@system fn s() {{ for a in query<mut A>() {{ }} }}"),
         "E0224",
         "write `var a`",
     );
     has_error(
-        &format!("{head}system s() {{ for var a in query<A>() {{ }} }}"),
+        &format!("{head}@system fn s() {{ for var a in query<A>() {{ }} }}"),
         "E0224",
         "not `mut`",
     );
     has_error(
-        &format!("{head}system s() {{ for a in query<A>(near: A) {{ }} }}"),
+        &format!("{head}@system fn s() {{ for a in query<A>(near: A) {{ }} }}"),
         "E0222",
         "not a query filter",
     );
@@ -252,10 +273,15 @@ fn query_diagnostics() {
 #[test]
 fn bare_fields_are_shadowed_by_locals_and_parameters() {
     let src = r#"
-behaviour B {
+use ecs::{behaviour, on}
+@behaviour
+struct B {
     var x: int = 1
     var total: int = 0
-    on update(dt: float) {
+}
+
+impl B {
+    @on(update) fn update(var self, dt: float) {
         let x = 10          // a local named like a field wins
         total += x
         for x in 0..3 { total += x }
@@ -346,12 +372,17 @@ fn the_type_table_lists_behaviours_and_writes_their_exports_sparsely() {
 #[test]
 fn timer_follows_bevys_semantics() {
     let src = r#"
-behaviour Pulse {
+use ecs::{behaviour, on}
+@behaviour
+struct Pulse {
     var cooldown: Timer = Timer { duration: 0.5, repeating: true }
     var once: Timer = Timer { duration: 1.0 }
     var laps: int = 0
     var once_done: int = 0
-    on update(dt: float) {
+}
+
+impl Pulse {
+    @on(update) fn update(var self, dt: float) {
         cooldown.tick(dt)
         once.tick(dt)
         if cooldown.just_finished() { laps += cooldown.times_finished_this_tick }

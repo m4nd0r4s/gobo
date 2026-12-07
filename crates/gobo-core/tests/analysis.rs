@@ -137,20 +137,22 @@ fn missing_match_arm_fix() {
 
 #[test]
 fn requires_transform_fix() {
-    let src =
-        "behaviour Door {\n    on update(dt: float) {\n        self.entity.pos.y = 1.0\n    }\n}\n";
+    let src = "use ecs::{behaviour, on}\n\n@behaviour\nstruct Door {\n}\n\nimpl Door {\n    @on(update) fn update(var self, dt: float) {\n        self.entity.pos.y = 1.0\n    }\n}\n";
     let a = run_with(src, TRANSFORM);
     let d = code(&a, "E0221");
     let new = fixed(src, d, 0);
-    assert!(new.contains("behaviour Door requires Transform {"), "{new}");
+    assert!(
+        new.contains("@behaviour(requires: [Transform])\nstruct Door"),
+        "{new}"
+    );
     let again = run_with(&new, TRANSFORM);
     assert!(again.diagnostics.is_empty(), "{:?}", again.diagnostics);
     // joining an existing list
     let iface = format!("{TRANSFORM}@component struct Name {{ id: int }}\n");
-    let src2 = src.replace("behaviour Door", "behaviour Door requires Name");
+    let src2 = src.replace("@behaviour\n", "@behaviour(requires: [Name])\n");
     let a2 = run_with(&src2, &iface);
     let d2 = code(&a2, "E0221");
-    assert!(fixed(&src2, d2, 0).contains("requires Name, Transform"));
+    assert!(fixed(&src2, d2, 0).contains("requires: [Name, Transform]"));
 }
 
 #[test]
@@ -176,7 +178,7 @@ fn calling_a_function_without_parentheses_offers_the_call() {
 
 #[test]
 fn e0230_names_the_call_chain() {
-    let src = "behaviour B {\n    on update(dt: float) {\n        chase()\n    }\n    coro chase() {\n        patrol()\n    }\n    coro patrol() {\n        wait(1.0)\n    }\n}\n";
+    let src = "use ecs::{behaviour, on}\nuse time::wait\n\n@behaviour\nstruct B {\n}\n\nimpl B {\n    @on(update) fn update(var self, dt: float) {\n        chase()\n    }\n    coro chase() {\n        patrol()\n    }\n    coro patrol() {\n        wait(1.0)\n    }\n}\n";
     let a = run(src);
     let d = code(&a, "E0230");
     // the primary span is the call in the hook; the labels are the hops

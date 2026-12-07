@@ -13,7 +13,10 @@ pub mod disasm;
 pub mod ecs;
 pub mod exhaust;
 pub mod hir;
+pub mod hostgate;
+pub mod hostmod;
 pub mod log;
+pub mod migrate;
 pub mod project;
 pub mod repl;
 pub mod schema;
@@ -369,7 +372,8 @@ pub fn check_source_assets(
     if parse_errors(&parsed) {
         return Err(parsed.diagnostics);
     }
-    let gate = stdgate::check(&parsed, &Default::default());
+    let mut gate = stdgate::check(&parsed, &Default::default());
+    gate.extend(hostgate::check(&parsed, src));
     if !gate.is_empty() {
         return Err(gate);
     }
@@ -543,7 +547,9 @@ pub fn link_parsed(
     }
     let modules: std::collections::HashSet<&str> = files.iter().map(|f| f.module).collect();
     for (f, base) in files.iter().zip(&bases) {
-        for mut d in stdgate::check(f.parsed, &modules) {
+        let mut gate = stdgate::check(f.parsed, &modules);
+        gate.extend(hostgate::check(f.parsed, f.text));
+        for mut d in gate {
             d.shift(*base);
             diagnostics.push(d);
         }
