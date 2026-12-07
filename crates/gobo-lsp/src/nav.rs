@@ -59,7 +59,7 @@ pub fn def_location(ws: &Workspace, doc: &Document, a: &FileAnalysis, def: DefId
             ("uri", doc.uri.clone().into()),
             ("range", range_json(doc, d.span)),
         ])),
-        Origin::Prelude | Origin::Asset => None,
+        Origin::Prelude | Origin::Asset | Origin::Builtin => None,
         Origin::Interface(i) => {
             let uri = ws.interface_uri(i)?;
             let text = text_of(ws, &uri)?;

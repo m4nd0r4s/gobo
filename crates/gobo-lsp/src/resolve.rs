@@ -112,6 +112,8 @@ pub enum Origin {
     Prelude,
     /// The i-th interface file of the workspace.
     Interface(usize),
+    /// A function the compiler provides (`print`, `log::*`; no place to go to).
+    Builtin,
     /// A type a `use asset` made from an asset's schema (no place to go to).
     Asset,
 }
@@ -320,6 +322,7 @@ pub fn index(
     };
     // 1. declarations: the prelude, the interfaces, then the file (the user's names win)
     r.declare_items(prelude, Origin::Prelude);
+    r.declare_items(&gobo_core::builtin_interface(), Origin::Builtin);
     for f in iface {
         r.declare_items(f.module, Origin::Interface(f.index));
     }
@@ -484,7 +487,8 @@ impl Resolver<'_> {
         for it in &m.items {
             match it {
                 Item::Fn(f) => {
-                    let host = !f.has_body && matches!(origin, Origin::Interface(_));
+                    let host =
+                        !f.has_body && matches!(origin, Origin::Interface(_) | Origin::Builtin);
                     let (kind, name) = if host {
                         (
                             DefKind::HostFn,
@@ -507,10 +511,13 @@ impl Resolver<'_> {
                     let id = self.add_def(d);
                     if host {
                         self.host_qualified.insert(name.clone(), id);
-                        self.host_bare
-                            .entry(f.name.name.clone())
-                            .or_default()
-                            .push(id);
+                        // `log::info` is never reached as a bare `info` (see the checker)
+                        if origin != Origin::Builtin || !name.starts_with("log::") {
+                            self.host_bare
+                                .entry(f.name.name.clone())
+                                .or_default()
+                                .push(id);
+                        }
                     } else {
                         self.global(&f.name.name, id, origin);
                     }

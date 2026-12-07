@@ -775,6 +775,10 @@ fn scope(cx: &Cx<'_>, it: &mut Items) {
     for (q, id) in &ix.host_qualified {
         let d = &ix.defs[*id];
         it.add(q, kind::FUNCTION, &d.detail, &d.doc, "2");
+        // `log::info` is only ever written qualified (the checker has no bare `info`)
+        if q.starts_with("log::") && matches!(d.origin, Origin::Builtin) {
+            continue;
+        }
         if let Some((_, bare)) = q.rsplit_once("::") {
             let unique = ix
                 .host_qualified

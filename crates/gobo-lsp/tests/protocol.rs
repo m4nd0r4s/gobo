@@ -973,3 +973,41 @@ fn unknown_methods_are_errors_and_notifications_never_answer() {
     c.notify("exit", Json::Null);
     assert_eq!(c.server.exit, Some(0));
 }
+
+#[test]
+fn print_and_log_are_known_to_hover_completion_and_signature_help() {
+    let (mut c, uri) = setup();
+    let src = "fn f(n: int) {\n    print(\"n={n}\")\n    log::warn(\"low {n}\")\n    log::\n    log::info(\n}\n";
+    let ds = c.open(uri, src);
+    // the file has syntax errors; the calls above are still resolved
+    let _ = ds;
+    // hover: signature and the `///` doc
+    let (l, ch) = find(src, "log::warn(", 7);
+    let v = str_of(&c.at("textDocument/hover", uri, l, ch), "contents.value").to_string();
+    assert!(v.contains("fn log::warn(message: string)"), "{v}");
+    assert!(v.contains("something is off"), "{v}");
+    let (l, ch) = find(src, "print(", 2);
+    let v = str_of(&c.at("textDocument/hover", uri, l, ch), "contents.value").to_string();
+    assert!(v.contains("fn print(message: string)"), "{v}");
+    assert!(v.contains("standard output"), "{v}");
+    // completion after `log::`: the five levels, each with its doc
+    let (l, ch) = find(src, "log::\n", 5);
+    let items = labels(&c.at("textDocument/completion", uri, l, ch));
+    for n in ["trace", "debug", "info", "warn", "error"] {
+        assert!(items.contains(&n.to_string()), "{n} in {items:?}");
+    }
+    // in scope: `print` and the qualified names, but no bare `info`
+    let (l, _) = find(src, "print(", 0);
+    let items = labels(&c.at("textDocument/completion", uri, l, 4));
+    assert!(items.contains(&"print".to_string()), "{items:?}");
+    assert!(items.contains(&"log::info".to_string()), "{items:?}");
+    assert!(!items.contains(&"info".to_string()), "{items:?}");
+    // signature help inside `log::info(`
+    let (l, ch) = find(src, "log::info(", 10);
+    let r = c.at("textDocument/signatureHelp", uri, l, ch);
+    let label = r
+        .get("signatures")
+        .and_then(Json::as_array)
+        .map(|a| str_of(&a[0], "label").to_string());
+    assert_eq!(label.as_deref(), Some("fn info(message: string)"));
+}
