@@ -10,6 +10,7 @@ pub mod diag;
 pub mod edit;
 pub mod fmt;
 pub mod green;
+pub mod incremental;
 pub mod kind;
 pub mod lexer;
 pub mod lower;
@@ -18,7 +19,7 @@ pub mod span;
 pub mod stack;
 pub mod typed;
 
-pub use diag::{Diagnostic, Label, Severity};
+pub use diag::{Diagnostic, Fix, Label, Severity};
 pub use kind::SyntaxKind;
 pub use span::Span;
 
@@ -36,6 +37,14 @@ pub struct Parsed {
     pub module: ast::Module,
     /// Lexer, parser and lowering diagnostics, in source order.
     pub diagnostics: Vec<Diagnostic>,
+    /// The lexer's and the parser's diagnostics alone, in emission order (what an incremental
+    /// reparse keeps and patches; lowering is redone on the whole tree).
+    pub parse_diagnostics: Vec<Diagnostic>,
+    /// How many of `parse_diagnostics` the lexer produced (they come first).
+    pub lexer_diagnostics: usize,
+    /// Per top-level item (non-trivia root child): the number of parser diagnostics emitted
+    /// before it (see [`parser::Parse::item_marks`]).
+    pub item_marks: Vec<usize>,
 }
 
 /// Lex, parse, build the lossless tree and lower it to an AST.
@@ -63,12 +72,25 @@ fn parse_module_with(src: &str, interface: bool) -> Parsed {
     let mut builder = green::GreenBuilder::new(src);
     parse.build(src, &mut builder);
     let tree = builder.finish();
-    let mut diagnostics = parse.diagnostics;
+    finish(tree, parse.diagnostics, parse.lexer_diags, parse.item_marks)
+}
+
+/// Lower a tree and merge the diagnostics: shared by the full and the incremental parse.
+pub(crate) fn finish(
+    tree: green::SyntaxTree,
+    parse_diagnostics: Vec<Diagnostic>,
+    lexer_diagnostics: usize,
+    item_marks: Vec<usize>,
+) -> Parsed {
+    let mut diagnostics = parse_diagnostics.clone();
     let module = lower::lower(&tree, &mut diagnostics);
     diagnostics.sort_by_key(|d| d.span.start);
     Parsed {
         tree,
         module,
         diagnostics,
+        parse_diagnostics,
+        lexer_diagnostics,
+        item_marks,
     }
 }

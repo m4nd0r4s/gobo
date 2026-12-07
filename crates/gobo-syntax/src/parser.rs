@@ -32,7 +32,14 @@ pub trait TreeSink {
 pub struct Parse {
     pub tokens: Vec<Token>,
     pub events: Vec<Event>,
+    /// The lexer's diagnostics first, then the parser's, in emission order.
     pub diagnostics: Vec<Diagnostic>,
+    /// How many of `diagnostics` the lexer produced.
+    pub lexer_diags: usize,
+    /// For every iteration of the top-level loop (one root child that is not trivia): how many
+    /// parser diagnostics (not counting the lexer's) had been emitted when it began. An
+    /// incremental re-parse attributes diagnostics to items by emission, not by position.
+    pub item_marks: Vec<usize>,
 }
 
 impl Parse {
@@ -110,7 +117,10 @@ pub fn parse_with(src: &str, interface: bool) -> Parse {
         .filter(|(_, t)| !t.kind.is_trivia())
         .map(|(i, _)| i as u32)
         .collect();
+    let lexer_diags = diagnostics.len();
     let mut p = Parser {
+        item_marks: Vec::new(),
+        lexer_diags,
         src,
         tokens: &tokens,
         sig,
@@ -122,15 +132,19 @@ pub fn parse_with(src: &str, interface: bool) -> Parse {
         interface,
     };
     p.root();
-    let (events, diagnostics) = (p.events, p.diags);
+    let (events, diagnostics, item_marks) = (p.events, p.diags, p.item_marks);
     Parse {
         tokens,
         events,
         diagnostics,
+        lexer_diags,
+        item_marks,
     }
 }
 
 struct Parser<'a> {
+    item_marks: Vec<usize>,
+    lexer_diags: usize,
     src: &'a str,
     tokens: &'a [Token],
     sig: Vec<u32>,
@@ -293,6 +307,7 @@ impl<'a> Parser<'a> {
         self.start(K::Root);
         while !self.at_eof() {
             let before = self.pos;
+            self.item_marks.push(self.diags.len() - self.lexer_diags);
             self.item();
             if self.pos == before {
                 self.err_bump("unexpected token");

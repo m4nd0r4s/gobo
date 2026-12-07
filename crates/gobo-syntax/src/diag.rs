@@ -13,7 +13,17 @@ pub struct Label {
     pub message: String,
 }
 
+/// A machine-applicable fix: the editor's "quick fix" and the CLI's `help:` line share it.
+/// Edits are `(range, replacement)` pairs against the text the diagnostic was produced from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Fix {
+    pub title: String,
+    pub edits: Vec<(Span, String)>,
+}
+
 /// A compiler message with a stable code, a primary span, secondary labels and an optional help.
+/// `labels` are the *related* locations (the call chain of `E0230`, where a type was expected);
+/// `fixes` are the documented fix-its.
 #[derive(Clone, Debug)]
 pub struct Diagnostic {
     pub code: &'static str,
@@ -22,6 +32,7 @@ pub struct Diagnostic {
     pub span: Span,
     pub labels: Vec<Label>,
     pub help: Option<String>,
+    pub fixes: Vec<Fix>,
 }
 
 impl Diagnostic {
@@ -33,7 +44,16 @@ impl Diagnostic {
             span,
             labels: Vec::new(),
             help: None,
+            fixes: Vec::new(),
         }
+    }
+    /// Attach a fix-it: replace each span by its text.
+    pub fn with_fix(mut self, title: impl Into<String>, edits: Vec<(Span, String)>) -> Diagnostic {
+        self.fixes.push(Fix {
+            title: title.into(),
+            edits,
+        });
+        self
     }
     pub fn with_label(mut self, span: Span, message: impl Into<String>) -> Diagnostic {
         self.labels.push(Label {

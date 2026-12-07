@@ -133,6 +133,99 @@ impl SyntaxTree {
             (n.kind().is_token() && sp.start <= offset && offset < sp.end).then_some(n)
         })
     }
+    /// `StrBegin` tokens minus `StrEnd` tokens among the entries before `upto`: zero when no
+    /// string interpolation is open there, so the lexer starts clean at that point.
+    pub(crate) fn open_strings_before(&self, upto: usize) -> i64 {
+        self.entries[..upto.min(self.entries.len())]
+            .iter()
+            .map(|e| match e.kind() {
+                SyntaxKind::StrBegin => 1,
+                SyntaxKind::StrEnd => -1,
+                _ => 0,
+            })
+            .sum()
+    }
+
+    /// Whether the subtree at `idx` of this tree has exactly the shape of the one at `other_idx`
+    /// of `other`: the same kinds, the same nesting and the same token lengths.
+    pub(crate) fn same_subtree(&self, idx: usize, other: &SyntaxTree, other_idx: usize) -> bool {
+        let (a, b) = (&self.entries[idx], &other.entries[other_idx]);
+        let (la, lb) = (a.next as usize - idx, b.next as usize - other_idx);
+        if la != lb || a.kind() != b.kind() {
+            return false;
+        }
+        (0..la).all(|j| {
+            let (x, y) = (&self.entries[idx + j], &other.entries[other_idx + j]);
+            let rel = |e: &Entry, base: &Entry, at: usize| {
+                (
+                    e.kind(),
+                    e.start - base.start,
+                    e.next as usize - at,
+                    if j == 0 {
+                        0
+                    } else {
+                        e.parent() as usize - at + j
+                    },
+                )
+            };
+            rel(x, a, idx) == rel(y, b, other_idx)
+        })
+    }
+
+    /// A new tree for `new_src` that keeps this tree's entries outside `old` (a range of entry
+    /// indices of the root's children) and takes `new` (entry indices of `mini`, a tree built from
+    /// the text that starts at byte `base` of `new_src`) in their place. Entries after the range
+    /// are moved by `byte_delta` bytes and by the difference in entry count.
+    /// The caller guarantees that both ranges are whole root children.
+    pub(crate) fn spliced(
+        &self,
+        new_src: &str,
+        old: (usize, usize),
+        mini: &SyntaxTree,
+        new: (usize, usize),
+        base: u32,
+        byte_delta: i64,
+    ) -> SyntaxTree {
+        let (i0, i1) = old;
+        let (c0, c1) = new;
+        let entry_delta = (c1 - c0) as i64 - (i1 - i0) as i64;
+        let mut entries = Vec::with_capacity((self.entries.len() as i64 + entry_delta) as usize);
+        entries.extend_from_slice(&self.entries[..i0]);
+        for e in &mini.entries[c0..c1] {
+            let p = e.parent();
+            let parent = if p == 0 { 0 } else { p - c0 as u32 + i0 as u32 };
+            entries.push(Entry::new(
+                e.start + base,
+                e.next - c0 as u32 + i0 as u32,
+                parent,
+                e.kind(),
+            ));
+        }
+        for e in &self.entries[i1..] {
+            let p = e.parent();
+            let parent = if p == 0 {
+                0
+            } else {
+                (p as i64 + entry_delta) as u32
+            };
+            entries.push(Entry::new(
+                (e.start as i64 + byte_delta) as u32,
+                (e.next as i64 + entry_delta) as u32,
+                parent,
+                e.kind(),
+            ));
+        }
+        // the root covers everything
+        let len = entries.len() as u32;
+        if let Some(r) = entries.first_mut() {
+            r.next = len;
+        }
+        SyntaxTree {
+            src: new_src.into(),
+            entries,
+        }
+    }
+
     /// End offset of entry `idx`: the start of the entry after its subtree.
     fn end_of(&self, idx: usize) -> u32 {
         let e = &self.entries[idx];
@@ -205,6 +298,10 @@ impl<'t> Node<'t> {
     }
     pub fn kind(&self) -> SyntaxKind {
         self.e().kind()
+    }
+    /// The entry index of this node in the tree's preorder array (stable until the next edit).
+    pub fn index(&self) -> usize {
+        self.idx as usize
     }
     pub fn is_token(&self) -> bool {
         self.kind().is_token()
