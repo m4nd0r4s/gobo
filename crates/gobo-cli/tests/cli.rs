@@ -4,7 +4,9 @@ use std::process::{Command, Stdio};
 
 const SCRIPT: &str = r#"
 use editor::Problem
-data Weapon {
+use editor::{@menu, @range, @shortcut}
+use editor::@data
+@data struct Weapon {
     @range(1, 500) export damage: float = 10.0
     @range(0.05, 5) export cooldown: float = 0.8
 }
@@ -114,14 +116,15 @@ fn repl_session() {
 }
 
 const TESTS: &str = r#"
+use editor::@test
 fn square(x: int) -> int { x * x }
 
-test "squares add up" {
+@test("squares add up") fn squares_add_up() {
     assert_eq(square(3) + square(4), square(5))
     assert(square(2) == 4, "two squared")
 }
 
-test "strings compare" {
+@test("strings compare") fn strings_compare() {
     assert_eq("a" + "b", "ab")
     assert_ne(square(2), 5)
 }
@@ -130,16 +133,16 @@ test "strings compare" {
     assert(true)
 }
 
-test "a failing equality" {
+@test("a failing equality") fn a_failing_equality() {
     let got = square(3)
     assert_eq(got, 10)
 }
 
-test "an explicit failure" {
+@test("an explicit failure") fn an_explicit_failure() {
     fail("this one is meant to fail")
 }
 
-test "a trap is a failure too" {
+@test("a trap is a failure too") fn a_trap_is_a_failure_too() {
     let xs = [1, 2, 3]
     let i = 7
     assert(xs[i] == 0)

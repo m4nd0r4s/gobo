@@ -2,6 +2,8 @@
 use game::{spawn, log}
 use ecs::Entity
 use math::Vec3
+use editor::@was
+use editor::@test
 
 /// How the shade feels.
 enum Mood {
@@ -49,7 +51,7 @@ fn describe(m: Mood, xs: [int]) -> Result<string, string> {
     }
 }
 
-test "largest picks the larger" {
+@test("largest picks the larger") fn largest_picks_the_larger() {
     assert_eq(largest(1, 2), 2)
     assert(Rect::square(3).area() == 9, "a 3x3 square")
 }

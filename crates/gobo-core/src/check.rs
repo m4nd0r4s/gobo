@@ -1655,6 +1655,11 @@ impl Checker<'_> {
                     a.span,
                 )),
                 ("test", _) if a.args.is_empty() => out.test = true,
+                // `@test("the door stays shut")`: the name `gobo test` shows
+                ("test", Some(s)) => {
+                    out.test = true;
+                    out.test_name = Some(s);
+                }
                 _ => {
                     let mut d = Diagnostic::error(
                         "E0165",

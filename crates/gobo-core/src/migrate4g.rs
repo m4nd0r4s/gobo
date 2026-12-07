@@ -92,6 +92,7 @@ pub fn findings_homes(
     res_mut(root, src, &mut out);
     query_var(root, &mut out);
     use_set_res(root, &mut out);
+    keyword_decls(root, &mut out);
     use_attrs(root, &mut out);
     use_dropped(root, src, &mut out);
     let declared = declared_fns(parsed);
@@ -119,6 +120,18 @@ pub fn findings_homes(
             by_module.entry(t.module).or_default().push(t.name);
         }
         let sc = crate::hostgate::scan(parsed);
+        // the attributes of the `editor` module (`@range`, `@test`, `@data`, ..) are imported too
+        let mut attrs: Vec<String> = sc
+            .uses
+            .iter()
+            .filter(|u| u.attr && u.module.name == "editor" && !sc.visible(u.module, u.name))
+            .map(|u| format!("@{}", u.name))
+            .collect();
+        attrs.sort();
+        attrs.dedup();
+        if !attrs.is_empty() {
+            by_module.entry("editor".into()).or_default().extend(attrs);
+        }
         let mut lines = Vec::new();
         for (m, mut names) in by_module {
             names.sort();
@@ -321,6 +334,98 @@ fn use_dropped(root: Node<'_>, src: &str, out: &mut Vec<Finding>) {
             edits: vec![edit],
         });
     });
+}
+
+/// `data X {}`, `validate X(self) {}` and `test "x" {}` are attributes of the `editor` module now.
+fn keyword_decls(root: Node<'_>, out: &mut Vec<Finding>) {
+    let mut used: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for n in root.child_nodes() {
+        let toks: Vec<Node<'_>> = n.child_tokens().filter(|t| !t.kind().is_trivia()).collect();
+        match n.kind() {
+            K::DataDef => {
+                if let Some(kw) = toks.first() {
+                    out.push(Finding {
+                        span: kw.span(),
+                        msg: "`data` declarations are the attribute `@data` since L4g".into(),
+                        help: "write `@data struct Name { .. }` after `use editor::@data`".into(),
+                        edits: vec![(kw.span(), "@data struct".into())],
+                    });
+                }
+            }
+            K::ValidateDef => {
+                let ids = ident_text(n);
+                let rp = n.child_token(K::RParen);
+                if let (Some(kw), Some(target), Some(rp)) = (toks.first(), ids.first(), rp) {
+                    let base = format!("validate_{}", crate::ecs::snake_case(target));
+                    let mut name = base.clone();
+                    let mut k = 2;
+                    while !used.insert(name.clone()) {
+                        name = format!("{base}_{k}");
+                        k += 1;
+                    }
+                    out.push(Finding {
+                        span: kw.span(),
+                        msg: "`validate` declarations are the attribute `@validate(Type)` since L4g".into(),
+                        help: "write `@validate(Type) fn name(self) -> [Problem] { .. }` after `use editor::@validate`".into(),
+                        edits: vec![(
+                            Span::new(kw.span().start, rp.span().end),
+                            format!("@validate({target}) fn {name}(self)"),
+                        )],
+                    });
+                }
+            }
+            K::TestDef => {
+                if let (Some(kw), Some(s)) =
+                    (toks.first(), toks.iter().find(|t| t.kind() == K::StringLit))
+                {
+                    let label = s.text().trim_matches('"');
+                    let mut slug: String = label
+                        .chars()
+                        .map(|c| {
+                            if c.is_ascii_alphanumeric() {
+                                c.to_ascii_lowercase()
+                            } else {
+                                '_'
+                            }
+                        })
+                        .collect();
+                    while slug.contains("__") {
+                        slug = slug.replace("__", "_");
+                    }
+                    let mut slug = slug.trim_matches('_').to_string();
+                    if slug.is_empty() || slug.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+                        slug = format!("t_{slug}");
+                    }
+                    let base = slug.clone();
+                    let mut k = 2;
+                    while !used.insert(slug.clone()) {
+                        slug = format!("{base}_{k}");
+                        k += 1;
+                    }
+                    out.push(Finding {
+                        span: kw.span(),
+                        msg: "`test \"name\" { .. }` is the attribute `@test(\"name\")` since L4g"
+                            .into(),
+                        help: "write `@test(\"name\") fn name() { .. }` after `use editor::@test`"
+                            .into(),
+                        edits: vec![(
+                            Span::new(kw.span().start, s.span().end),
+                            format!("@test(\"{label}\") fn {slug}()"),
+                        )],
+                    });
+                }
+            }
+            K::FnDef => {
+                used.insert(
+                    ident_text(n)
+                        .first()
+                        .map(|s| s.to_string())
+                        .unwrap_or_default(),
+                );
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Attributes are imported with their `@`: `use ecs::{system}` is `use ecs::{@system}`.

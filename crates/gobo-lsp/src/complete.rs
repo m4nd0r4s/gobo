@@ -9,7 +9,6 @@ use crate::nav::{details_line, intrinsics, keywords, range_json};
 use crate::resolve::{DefKind, Origin};
 use crate::semantic::FileAnalysis;
 use crate::workspace::{Document, Workspace};
-use gobo_core::check::FIELD_ATTRIBUTES;
 use gobo_core::ecs::HookKind;
 use gobo_syntax::Span;
 use std::collections::HashSet;
@@ -289,21 +288,6 @@ pub fn complete(ws: &Workspace, doc: &Document, offset: u32) -> Json {
         return it.json();
     }
     if cx.before.ends_with('@') {
-        for n in FIELD_ATTRIBUTES {
-            it.add(n, kind::PROPERTY, "field attribute", "", "0");
-        }
-        for (n, d) in [
-            (
-                "reload",
-                "what a reload does with live tasks: restart, finish or abort",
-            ),
-            ("tool", "a behaviour that runs in the editor VM"),
-            ("menu", "put this function in the editor's menu"),
-            ("shortcut", "a keyboard shortcut for the command"),
-            ("test", "a test function for `gobo test`"),
-        ] {
-            it.add(n, kind::PROPERTY, "attribute", d, "1");
-        }
         // the attributes of the host modules, with the `use` that imports them
         let sc = gobo_core::hostgate::scan(&doc.parsed);
         for m in gobo_core::hostmod::modules() {

@@ -12,6 +12,7 @@ const DOOR: &str = r#"use math
 use ecs::{query, removed, @component, @event, @system, @behaviour, @on}
 use ecs::Entity
 use math::{Quat, Vec3}
+use editor::@range
 @component struct Health { max: float = 100.0, current: float = 100.0 }
 @component struct Regen { per_second: float = 2.0 }
 @component struct Dead { }

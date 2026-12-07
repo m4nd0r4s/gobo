@@ -3,6 +3,7 @@ use ecs::{query, removed, send, @component, @message, @event, @system, @behaviou
 use ecs::Entity
 use math::Quat
 use time::Timer
+use editor::{@group, @range}
 // L2 syntax: loops and destructuring (gobo-i2v.35).
 fn next(i: int) -> int? { if i < 5 { Some(i * 10) } else { none } }
 

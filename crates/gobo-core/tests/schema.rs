@@ -9,8 +9,10 @@ use std::sync::Arc;
 const WEAPON: &str = r#"
 use editor::Problem
 use math::{Color, Vec3}
+use editor::{@group, @range, @unit}
+use editor::@data
 /// Balance numbers for one weapon.
-data WeaponStats {
+@data struct WeaponStats {
     /// Damage dealt per hit.
     @group("Damage") @range(1, 500) @tooltip("Damage per hit")
     export damage: float = 10.0
@@ -110,7 +112,7 @@ fn the_type_table_describes_fields_attributes_and_defaults_without_running_code(
 
 #[test]
 fn the_table_survives_an_error_in_a_function_body() {
-    let src = "data D { export x: int = 1 }\nfn broken() -> int { missing(1) }";
+    let src = "use editor::@data\n\n@data struct D { export x: int = 1 }\nfn broken() -> int { missing(1) }";
     let t = type_table("m", src, &[]).expect("declarations are fine");
     assert_eq!(t.types[0].fields[0].name, "x");
     // ... but compiling the same source reports the error
@@ -227,48 +229,65 @@ fn codes(src: &str) -> Vec<&'static str> {
 #[test]
 fn attribute_and_declaration_errors() {
     assert_eq!(
-        codes("data D { @range(0, 1) export s: string = \"\" }"),
+        codes(
+            "use editor::@range\nuse editor::@data\n\n@data struct D { @range(0, 1) export s: string = \"\" }"
+        ),
         vec!["E0164"]
     );
     assert_eq!(
-        codes("data D { @rangee(0, 1) export x: float = 0.0 }"),
+        codes("use editor::@data\n\n@data struct D { @rangee(0, 1) export x: float = 0.0 }"),
         vec!["E0162"]
     );
     assert_eq!(codes("struct S { export x: int = 0 }"), vec!["E0160"]);
     assert_eq!(
-        codes("fn f() -> int { 1 }\ndata D { export x: int = f() }"),
+        codes("use editor::@data\n\nfn f() -> int { 1 }\n@data struct D { export x: int = f() }"),
         vec!["E0161"]
     );
     assert_eq!(
-        codes("data D { @range(0, 1) x: float = 0.0 }"),
+        codes(
+            "use editor::@range\nuse editor::@data\n\n@data struct D { @range(0, 1) x: float = 0.0 }"
+        ),
         vec!["E0166"]
     );
     assert_eq!(
-        codes("data D { @range(5, 1) export x: float = 0.0 }"),
+        codes(
+            "use editor::@range\nuse editor::@data\n\n@data struct D { @range(5, 1) export x: float = 0.0 }"
+        ),
         vec!["E0163"]
     );
     assert_eq!(
-        codes("data D { @color(hdr) export x: float = 0.0 }"),
+        codes("use editor::@data\n\n@data struct D { @color(hdr) export x: float = 0.0 }"),
         vec!["E0164"]
     );
     assert_eq!(
-        codes("data D { @asset_filter(\"a\") export x: int = 0 }"),
+        codes("use editor::@data\n\n@data struct D { @asset_filter(\"a\") export x: int = 0 }"),
         vec!["E0164"]
     );
     assert_eq!(
-        codes("data D { export x: int = 0 }\nvalidate Nope(self) { [] }"),
+        codes(
+            "use editor::@data\n\n@data struct D { export x: int = 0 }\nvalidate Nope(self) { [] }"
+        ),
         vec!["E0170"]
     );
     assert_eq!(
-        codes("data D { export x: int = 0 }\nvalidate D(self) -> int { 1 }"),
+        codes(
+            "use editor::@data\n\n@data struct D { export x: int = 0 }\nvalidate D(self) -> int { 1 }"
+        ),
         vec!["E0171"]
     );
     assert_eq!(
-        codes("data D { export x: int = 0 }\nvalidate D(self) { [] }\nvalidate D(self) { [] }"),
+        codes(
+            "use editor::@data\n\n@data struct D { export x: int = 0 }\nvalidate D(self) { [] }\nvalidate D(self) { [] }"
+        ),
         vec!["E0172"]
     );
     // the did-you-mean for an attribute
-    let d = type_table("t", "data D { @tooltp(\"a\") export x: int = 0 }", &[]).unwrap_err();
+    let d = type_table(
+        "t",
+        "use editor::@data\n\n@data struct D { @tooltp(\"a\") export x: int = 0 }",
+        &[],
+    )
+    .unwrap_err();
     assert!(
         d[0].help.as_deref().unwrap_or("").contains("@tooltip"),
         "{:?}",

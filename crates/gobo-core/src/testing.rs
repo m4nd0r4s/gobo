@@ -207,10 +207,13 @@ fn run_tests_prog(
         .enumerate()
         .filter(|(_, f)| f.attrs.test)
         .map(|(i, f)| {
-            (
-                i,
-                f.attrs.test_name.clone().unwrap_or_else(|| f.name.clone()),
-            )
+            // `@test("a name")` in a project file is `module::a name`
+            let name = match (&f.attrs.test_name, f.name.rsplit_once("::")) {
+                (Some(t), Some((m, _))) if !t.contains("::") => format!("{m}::{t}"),
+                (Some(t), _) => t.clone(),
+                (None, _) => f.name.clone(),
+            };
+            (i, name)
         })
         .filter(|(_, n)| filter.is_none_or(|flt| n.contains(flt)))
         .collect();

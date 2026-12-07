@@ -263,8 +263,8 @@ impl Walker {
 #[test]
 fn project_tests_run_and_failures_name_their_file() {
     use gobo_core::testing::{TestOptions, run_project_tests};
-    let a = "fn two() -> int { 2 }\ntest \"two\" { assert_eq(two(), 2) }";
-    let b = "use a::two\ntest \"broken\" {\n    assert_eq(two(), 3)\n}";
+    let a = "use editor::@test\n\nfn two() -> int { 2 }\n@test(\"two\") fn two_2() { assert_eq(two(), 2) }";
+    let b = "use a::two\nuse editor::@test\n@test(\"broken\") fn broken() {\n    assert_eq(two(), 3)\n}";
     let rs = run_project_tests(
         &src(&[("a", a), ("b", b)]),
         None,
@@ -276,7 +276,7 @@ fn project_tests_run_and_failures_name_their_file() {
     assert!(rs.iter().any(|r| r.name == "a::two" && r.passed));
     let bad = rs.iter().find(|r| r.name == "b::broken").unwrap();
     assert!(!bad.passed);
-    assert_eq!(bad.location, Some((3, 5)));
+    assert_eq!(bad.location, Some((4, 5)));
     assert_eq!(bad.location_file.as_deref(), Some("scripts/b.gobo"));
 }
 

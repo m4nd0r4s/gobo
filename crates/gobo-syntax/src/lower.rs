@@ -20,6 +20,41 @@ pub fn lower(tree: &SyntaxTree, diags: &mut Vec<Diagnostic>, interface: bool) ->
                     );
                     f.attrs.extend(extra);
                     items.push(Item::System(f));
+                } else if !interface && let Some(v) = take_attr(&mut f.attrs, "validate") {
+                    // `@validate(Type) fn check(self) -> [Problem] { .. }`
+                    let target = match v.args.first().map(|e| &e.kind) {
+                        Some(ExprKind::Path(p)) => Ident {
+                            name: p.clone(),
+                            span: v.args[0].span,
+                        },
+                        _ => {
+                            cx.diags.push(Diagnostic::error(
+                                "E0262",
+                                "`@validate` takes the type it validates: `@validate(Weapon) fn check(self) -> [Problem]`",
+                                v.span,
+                            ));
+                            Ident {
+                                name: "<missing>".into(),
+                                span: v.span,
+                            }
+                        }
+                    };
+                    let param = f
+                        .params
+                        .first()
+                        .map(|p| p.name.clone())
+                        .unwrap_or_else(|| Ident {
+                            name: "self".into(),
+                            span: f.name.span,
+                        });
+                    items.push(Item::Validate(ValidateDecl {
+                        target,
+                        param,
+                        ret: f.ret.clone(),
+                        body: f.body.clone(),
+                        span: f.span,
+                        doc: f.doc.clone(),
+                    }));
                 } else {
                     items.push(Item::Fn(f));
                 }
@@ -121,6 +156,18 @@ pub fn lower(tree: &SyntaxTree, diags: &mut Vec<Diagnostic>, interface: bool) ->
                         K::LBrace => in_braces = true,
                         K::Star => glob = true,
                         K::At => at = true,
+                        k if at && k.is_keyword() => {
+                            let id = Ident {
+                                name: format!("@{}", t.text()),
+                                span: t.span(),
+                            };
+                            at = false;
+                            if in_braces {
+                                names.push(id);
+                            } else {
+                                path.push(id);
+                            }
+                        }
                         K::Ident => {
                             let id = Ident {
                                 name: format!("{}{}", if at { "@" } else { "" }, t.text()),
@@ -394,6 +441,11 @@ impl Cx<'_> {
     /// `ecs` (L4f); any other struct stays one.
     fn struct_item(&mut self, n: Node<'_>) -> Item {
         let mut decl = self.struct_decl(n, false);
+        // `@data struct` (the `editor` module's attribute): a value type edited in Details
+        if take_attr(&mut decl.attrs, "data").is_some() {
+            decl.data = true;
+            return Item::Struct(decl);
+        }
         for (name, kind) in [
             ("component", EcsKind::Component),
             ("event", EcsKind::Event),

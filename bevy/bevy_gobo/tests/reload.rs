@@ -22,6 +22,7 @@ fn f(v: &Value, n: &str) -> f64 {
 
 const V1: &str = r#"
 use ecs::{@behaviour, @on}
+use editor::@range
 @behaviour
 struct Door {
     @range(0, 180) export open_angle: float = 90.0
@@ -43,6 +44,7 @@ impl Door {
 /// and `on reload`.
 const V2: &str = r#"
 use ecs::{@behaviour, @on}
+use editor::{@range, @was}
 @behaviour
 struct Door {
     @was("open_angle") @range(0, 180) export angle: float = 45.0
@@ -262,6 +264,7 @@ use math
 use ecs::{query, @component, @system, @behaviour, @on}
 use ecs::Entity
 use math::{Quat, Vec3}
+use editor::@range
 @component struct Input { x: float, y: float }
 @component struct Wind { strength: float = 0.0 }
 

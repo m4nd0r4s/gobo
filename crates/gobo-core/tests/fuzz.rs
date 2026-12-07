@@ -31,6 +31,7 @@ impl Rng {
 const NEW_SYNTAX: &str = r#"
 use ecs::Entity
 use math::Vec3
+use editor::@test
 enum Mood { Idle, Chasing(target: Entity), Searching { last_seen: Vec3 } }
 trait Show { fn show(self) -> string }
 struct P { x: int, tag: (int, string) }
@@ -51,7 +52,7 @@ fn go(m: Mood, xs: [int]) -> Result<int, string> {
         _ => Err("x"),
     }
 }
-test "t" { assert_eq(pick(1, 2), 2) }
+@test("t") fn t() { assert_eq(pick(1, 2), 2) }
 "#;
 
 const SEEDS: [&str; 10] = [
@@ -222,8 +223,15 @@ fn pipeline(src: &str) {
         let b = gobo_core::analysis::analyze_with_assets(&parsed, None, &[], true, Some(&demo));
         // (a user type named like a prelude type makes the *prelude's* diagnostics carry prelude
         // offsets, a known limit; the invariant checked here is for the generated asset text)
-        if src.contains("use asset") && !src.contains("struct float") && !src.contains("enum float")
-        {
+        let words: Vec<&str> = src
+            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .filter(|w| !w.is_empty())
+            .collect();
+        let shadows_primitive = words.windows(2).any(|w| {
+            matches!(w[0], "struct" | "enum" | "data" | "trait")
+                && matches!(w[1], "float" | "int" | "bool" | "string")
+        });
+        if src.contains("use asset") && !shadows_primitive {
             for d in &b.diagnostics {
                 assert!(
                     d.span.start <= d.span.end && d.span.start as usize <= src.len(),

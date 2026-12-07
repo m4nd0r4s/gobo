@@ -8,6 +8,7 @@ const IFACE: &str = "@component struct Transform { translation: Vec3, rotation: 
 const SRC: &str = r#"use ecs::{@component, @resource, @behaviour, @on}
 use time::{wait, wait_frames}
 use ecs::Entity
+use editor::{@group, @range, @reload, @unit}
 
 /// How the shade feels.
 enum Mood { Idle, Chasing }
@@ -252,11 +253,11 @@ fn definition_goes_to_the_declaration_and_into_the_interface() {
     let (l, ch) = find(SRC, "travel(self.sight", 1);
     let d = c.at("textDocument/definition", uri, l, ch);
     assert_eq!(str_of(&d, "uri"), uri);
-    assert_eq!(d.path("range.start.line").and_then(Json::as_i64), Some(11));
+    assert_eq!(d.path("range.start.line").and_then(Json::as_i64), Some(12));
     // a field used by its bare name inside the behaviour
     let (l, ch) = find(SRC, "travel(self.sight", 13);
     let d = c.at("textDocument/definition", uri, l, ch);
-    assert_eq!(d.path("range.start.line").and_then(Json::as_i64), Some(15));
+    assert_eq!(d.path("range.start.line").and_then(Json::as_i64), Some(16));
     // a host function: the .goboi file
     let (l, ch) = find(SRC, "play_sound(\"hit\"", 2);
     let d = c.at("textDocument/definition", uri, l, ch);
@@ -265,7 +266,7 @@ fn definition_goes_to_the_declaration_and_into_the_interface() {
     // an enum variant
     let (l, ch) = find(SRC, "Mood::Idle", 8);
     let d = c.at("textDocument/definition", uri, l, ch);
-    assert_eq!(d.path("range.start.line").and_then(Json::as_i64), Some(5));
+    assert_eq!(d.path("range.start.line").and_then(Json::as_i64), Some(6));
 }
 
 #[test]

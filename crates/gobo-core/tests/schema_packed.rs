@@ -4,7 +4,8 @@ use gobo_core::schema::{TypeRef, Value, quat_from_euler_deg, quat_to_euler_deg, 
 
 const SRC: &str = r#"
 use math::{Color, Quat, Vec2, Vec4}
-data Look {
+use editor::@data
+@data struct Look {
     export size: Vec2 = Vec2 { x: 1.0, y: 2.0 }
     export tints: [Color] = [Color { r: 1.0, g: 0.5, b: 0.0, a: 1.0 }]
     export maybe: Vec4? = none

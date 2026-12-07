@@ -11,6 +11,8 @@ const SRC: &str = r#"use math
 use ecs::Entity
 use editor::{Curve, CurveKey, Gradient, GradientStop, Problem}
 use math::Color
+use editor::{@visible_if, @was}
+use editor::@data
 /// How the door reacts.
 enum Mode {
     Closed,
@@ -20,7 +22,7 @@ enum Mode {
     Stuck { reason: string, since: int },
 }
 
-data Door {
+@data struct Door {
     export mode: Mode = Mode::Closed
     @visible_if(mode == Mode::Closed) export locked: bool = false
     @enabled_if(locked and speed > 1.0) export code: string? = none
@@ -299,33 +301,37 @@ fn bad_attribute_arguments_are_reported() {
         );
     };
     bad(
-        "data D { export a: int = 1\n @visible_if(missing > 1) export b: int = 2 }",
+        "use editor::@visible_if\nuse editor::@data\n\n@data struct D { export a: int = 1\n @visible_if(missing > 1) export b: int = 2 }",
         "E0167",
         "not a field",
     );
     bad(
-        "data D { export a: int = 1\n @visible_if(a) export b: int = 2 }",
+        "use editor::@visible_if\nuse editor::@data\n\n@data struct D { export a: int = 1\n @visible_if(a) export b: int = 2 }",
         "E0167",
         "`bool`",
     );
     bad(
-        "data D { export a: int = 1\n @on_edit(nope) export b: int = 2 }",
+        "use editor::@data\n\n@data struct D { export a: int = 1\n @on_edit(nope) export b: int = 2 }",
         "E0168",
         "not a function",
     );
     bad(
-        "fn f(x: int) -> int { x } data D { @on_edit(f) export b: float = 2.0 }",
+        "use editor::@data\n\nfn f(x: int) -> int { x } @data struct D { @on_edit(f) export b: float = 2.0 }",
         "E0168",
         "signature",
     );
     bad(
-        "data D { @enum_names(\"a\") export b: float = 2.0 }",
+        "use editor::@data\n\n@data struct D { @enum_names(\"a\") export b: float = 2.0 }",
         "E0164",
         "`int` and `string`",
     );
-    bad("enum E { A, A } data D { }", "E0184", "defined twice");
     bad(
-        "enum E { A(int), B } data D { export e: E = E::A }",
+        "use editor::@data\n\nenum E { A, A } @data struct D { }",
+        "E0184",
+        "defined twice",
+    );
+    bad(
+        "use editor::@data\n\nenum E { A(int), B } @data struct D { export e: E = E::A }",
         "E0186",
         "carries data",
     );

@@ -209,3 +209,32 @@ fn types_are_imported_from_their_module() {
     let new = migrate::migrate("fn f() -> Vec3 { Vec3(1, 2, 3) }\n");
     assert!(new.starts_with("use math::Vec3"), "{new}");
 }
+
+#[test]
+fn data_validate_and_test_are_attributes_of_the_editor_module() {
+    let old = "data Weapon { @range(0, 10) export dmg: float = 1.0 }\nvalidate Weapon(self) -> [Problem] { [] }\ntest \"it works\" { assert(1 == 1) }\n";
+    let d = compile_with_interface(old, IFACE, &[]).unwrap_err();
+    assert!(d.iter().any(|d| d.code == "E0261"), "{d:?}");
+    let new = migrate::migrate(old);
+    assert!(new.contains("@data struct Weapon"), "{new}");
+    assert!(
+        new.contains("@validate(Weapon) fn validate_weapon(self) -> [Problem]"),
+        "{new}"
+    );
+    assert!(new.contains("@test(\"it works\") fn it_works()"), "{new}");
+    assert!(new.contains("use editor::{@range, Problem}"), "{new}");
+    assert!(
+        new.contains("use editor::{@data, @test, @validate}"),
+        "{new}"
+    );
+    compile_with_interface(&new, IFACE, &[]).unwrap_or_else(|d| panic!("{d:?}\n{new}"));
+    assert_eq!(migrate::migrate(&new), new, "idempotent");
+    // without the import the attributes are errors with a fix
+    let d = compile_with_interface("@test fn t() { }\n", IFACE, &[]).unwrap_err();
+    assert!(
+        d.iter().any(|d| d
+            .message
+            .contains("`@test` comes from the host module `editor`")),
+        "{d:?}"
+    );
+}

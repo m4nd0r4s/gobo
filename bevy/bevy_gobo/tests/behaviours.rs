@@ -27,6 +27,7 @@ use math
 use ecs::{@event, @behaviour, @on}
 use ecs::Entity
 use math::Quat
+use editor::@range
 @event struct Interacted { by: Entity }
 
 /// A hinged door.

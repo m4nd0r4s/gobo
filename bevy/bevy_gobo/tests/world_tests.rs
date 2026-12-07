@@ -11,6 +11,7 @@ use ecs::{@event, @behaviour, @on}
 use time::wait
 use ecs::Entity
 use math::Quat
+use editor::{@range, @test}
 @event struct Interacted { by: Entity }
 
 @behaviour(requires: [Transform])
@@ -58,7 +59,7 @@ impl Door {
     assert(1 + 1 == 3, "arithmetic")
 }
 
-test "a plain test is not a world test" { assert(true) }
+@test("a plain test is not a world test") fn a_plain_test_is_not_a_world_test() { assert(true) }
 "#;
 
 fn suite() -> WorldTests {
@@ -90,7 +91,7 @@ fn world_tests_run_in_simulated_time_and_assert_on_components() {
     let bad = by("a_failing_test_says_where");
     assert!(!bad.passed);
     assert_eq!(bad.message.as_deref(), Some("arithmetic"));
-    assert_eq!(bad.location.map(|l| l.0), Some(51), "{bad:?}");
+    assert_eq!(bad.location.map(|l| l.0), Some(52), "{bad:?}");
     // the plain `test` block is `gobo test`'s, not the app's
     assert_eq!(results.len(), 3, "{results:?}");
 }

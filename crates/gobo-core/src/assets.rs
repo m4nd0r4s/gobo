@@ -246,14 +246,15 @@ impl<T: AssetSchemaProvider + ?Sized> AssetSchemaProvider for Arc<T> {
 /// The shape of a schema description, as Gobo declarations: the RON file is read with the same
 /// typed reader that reads scenes.
 const DESCRIPTION_TYPES: &str = r#"
-data FieldDesc { export name: string, export ty: string, export default: string = "", export doc: string = "" }
-data AssetDesc {
+use editor::@data
+@data struct FieldDesc { export name: string, export ty: string, export default: string = "", export doc: string = "" }
+@data struct AssetDesc {
     export kind: string = "",
     export instance: [FieldDesc] = [],
     export params: [FieldDesc] = [],
     export events: Map<string, [FieldDesc]> = {},
 }
-data AssetsFile { export assets: Map<string, AssetDesc> = {} }
+@data struct AssetsFile { export assets: Map<string, AssetDesc> = {} }
 "#;
 
 /// Reads a small RON description of the project's assets (the shape a Prism build can write next

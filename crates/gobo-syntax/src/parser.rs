@@ -120,6 +120,7 @@ pub fn parse_with(src: &str, interface: bool) -> Parse {
     let lexer_diags = diagnostics.len();
     let mut p = Parser {
         item_marks: Vec::new(),
+        pending_attr_kw: false,
         lexer_diags,
         src,
         tokens: &tokens,
@@ -143,6 +144,8 @@ pub fn parse_with(src: &str, interface: bool) -> Parse {
 }
 
 struct Parser<'a> {
+    /// `use m::@data`: the keyword after `@` was consumed as the name.
+    pending_attr_kw: bool,
     item_marks: Vec<usize>,
     lexer_diags: usize,
     src: &'a str,
@@ -859,8 +862,8 @@ impl<'a> Parser<'a> {
                 self.bump();
                 while !self.at(K::RBrace) && !self.at_eof() {
                     let before = self.pos;
-                    self.eat(K::At); // an attribute is imported with its `@`: `use ecs::{@system}`
-                    self.expect(K::Ident, "a name");
+                    self.attr_name_in_use();
+                    self.expect_name_or_attr_kw();
                     if !self.eat(K::Comma) || self.pos == before {
                         break;
                     }
@@ -868,9 +871,28 @@ impl<'a> Parser<'a> {
                 self.expect(K::RBrace, "`}`");
                 break;
             }
-            self.eat(K::At);
-            self.expect(K::Ident, "a name");
+            self.attr_name_in_use();
+            self.expect_name_or_attr_kw();
         }
+    }
+
+    /// An attribute is imported with its `@`: `use ecs::{@system}`; the next token may be a
+    /// keyword (`@data`, `@test`, `@validate`).
+    fn attr_name_in_use(&mut self) {
+        if self.at(K::At) {
+            self.bump();
+            if self.cur().is_keyword() {
+                self.bump();
+                self.pending_attr_kw = true;
+            }
+        }
+    }
+
+    fn expect_name_or_attr_kw(&mut self) {
+        if std::mem::take(&mut self.pending_attr_kw) {
+            return;
+        }
+        self.expect(K::Ident, "a name");
     }
 
     /// At `.get<C>(`, `.has<C>(`: a typed access of a component (the `.` is the current token).

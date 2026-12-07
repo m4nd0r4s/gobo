@@ -1,8 +1,10 @@
 // Balance numbers, edited in the Studio.
 use editor::Problem
 use math::{Color, Vec3}
+use editor::{@group, @range, @unit}
+use editor::@data
 /// Balance numbers for one weapon.
-data WeaponStats {
+@data struct WeaponStats {
     /// Damage dealt per hit.
     @group("Damage") @range(1, 500) @tooltip("Damage per hit")
     export damage: float = 10.0 // trailing comment

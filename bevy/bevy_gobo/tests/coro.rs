@@ -275,6 +275,7 @@ fn the_debugger_sees_where_every_task_waits() {
 const SPIN_V1: &str = r#"
 use ecs::{@behaviour, @on}
 use time::wait
+use editor::@reload
 @behaviour
 struct Spin {
     var turns: int = 0

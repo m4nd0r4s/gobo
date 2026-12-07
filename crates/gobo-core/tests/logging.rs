@@ -159,13 +159,14 @@ fn records_without_a_source_have_no_line() {
 #[test]
 fn the_test_runner_captures_output_per_test() {
     let src = r#"use log
-test "quiet" { assert(true) }
-test "talks" {
+use editor::@test
+@test("quiet") fn quiet() { assert(true) }
+@test("talks") fn talks() {
     print("hello")
     log::warn("careful")
     log::debug("only with --log debug")
 }
-test "talks then fails" {
+@test("talks then fails") fn talks_then_fails() {
     log::info("before the failure")
     assert(false, "nope")
 }
@@ -186,10 +187,10 @@ test "talks then fails" {
     let rs = run(LogLevel::Info);
     assert!(rs[0].output.is_empty());
     let talks: Vec<String> = rs[1].output.iter().map(|r| r.format()).collect();
-    assert_eq!(talks, vec!["hello", "[warn t.gobo:5] careful"]);
+    assert_eq!(talks, vec!["hello", "[warn t.gobo:6] careful"]);
     assert!(!rs[2].passed);
     assert_eq!(rs[2].output.len(), 1);
-    assert_eq!(rs[2].output[0].line, 9);
+    assert_eq!(rs[2].output[0].line, 10);
     assert_eq!(run(LogLevel::Debug)[1].output.len(), 3);
     // the text report shows the output under the failures only, unless asked
     let plain = gobo_core::testing::report_with("t.gobo", &rs, false);

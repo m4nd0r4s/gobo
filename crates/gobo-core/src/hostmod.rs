@@ -36,6 +36,8 @@ pub enum Target {
     Fn,
     /// A `fn` inside a `@behaviour` struct (a hook).
     Hook,
+    /// A field of a struct, component or behaviour.
+    Field,
 }
 
 /// A function a module exports (called by bare name after `use module::name`).
@@ -340,9 +342,94 @@ pub const TIME: HostModule = HostModule {
 /// `use editor::{Curve, Gradient, Problem}`: the types of the editor's fields and validators.
 pub const EDITOR: HostModule = HostModule {
     name: "editor",
-    doc: "The editor's value types: curves, gradients and the problems a validator reports.",
+    doc: "What the editor and the test runner add: value types (curves, gradients, problems) and the attributes that show a declaration in Details, validate it, put it in a menu or run it as a test.",
     fns: &[],
-    attrs: &[],
+    attrs: &[
+        a(
+            "data",
+            Target::Struct,
+            "@data struct Name { export x: T = v }",
+            "A value type edited in Details and saved with scenes (not an entity's component).",
+            None,
+        ),
+        a(
+            "validate",
+            Target::Fn,
+            "@validate(Weapon) fn check(self) -> [Problem]",
+            "A validator of a `@data` type: Details shows the problems it reports.",
+            None,
+        ),
+        a(
+            "test",
+            Target::Fn,
+            "@test fn name() { .. }  |  @test(\"a name\") fn name() { .. }",
+            "A test: `gobo test` runs it in a fresh VM (a `coro` runs in simulated time).",
+            None,
+        ),
+        a(
+            "tool",
+            Target::Struct,
+            "@tool @behaviour struct Name { .. }",
+            "A behaviour that also runs in the editor's own VM.",
+            None,
+        ),
+        a(
+            "menu",
+            Target::Fn,
+            "@menu(\"Edit/Drop to ground\") fn name()",
+            "A command for the editor's menu and palette.",
+            None,
+        ),
+        a(
+            "shortcut",
+            Target::Fn,
+            "@shortcut(\"cmd+shift+g\") fn name()",
+            "A keyboard shortcut for a command.",
+            None,
+        ),
+        a(
+            "reload",
+            Target::Fn,
+            "@reload(restart | finish | abort)",
+            "What a hot reload does with a live task of this coroutine.",
+            None,
+        ),
+        a(
+            "range",
+            Target::Field,
+            "@range(lo, hi) export x: float",
+            "The slider range of an export in Details.",
+            None,
+        ),
+        a(
+            "unit",
+            Target::Field,
+            "@unit(\"m\") export x: float",
+            "The unit Details shows next to an export.",
+            None,
+        ),
+        a(
+            "group",
+            Target::Field,
+            "@group(\"Senses\") export x: float",
+            "The Details group an export is shown in.",
+            None,
+        ),
+        a(
+            "visible_if",
+            Target::Field,
+            "@visible_if(other_field) export x: float",
+            "Show this export only while another field is true.",
+            None,
+        ),
+        a(
+            "was",
+            Target::Field,
+            "@was(\"old_name\") export x: float",
+            "The previous name of a renamed export: scenes saved with it still load.",
+            None,
+        ),
+    ],
     methods: &[],
     types: &["Curve", "CurveKey", "Gradient", "GradientStop", "Problem"],
 };

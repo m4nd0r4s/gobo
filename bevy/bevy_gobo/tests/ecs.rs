@@ -200,6 +200,7 @@ fn health_bar_reacts_to_changes_not_to_frames() {
         r#"
 use ecs::{@component, @behaviour, @on}
 use ecs::Entity
+use editor::@range
 @component struct Health { max: float = 100.0, current: float = 100.0 }
 @behaviour
 struct HealthBar {

@@ -2,7 +2,9 @@
 // `use asset` lands, bead gobo-i2v.47); the coroutine walks it with `wait`.
 use ecs::{send, @message, @behaviour, @on}
 use time::wait
-data Wave {
+use editor::@unit
+use editor::@data
+@data struct Wave {
     export count: int = 3
     @unit("s") export gap: float = 0.5
     @unit("s") export pause: float = 2.0
