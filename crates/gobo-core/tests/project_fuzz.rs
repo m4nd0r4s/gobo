@@ -3,8 +3,7 @@
 use gobo_core::check_project;
 use gobo_core::project::ProjectSource;
 
-const IFACE: &str =
-    "@component struct Transform { translation: Vec3, rotation: Quat, scale: Vec3 }\n";
+const IFACE: &str = "use math::{Quat, Vec3}\n\n@component struct Transform { translation: Vec3, rotation: Quat, scale: Vec3 }\n";
 
 const FILES: [(&str, &str); 3] = [
     (

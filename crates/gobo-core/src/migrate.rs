@@ -350,5 +350,11 @@ pub fn migrate_l4f(src: &str) -> String {
 /// The current form of a script: [`crate::migrate4g::migrate_l4g`] (it renames what the L4f step
 /// would import), then [`migrate_l4f`].
 pub fn migrate(src: &str) -> String {
-    crate::migrate4g::migrate_l4g(&migrate_l4f(&crate::migrate4g::migrate_l4g(src)))
+    migrate_with(src, &hostgate::type_homes(&[]))
+}
+
+/// As [`migrate`], with the type homes of the host interface (`@module("bevy")` on its types).
+pub fn migrate_with(src: &str, homes: &hostgate::TypeHomes) -> String {
+    use crate::migrate4g::migrate_l4g_with as l4g;
+    l4g(&migrate_l4f(&l4g(src, homes)), homes)
 }

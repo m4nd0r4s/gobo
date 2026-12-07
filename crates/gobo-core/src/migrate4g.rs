@@ -76,6 +76,17 @@ pub fn findings(parsed: &Parsed, src: &str) -> Vec<Finding> {
 
 /// `with_bare` adds the behaviour-field findings (`E0266`, which the ECS pass reports itself).
 pub fn findings_with(parsed: &Parsed, src: &str, with_bare: bool) -> Vec<Finding> {
+    findings_homes(parsed, src, with_bare, None)
+}
+
+/// As [`findings_with`]; `homes` (the type homes of the language and the host interface) adds the
+/// missing `use` lines for types.
+pub fn findings_homes(
+    parsed: &Parsed,
+    src: &str,
+    with_bare: bool,
+    homes: Option<&crate::hostgate::TypeHomes>,
+) -> Vec<Finding> {
     let mut out = Vec::new();
     let root = parsed.tree.root();
     res_mut(root, src, &mut out);
@@ -100,6 +111,33 @@ pub fn findings_with(parsed: &Parsed, src: &str, with_bare: bool) -> Vec<Finding
             help: b.help,
             edits: b.edits,
         });
+    }
+    if let Some(homes) = homes {
+        // one new `use module::{A, B}` line per module
+        let mut by_module: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+        for t in crate::hostgate::type_uses(parsed, homes) {
+            by_module.entry(t.module).or_default().push(t.name);
+        }
+        let sc = crate::hostgate::scan(parsed);
+        let mut lines = Vec::new();
+        for (m, mut names) in by_module {
+            names.sort();
+            names.dedup();
+            lines.push(if names.len() == 1 {
+                format!("use {m}::{}", names[0])
+            } else {
+                format!("use {m}::{{{}}}", names.join(", "))
+            });
+        }
+        if !lines.is_empty() {
+            let (at, text) = crate::hostgate::use_edit(src, sc.uses_end, &lines.join("\n"));
+            out.push(Finding {
+                span: at,
+                msg: "a type is used without importing its module".into(),
+                help: "`use math::Vec3` (types come from the module that declares them)".into(),
+                edits: vec![(at, text)],
+            });
+        }
     }
     out.sort_by_key(|f| f.span.start);
     out
@@ -498,6 +536,11 @@ impl Text for Node<'_> {
 
 /// The L4g form of a script: every rule applied until nothing is left to do.
 pub fn migrate_l4g(src: &str) -> String {
+    migrate_l4g_with(src, &crate::hostgate::type_homes(&[]))
+}
+
+/// As [`migrate_l4g`], with the type homes of the host interface.
+pub fn migrate_l4g_with(src: &str, homes: &crate::hostgate::TypeHomes) -> String {
     let mut cur = src.to_string();
     for _ in 0..8 {
         let parsed = gobo_syntax::parse_module(&cur);
@@ -508,7 +551,7 @@ pub fn migrate_l4g(src: &str) -> String {
         {
             break;
         }
-        let mut edits: Vec<(Span, String)> = findings_with(&parsed, &cur, true)
+        let mut edits: Vec<(Span, String)> = findings_homes(&parsed, &cur, true, Some(homes))
             .into_iter()
             .flat_map(|f| f.edits)
             .collect();

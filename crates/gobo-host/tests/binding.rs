@@ -122,6 +122,8 @@ fn structs_and_enums_cross_through_values() {
     let mut rt = engine()
         .load(
             r#"
+use math::Vec3
+
 fn go() -> int {
     let hit = game::spawn(Vec3(3, 0, 0), Team::Red)
     let team = game::team_of(hit)

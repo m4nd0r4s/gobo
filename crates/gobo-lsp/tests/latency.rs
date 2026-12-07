@@ -8,7 +8,7 @@ fn big_source(groups: usize) -> String {
     let mut s = String::new();
     for i in 0..groups {
         s.push_str(&format!(
-            "use ecs::{{@behaviour, @on}}\nuse time::wait\n/// Group {i}.\nstruct S{i} {{ a: float, b: int, c: Vec3 }}\n\nfn f{i}(x: float, n: int) -> float {{\n    var acc = 0.0\n    var k = 0\n    while k < n {{\n        acc += x * 2.0 + (k as float)\n        k += 1\n    }}\n    let s = S{i} {{ a: acc, b: n, c: Vec3(1.0, 2.0, 3.0) }}\n    if s.a > 10.0 {{ s.a }} else {{ acc + length(s.c) }}\n}}\n\n@behaviour(requires: [Transform])\nstruct B{i} {{\n    @range(0, 10) export speed: float = 1.0\n    var t: float = 0.0\n}}\n\nimpl B{i} {{\n    @on(update) fn update(var self, dt: float) {{\n        self.t += dt * self.speed\n        self.transform.translation.y = f{i}(self.t, 3)\n    }}\n    @reload(finish)\n    @on(run) coro run(var self) {{\n        loop {{\n            wait(1.0)\n            self.t = 0.0\n        }}\n    }}\n}}\n\n"
+            "use math::Vec3\nuse ecs::{{@behaviour, @on}}\nuse time::wait\n/// Group {i}.\nstruct S{i} {{ a: float, b: int, c: Vec3 }}\n\nfn f{i}(x: float, n: int) -> float {{\n    var acc = 0.0\n    var k = 0\n    while k < n {{\n        acc += x * 2.0 + (k as float)\n        k += 1\n    }}\n    let s = S{i} {{ a: acc, b: n, c: Vec3(1.0, 2.0, 3.0) }}\n    if s.a > 10.0 {{ s.a }} else {{ acc + length(s.c) }}\n}}\n\n@behaviour(requires: [Transform])\nstruct B{i} {{\n    @range(0, 10) export speed: float = 1.0\n    var t: float = 0.0\n}}\n\nimpl B{i} {{\n    @on(update) fn update(var self, dt: float) {{\n        self.t += dt * self.speed\n        self.transform.translation.y = f{i}(self.t, 3)\n    }}\n    @reload(finish)\n    @on(run) coro run(var self) {{\n        loop {{\n            wait(1.0)\n            self.t = 0.0\n        }}\n    }}\n}}\n\n"
         ));
     }
     s
@@ -27,7 +27,7 @@ fn keystroke_to_diagnostics_on_2000_lines_is_under_50_ms() {
     let mut c = Client::new();
     c.server.ws.set_interface(
         "game.goboi",
-        "@component struct Transform { translation: Vec3, rotation: Quat, scale: Vec3 }\n",
+        "use math::{Quat, Vec3}\n\n@component struct Transform { translation: Vec3, rotation: Quat, scale: Vec3 }\n",
     );
     let uri = "file:///p/big.gobo";
     let t0 = Instant::now();
@@ -159,7 +159,7 @@ fn keystroke_to_diagnostics_on_2000_lines_in_eight_files_is_under_50_ms() {
     std::fs::write(dir.join("gobo.toml"), "").unwrap();
     std::fs::write(
         dir.join("host.goboi"),
-        "@component struct Transform { translation: Vec3, rotation: Quat, scale: Vec3 }\n",
+        "use math::{Quat, Vec3}\n\n@component struct Transform { translation: Vec3, rotation: Quat, scale: Vec3 }\n",
     )
     .unwrap();
     let per = 8usize;

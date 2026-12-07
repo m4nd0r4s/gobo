@@ -334,10 +334,20 @@ pub const TIME: HostModule = HostModule {
     ],
     attrs: &[],
     methods: &[],
-    types: &[],
+    types: &["Timer"],
 };
 
-static MODULES: [HostModule; 2] = [ECS, TIME];
+/// `use editor::{Curve, Gradient, Problem}`: the types of the editor's fields and validators.
+pub const EDITOR: HostModule = HostModule {
+    name: "editor",
+    doc: "The editor's value types: curves, gradients and the problems a validator reports.",
+    fns: &[],
+    attrs: &[],
+    methods: &[],
+    types: &["Curve", "CurveKey", "Gradient", "GradientStop", "Problem"],
+};
+
+static MODULES: [HostModule; 3] = [ECS, TIME, EDITOR];
 
 /// The host modules the language ships with, in declaration order.
 pub fn modules() -> &'static [HostModule] {

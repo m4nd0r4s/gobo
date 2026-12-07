@@ -45,7 +45,7 @@ fn game() -> Game {
 fn script_calls_rust_with_borrowed_context() {
     let engine = Engine::<Game>::new().module(GameApi::module());
     let mut rt = engine
-        .load("fn f(n: int) -> float { var i = 0\n var acc = 0.0\n while i < n { acc = add_scaled(acc, 1.5)\n record(acc)\n i += 1 }\n acc }\n\
+        .load("use math::Vec3\nfn f(n: int) -> float { var i = 0\n var acc = 0.0\n while i < n { acc = add_scaled(acc, 1.5)\n record(acc)\n i += 1 }\n acc }\n\
                fn g() -> Vec3 { gravity() * 2 }\n\
                fn h(x: int) -> bool { is_even(x) }")
         .unwrap();
@@ -64,7 +64,7 @@ fn script_calls_rust_with_borrowed_context() {
 #[test]
 fn rust_calls_script_with_typed_signature_check() {
     let engine = Engine::<Game>::new().module(GameApi::module());
-    let mut rt = engine.load("fn add(a: float, b: float) -> float { a + b }\nfn v(a: Vec3, k: float) -> Vec3 { a * k }").unwrap();
+    let mut rt = engine.load("use math::Vec3\n\nfn add(a: float, b: float) -> float { a + b }\nfn v(a: Vec3, k: float) -> Vec3 { a * k }").unwrap();
     let mut g = game();
     let add = rt.func::<(f64, f64), f64>("add").unwrap();
     assert_eq!(rt.call(&mut g, add, (1.5, 2.0)).unwrap(), 3.5);

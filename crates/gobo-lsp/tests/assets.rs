@@ -9,7 +9,9 @@ use std::sync::Arc;
 
 const URI: &str = "file:///p/shade.gobo";
 
-const SRC: &str = r#"use asset "materials/crystal.mat.ron" as crystal
+const SRC: &str = r#"use math::Color
+
+use asset "materials/crystal.mat.ron" as crystal
 use asset "vfx/beam_hit.vfx.ron" as beam_hit
 
 fn glow(i: crystal::Instance) -> float { i.glow }

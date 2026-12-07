@@ -408,15 +408,27 @@ fn gobo_data(item: &syn::DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
         writes.push(quote! { { let __at = __off; #w __off += #slots; } });
         reads.push(quote! { { let __at = __off; #r __off += #slots; } });
     }
-    let header = format!("{role}struct {name} {{\n");
+    // the module the type lives in for scripts (`use volley::Pad`): the crate's name unless
+    // `#[gobo(module = "other")]` (`module = ""` keeps the type in no module at all)
+    let module_expr = match sattrs.iter().find(|(k, _)| k == "module") {
+        Some((_, Some(v))) => quote! { #v },
+        _ => quote! { env!("CARGO_CRATE_NAME") },
+    };
+    let header_prefix = role.clone();
+    let header_suffix = format!("struct {name} {{\n");
     Ok(quote! {
         impl ::gobo::GoboData for #ident {
             const NAME: &'static str = #name;
+            const MODULE: &'static str = #module_expr;
             const SLOTS: usize = 0 #(+ #slot_terms)*;
             fn goboi() -> String {
                 let mut s = String::new();
                 #( s.push_str(&#nested_decls); )*
-                s.push_str(#header);
+                s.push_str(#header_prefix);
+                if !<Self as ::gobo::GoboData>::MODULE.is_empty() {
+                    s.push_str(&format!("@module(\"{}\") ", <Self as ::gobo::GoboData>::MODULE));
+                }
+                s.push_str(#header_suffix);
                 #( s.push_str(&#decls); )*
                 s.push_str("}\n");
                 s

@@ -7,7 +7,7 @@ use gobo_lsp::json::{Json, obj};
 use gobo_lsp::workspace::path_to_uri;
 use std::path::{Path, PathBuf};
 
-const HOST: &str = "\
+const HOST: &str = "use math::{Quat, Vec3}\n\
 // written by bevy_gobo
 @component struct Transform { translation: Vec3, rotation: Quat, scale: Vec3 }
 module math
@@ -22,7 +22,7 @@ enum Kind { Slow, Fast }
 fn speed_boost() -> float { 2.0 }
 ";
 
-const PLAYER: &str = "\
+const PLAYER: &str = "use math::Vec3\n\
 use bullets::{Bullet, Kind, speed_boost}
 use math::lerp2
 use ecs::{@system, query}

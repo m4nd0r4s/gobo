@@ -47,6 +47,7 @@ fn give(app: &mut App, e: Entity, name: &str, ron: &str) {
 
 const HEALTH: &str = r#"use math
 use ecs::{query, @component, @system}
+use ecs::Entity
 @component struct Health { max: float = 100.0, current: float = 100.0 }
 @component struct Regen { per_second: float = 2.0 }
 @component struct Dead { }
@@ -148,6 +149,7 @@ fn added_and_removed() {
         &mut app,
         r#"
 use ecs::{query, removed, @component, @system}
+use ecs::Entity
 @component struct Marker { }
 @component struct Stats { added: int = 0, removed: int = 0 }
 @system fn count() {
@@ -197,6 +199,7 @@ fn health_bar_reacts_to_changes_not_to_frames() {
         &mut app,
         r#"
 use ecs::{@component, @behaviour, @on}
+use ecs::Entity
 @component struct Health { max: float = 100.0, current: float = 100.0 }
 @behaviour
 struct HealthBar {
@@ -429,8 +432,10 @@ fn requires_inserts_the_required_components_and_writes_only_real_changes() {
     let mut app = app();
     load(
         &mut app,
-        r#"
+        r#"use bevy::Transform
+
 use ecs::{@behaviour, @on}
+use math::Vec3
 @behaviour(requires: [Transform])
 struct Spin {
     export speed: float = 0.0
@@ -479,7 +484,7 @@ impl Spin {
 }
 
 #[derive(Component, GoboData, Default, Clone, Debug, PartialEq)]
-#[gobo(component, name = "Hp")]
+#[gobo(component, name = "Hp", module = "")]
 struct HpRs {
     cur: f32,
     max: f32,
@@ -501,7 +506,8 @@ fn rust_components_work_in_scripts_by_derive_and_by_reflection() {
     load(
         &mut app,
         r#"use math
-use ecs::{query, @system}
+use ecs::{query, @system, Speed}
+use math::Vec3
 @system fn heal(dt: float) {
     for (hp, s) in query<mut Hp, mut Speed>() {
         hp.cur = math::min(hp.max, hp.cur + 30.0 * dt)
@@ -535,7 +541,7 @@ use ecs::{query, @system}
     let g = goboi_from_registry(app.world());
     assert!(
         g.text.contains(
-            "@component struct Speed {\n    value: float,\n    boost: bool,\n    at: Vec3,\n}"
+            "@component @module(\"ecs\") struct Speed {\n    value: float,\n    boost: bool,\n    at: Vec3,\n}"
         ),
         "{}",
         g.text
@@ -566,7 +572,7 @@ fn the_goboi_generator_says_why_a_type_was_left_out() {
 
 #[derive(Component, GoboData, Default, Clone)]
 #[component(storage = "SparseSet")]
-#[gobo(component, name = "Charge")]
+#[gobo(component, name = "Charge", module = "")]
 struct ChargeRs {
     level: f32,
 }

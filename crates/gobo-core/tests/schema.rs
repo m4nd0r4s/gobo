@@ -7,6 +7,8 @@ use gobo_core::{compile_source, render_diagnostics};
 use std::sync::Arc;
 
 const WEAPON: &str = r#"
+use editor::Problem
+use math::{Color, Vec3}
 /// Balance numbers for one weapon.
 data WeaponStats {
     /// Damage dealt per hit.

@@ -1,5 +1,7 @@
 // L1b syntax: enums, match, tuples, Result, closures, generics, traits, maps, tests.
 use game::{spawn, log}
+use ecs::Entity
+use math::Vec3
 
 /// How the shade feels.
 enum Mood {

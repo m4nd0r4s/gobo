@@ -139,7 +139,7 @@ fn var_params_write_back() {
 
 #[test]
 fn vec3_ops() {
-    let src = "fn f() -> float {\n let a = Vec3(1, 2, 3)\n let b = Vec3(0.5, 0.5, 0.5)\n let c = (a + b) * 2 - a / 2\n c.x + c.y + c.z + dot(a, b) + length(Vec3(0, 3, 4))\n}\n\
+    let src = "use math::Vec3\nfn f() -> float {\n let a = Vec3(1, 2, 3)\n let b = Vec3(0.5, 0.5, 0.5)\n let c = (a + b) * 2 - a / 2\n c.x + c.y + c.z + dot(a, b) + length(Vec3(0, 3, 4))\n}\n\
                fn g() -> float { var v = Vec3(1, 1, 1)\n v.y = 5\n v.z += 2.5\n v.x + v.y + v.z }";
     // c = (1.5,2.5,3.5)*2 - (0.5,1,1.5) = (2.5, 4, 5.5); sum 12; dot = 3; length = 5
     assert_eq!(run(src, "f", &[], 1), vec![f(20.0)]);
@@ -148,7 +148,7 @@ fn vec3_ops() {
 
 #[test]
 fn vec3_in_struct_field_updates() {
-    let src = "struct M { pos: Vec3, vel: Vec3, t: float }\n\
+    let src = "use math::Vec3\nstruct M { pos: Vec3, vel: Vec3, t: float }\n\
                fn step(var m: M, dt: float) { m.pos = m.pos + m.vel * dt\n m.t += dt }\n\
                fn f() -> float { var m = M { pos: Vec3(0, 0, 0), vel: Vec3(1, 2, 3), t: 0 }\n step(var m, 0.5)\n step(var m, 0.5)\n m.pos.x + m.pos.y + m.pos.z + m.t }";
     assert_eq!(run(src, "f", &[], 1), vec![f(6.0 + 1.0)]);
@@ -279,7 +279,7 @@ fn host_function_call_and_context() {
 
 #[test]
 fn batch_call_updates_instances_in_place() {
-    let src = "struct M { pos: Vec3, vel: Vec3, t: float }\nfn on_update(var m: M, dt: float) { m.pos = m.pos + m.vel * dt\n m.t += dt }";
+    let src = "use math::Vec3\nstruct M { pos: Vec3, vel: Vec3, t: float }\nfn on_update(var m: M, dt: float) { m.pos = m.pos + m.vel * dt\n m.t += dt }";
     for d in dispatchers() {
         let mut vm = vm_for(src, &[], Limits::default());
         vm.set_dispatch(d);
@@ -409,7 +409,7 @@ fn verifier_accepts_valid_and_rejects_bad_bytecode() {
 fn compiler_output_always_verifies() {
     for src in [
         FIB,
-        "struct S { a: Vec3, b: int }\nfn f(var s: S, x: float) { s.a = s.a * x\n s.b += 1 }",
+        "use math::Vec3\nstruct S { a: Vec3, b: int }\nfn f(var s: S, x: float) { s.a = s.a * x\n s.b += 1 }",
     ] {
         let p = compile_source(src, &[]).unwrap();
         verify(&p).unwrap();

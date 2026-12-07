@@ -9,8 +9,7 @@ fn run(src: &str) -> Analysis {
     analyze(&parse_module(src), None, &[], true)
 }
 
-const TRANSFORM: &str =
-    "@component struct Transform { translation: Vec3, rotation: Quat, scale: Vec3 }\n";
+const TRANSFORM: &str = "use math::{Quat, Vec3}\n\n@component struct Transform { translation: Vec3, rotation: Quat, scale: Vec3 }\n";
 
 fn run_with(src: &str, iface: &str) -> Analysis {
     let ip = parse_interface(iface);

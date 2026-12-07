@@ -22,8 +22,11 @@ fn frames(app: &mut App, n: usize) {
     }
 }
 
-const DOOR: &str = r#"use math
+const DOOR: &str = r#"use bevy::Transform
+use math
 use ecs::{@event, @behaviour, @on}
+use ecs::Entity
+use math::Quat
 @event struct Interacted { by: Entity }
 
 /// A hinged door.

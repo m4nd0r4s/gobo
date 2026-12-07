@@ -120,7 +120,7 @@ impl ComponentCodec for TransformCodec {
         self.id
     }
     fn goboi(&self) -> String {
-        "@component struct Transform {\n    translation: Vec3 = Vec3(0.0, 0.0, 0.0),\n    rotation: Quat = Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 },\n    scale: Vec3 = Vec3(1.0, 1.0, 1.0),\n}\n"
+        "@component @module(\"bevy\") struct Transform {\n    translation: Vec3 = Vec3(0.0, 0.0, 0.0),\n    rotation: Quat = Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 },\n    scale: Vec3 = Vec3(1.0, 1.0, 1.0),\n}\n"
             .to_string()
     }
     #[inline]
@@ -330,6 +330,8 @@ type InsertFrom = Box<dyn Fn(&mut EntityWorldMut, &dyn Fn(&mut dyn Reflect)) + S
 /// A reflected struct component whose fields are all plain numbers and math types.
 pub struct ReflectCodec {
     name: String,
+    /// The module scripts import it from: `bevy` for Bevy's own types, else the type's crate.
+    module: String,
     id: ComponentId,
     from_ptr: ReflectFromPtr,
     /// `(field index, name, kind, offset in slots)`
@@ -406,6 +408,7 @@ impl ReflectCodec {
             }
         });
         Ok(ReflectCodec {
+            module: module_of(registry, type_id),
             name: short,
             id,
             from_ptr,
@@ -429,7 +432,10 @@ impl ReflectCodec {
         if reg.data::<bevy::ecs::reflect::ReflectComponent>().is_none() {
             return Err(format!("`{short}` is not a reflected component"));
         }
-        let mut out = format!("@component struct {short} {{\n");
+        let mut out = format!(
+            "@component @module(\"{}\") struct {short} {{\n",
+            module_of(registry, type_id)
+        );
         for f in s.iter() {
             let Some(k) = FieldKind::of(f.type_id()) else {
                 return Err(format!(
@@ -442,6 +448,20 @@ impl ReflectCodec {
         }
         out.push_str("}\n");
         Ok(out)
+    }
+}
+
+/// The module a reflected type is imported from in scripts: `bevy` for Bevy's crates, else the
+/// crate that declares it (the game's).
+fn module_of(registry: &TypeRegistry, type_id: TypeId) -> String {
+    let krate = registry
+        .get(type_id)
+        .and_then(|r| r.type_info().type_path_table().crate_name())
+        .unwrap_or("bevy");
+    if krate.starts_with("bevy") {
+        "bevy".to_string()
+    } else {
+        krate.to_string()
     }
 }
 
@@ -518,7 +538,10 @@ impl ComponentCodec for ReflectCodec {
         self.id
     }
     fn goboi(&self) -> String {
-        let mut out = format!("@component struct {} {{\n", self.name);
+        let mut out = format!(
+            "@component @module(\"{}\") struct {} {{\n",
+            self.module, self.name
+        );
         for (_, n, k, _) in &self.fields {
             out.push_str(&format!("    {n}: {},\n", k.gobo()));
         }

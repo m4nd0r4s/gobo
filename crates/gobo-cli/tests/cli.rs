@@ -3,6 +3,7 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 
 const SCRIPT: &str = r#"
+use editor::Problem
 data Weapon {
     @range(1, 500) export damage: float = 10.0
     @range(0.05, 5) export cooldown: float = 0.8

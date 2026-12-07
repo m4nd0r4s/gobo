@@ -29,6 +29,8 @@ impl Rng {
 }
 
 const NEW_SYNTAX: &str = r#"
+use ecs::Entity
+use math::Vec3
 enum Mood { Idle, Chasing(target: Entity), Searching { last_seen: Vec3 } }
 trait Show { fn show(self) -> string }
 struct P { x: int, tag: (int, string) }
@@ -62,7 +64,7 @@ const SEEDS: [&str; 10] = [
     include_str!("../../gobo-syntax/tests/corpus/strings.gobo"),
     include_str!("../../gobo-syntax/tests/corpus/recover.gobo"),
     PRELUDE,
-    "struct P { pos: Vec3, w: float }\nfn f(xs: [P], n: int) -> float { var s = 0.0\n for p in xs { s += p.w }\n while n > 0 { n -= 1 }\n s }",
+    "use math::Vec3\n\nstruct P { pos: Vec3, w: float }\nfn f(xs: [P], n: int) -> float { var s = 0.0\n for p in xs { s += p.w }\n while n > 0 { n -= 1 }\n s }",
 ];
 
 const TOKENS: &[&str] = &[

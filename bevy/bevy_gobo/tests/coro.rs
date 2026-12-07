@@ -379,9 +379,11 @@ fn finish_is_aborted_when_the_behaviour_changes_shape() {
 
 #[test]
 fn tween_moves_a_place_and_lands_exactly() {
-    let src = r#"
+    let src = r#"use bevy::Transform
+
 use ecs::{@behaviour, @on}
 use time::tween
+use math::Vec3
 @behaviour(requires: [Transform])
 struct Slider {
     var width: float = 1.0
@@ -418,6 +420,7 @@ impl Slider {
 fn scripts_read_other_entities_and_resources() {
     let src = r#"
 use ecs::{res, insert_res, @component, @resource, @behaviour, @on}
+use ecs::Entity
 @component struct Health { current: float = 10.0 }
 @resource struct Score { points: int = 5 }
 @behaviour
@@ -490,7 +493,7 @@ impl Watcher {
     // asking for something that is not a component is a compile error (an unknown name is said to
     // be an unknown type, L4d)
     let r = app.world_mut().gobo_load(
-        "use ecs::{@behaviour, @on}\n\n@behaviour\nstruct B { var e: Entity\n var ok: bool = false }\n\nimpl B {\n @on(update) fn update(var self, dt: float) { self.ok = self.e.has<Nope>() }\n}",
+        "use ecs::{@behaviour, @on}\nuse ecs::Entity\n\n@behaviour\nstruct B { var e: Entity\n var ok: bool = false }\n\nimpl B {\n @on(update) fn update(var self, dt: float) { self.ok = self.e.has<Nope>() }\n}",
     );
     assert!(r.rejected.unwrap().contains("cannot find type `Nope`"));
 }
@@ -498,9 +501,11 @@ impl Watcher {
 #[test]
 fn string_and_list_fields_live_in_behaviours() {
     // reference-counted fields (bead .44) are values the host keeps per instance
-    let src = r#"
+    let src = r#"use bevy::Transform
+
 use ecs::{@behaviour, @on}
 use time::wait
+use math::Vec3
 @behaviour(requires: [Transform])
 struct Guard {
     export title: string = "guard"

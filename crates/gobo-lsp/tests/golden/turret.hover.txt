@@ -1,42 +1,42 @@
-5:17 ShotA [message]
+7:17 ShotA [message]
     message ShotA
-5:25 n [field · int]
+7:25 n [field · int]
     (field) n: int
-6:17 ShotB [message]
+8:17 ShotB [message]
     message ShotB
-6:25 n [field · int]
+8:25 n [field · int]
     (field) n: int
-10:8 TurretTimer [behaviour]
+12:8 TurretTimer [behaviour]
     @behaviour(requires: [Transform]) struct TurretTimer
     A turret that fires `shots` times, half a second apart: a repeating Timer in `on update`.
-11:12 shots [export · int]
+13:12 shots [export · int]
     export shots: int
     Shown in Details as a number field
-12:9 cooldown [var · Timer]
+14:9 cooldown [var · Timer]
     var cooldown: Timer
-13:9 fired [var · int]
+15:9 fired [var · int]
     var fired: int
-17:9 on update [hook]
+19:9 on update [hook]
     on update(self: _, dt: float)
-28:8 TurretCoro [behaviour]
+30:8 TurretCoro [behaviour]
     @behaviour(requires: [Transform]) struct TurretCoro
     The same turret as a coroutine: the order of the code is the order of events.
-29:12 shots [export · int]
+31:12 shots [export · int]
     export shots: int
     Shown in Details as a number field
-30:9 fired [var · int]
+32:9 fired [var · int]
     var fired: int
-34:19 run [coro · ()]
+36:19 run [coro · ()]
     coro fn run()
     _a coroutine: it can `wait`; a reload restarts it unless `@reload(finish)`_
-45:8 Recorder [behaviour]
+47:8 Recorder [behaviour]
     @behaviour struct Recorder
     Counts what the turrets said, so a test can read it frame by frame.
-46:9 a [var · int]
+48:9 a [var · int]
     var a: int
-47:9 b [var · int]
+49:9 b [var · int]
     var b: int
-51:9 on message [hook]
+53:9 on message [hook]
     on message(self: _, m: ShotA)
-52:9 on message [hook]
+54:9 on message [hook]
     on message(self: _, m: ShotB)

@@ -1,6 +1,8 @@
 // L3 syntax: coroutines, race and all, waits, and the typed accessors.
 use ecs::{res, insert_res, send, @component, @resource, @message, @behaviour, @on}
 use time::{wait, wait_frames, yield_frame, next_frame, wait_until, tween, tween_from}
+use ecs::Entity
+use math::{Ease, Vec3}
 @component struct Health { hp: float = 100.0 }
 @resource struct Score { points: int = 0 }
 @message struct Beat { n: int }

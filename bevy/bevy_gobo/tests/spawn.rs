@@ -32,21 +32,21 @@ fn log(app: &mut App) -> Vec<String> {
 }
 
 #[derive(Component, GoboData, Default, Clone, Debug, PartialEq)]
-#[gobo(component, name = "Hp")]
+#[gobo(component, name = "Hp", module = "")]
 struct Hp {
     cur: f32,
     max: f32,
 }
 
 #[derive(Message, GoboData, Default, Clone, Debug, PartialEq)]
-#[gobo(name = "Burst")]
+#[gobo(name = "Burst", module = "")]
 struct Burst {
     hue: i32,
     size: f32,
 }
 
 #[derive(Message, GoboData, Default, Clone, Debug, PartialEq)]
-#[gobo(name = "Poke")]
+#[gobo(name = "Poke", module = "")]
 struct Poke {
     n: i32,
 }
@@ -59,8 +59,11 @@ fn app_with_rust_types() -> App {
     app
 }
 
-const SPAWNER: &str = r#"
+const SPAWNER: &str = r#"use bevy::Transform
+
 use ecs::{query, res, insert_res, spawn, @component, @resource, @system}
+use ecs::Entity
+use math::Vec3
 @component struct Bullet { vy: float = 1.0, hostile: bool = false }
 @resource struct Wave { n: int = 0, last: Entity? = none }
 
@@ -114,6 +117,7 @@ fn despawn_waits_for_the_end_of_the_stage() {
         &mut app,
         r#"use log
 use ecs::{query, @component, @system}
+use ecs::Entity
 @component struct Mark { n: int = 0 }
 @system(Update) fn a() {
     for (e, m) in query<Entity, mut Mark>() {
@@ -141,6 +145,7 @@ fn insert_remove_and_optional_get() {
         &mut app,
         r#"use log
 use ecs::{query, @component, @system}
+use ecs::Entity
 @component struct Tag { }
 @system(Update) fn t() {
     for (e, hp) in query<Entity, Hp>() {
@@ -332,6 +337,7 @@ fn mut_bindings_write_back_after_each_change() {
         &mut app,
         r#"
 use ecs::{res, @resource, @system, query, spawn}
+use ecs::Entity
 
 @resource struct Game { score: int = 0 }
 

@@ -381,11 +381,6 @@ pub fn check_source_assets(
     if parse_errors(&parsed) {
         return Err(parsed.diagnostics);
     }
-    let mut gate = stdgate::check(&parsed, &Default::default());
-    gate.extend(hostgate::check(&parsed, src));
-    if !gate.is_empty() {
-        return Err(gate);
-    }
     let mut iface = builtin_interface_items();
     if let Some(i) = interface {
         let ip = gobo_syntax::parse_interface(i);
@@ -393,6 +388,11 @@ pub fn check_source_assets(
             return Err(ip.diagnostics);
         }
         iface.extend(ip.module.items);
+    }
+    let mut gate = stdgate::check(&parsed, &Default::default());
+    gate.extend(hostgate::check(&parsed, src, &hostgate::type_homes(&iface)));
+    if !gate.is_empty() {
+        return Err(gate);
     }
     check_user_module(parsed.module, src.len() as u32, iface, host, bodies, assets)
 }
@@ -555,9 +555,10 @@ pub fn link_parsed(
         }
     }
     let modules: std::collections::HashSet<&str> = files.iter().map(|f| f.module).collect();
+    let homes = hostgate::type_homes(interface);
     for (f, base) in files.iter().zip(&bases) {
         let mut gate = stdgate::check(f.parsed, &modules);
-        gate.extend(hostgate::check(f.parsed, f.text));
+        gate.extend(hostgate::check(f.parsed, f.text, &homes));
         for mut d in gate {
             d.shift(*base);
             diagnostics.push(d);

@@ -30,6 +30,7 @@ fn run(src: &str, p: &dyn AssetSchemaProvider, f: &str) -> Value {
 }
 
 const SCRIPT: &str = r#"
+use math::{Color, Vec3}
 use asset "materials/crystal.mat.ron" as crystal
 use asset "vfx/beam_hit.vfx.ron" as beam_hit
 
@@ -84,6 +85,7 @@ fn instance_params_and_events_are_typed_structs() {
 fn two_assets_may_both_have_an_instance_type() {
     let p = TestAssets::demo();
     let src = r#"
+use math::Color
 use asset "materials/crystal.mat.ron" as crystal
 use asset "materials/dissolve.mat.ron" as dissolve
 fn f() -> float {
@@ -110,6 +112,7 @@ fn f(i: crystal::Instance) -> float { i.glwo }
     assert!(e.help.as_deref().unwrap_or("").contains("glow"), "{e:?}");
     // and in a literal
     let src = r#"
+use math::Color
 use asset "materials/crystal.mat.ron" as crystal
 fn f() -> crystal::Instance { crystal::Instance { glwo: 1.0, tint: Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 } } }
 "#;
@@ -121,6 +124,7 @@ fn f() -> crystal::Instance { crystal::Instance { glwo: 1.0, tint: Color { r: 0.
 fn a_wrongly_typed_field_is_a_type_error() {
     let p = TestAssets::demo();
     let src = r#"
+use math::Color
 use asset "materials/crystal.mat.ron" as crystal
 fn f() -> float {
     let i = crystal::Instance { glow: "bright", tint: Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 } }
@@ -339,6 +343,7 @@ fn an_asset_type_resolves_inside_a_behaviour() {
     let p = TestAssets::demo();
     let src = r#"
 use ecs::{@component, @behaviour}
+use math::{Quat, Vec3}
 @component struct Transform { translation: Vec3, rotation: Quat, scale: Vec3 }
 use asset "vfx/beam_hit.vfx.ron" as beam_hit
 @behaviour

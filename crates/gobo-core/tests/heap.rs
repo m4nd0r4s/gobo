@@ -285,6 +285,7 @@ fn recursive_structs_without_an_option_are_infinite() {
 #[test]
 fn lists_of_multi_slot_values_use_a_stride() {
     let src = r#"
+use math::Vec3
 struct P { pos: Vec3, w: float }
 struct Path { pts: [Vec3], ps: [P] }
 

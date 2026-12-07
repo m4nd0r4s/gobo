@@ -115,6 +115,7 @@ fn ent(e: i64) -> Entity {
 
 const GOBO_MOVE: &str = r#"
 use ecs::{@behaviour, @on}
+use math::Vec3
 @behaviour(requires: [Transform])
 struct Mover {
     export speed: float = 2.0
@@ -154,6 +155,7 @@ impl Ticker {
 "#;
 const GOBO_MOVE_SYSTEM: &str = r#"
 use ecs::{query, @system}
+use math::Vec3
 @system fn move_all(dt: float) {
     for t in query<mut Transform>() { t.translation = t.translation + Vec3(2.0 * dt, 0.0, 0.0) }
 }

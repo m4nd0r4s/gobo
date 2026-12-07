@@ -1,4 +1,6 @@
 // Balance numbers, edited in the Studio.
+use editor::Problem
+use math::{Color, Vec3}
 /// Balance numbers for one weapon.
 data WeaponStats {
     /// Damage dealt per hit.

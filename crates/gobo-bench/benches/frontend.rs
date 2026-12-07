@@ -7,7 +7,9 @@ use gobo_core::verify::verify;
 
 /// ~`lines` lines of realistic code: structs, Vec3 math, loops, calls.
 fn generate(lines: usize) -> String {
-    let mut s = String::from("struct Body { pos: Vec3, vel: Vec3, mass: float, hits: int }\n");
+    let mut s = String::from(
+        "use math::Vec3\n\nstruct Body { pos: Vec3, vel: Vec3, mass: float, hits: int }\n",
+    );
     let mut i = 0;
     while s.lines().count() < lines {
         s += &format!(

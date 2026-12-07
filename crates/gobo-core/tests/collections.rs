@@ -139,6 +139,7 @@ fn go() -> int {
 #[test]
 fn int_bool_and_enum_keys_and_boxed_values() {
     let src = r#"
+use math::Vec3
 enum Slot { Head, Body }
 fn go() -> int {
     var by_id: Map<int, string> = {}
@@ -227,7 +228,7 @@ fn collection_errors_are_explained() {
         "two names",
     );
     has_error(
-        "fn f() -> int { var m = { 1: Vec3(0, 0, 0) }; let v = m.values(); 0 }",
+        "use math::Vec3\n\nfn f() -> int { var m = { 1: Vec3(0, 0, 0) }; let v = m.values(); 0 }",
         "E0201",
         "values()",
     );

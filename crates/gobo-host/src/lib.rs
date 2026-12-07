@@ -147,6 +147,10 @@ impl GoboTy for Vec3 {
 pub trait GoboData {
     /// The Gobo name of the type.
     const NAME: &'static str;
+    /// The module scripts import the type from (`use volley::Pad`): the name of the crate that
+    /// declares it, unless `#[gobo(module = "..")]` says otherwise; empty means no module (the type
+    /// is in scope without a `use`).
+    const MODULE: &'static str = "";
     /// The number of VM slots the value takes.
     const SLOTS: usize;
     /// The `.goboi` declaration of this type (types it holds come first).

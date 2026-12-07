@@ -8,6 +8,9 @@ use gobo_core::{compile_source, render_diagnostics};
 use std::sync::Arc;
 
 const SRC: &str = r#"use math
+use ecs::Entity
+use editor::{Curve, CurveKey, Gradient, GradientStop, Problem}
+use math::Color
 /// How the door reacts.
 enum Mode {
     Closed,

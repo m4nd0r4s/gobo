@@ -167,6 +167,7 @@ fn speed() -> float { 3.0 }
 use bullets::{Bullet, Hit, Score}
 use math::lerp2
 use ecs::{query, removed, res, @system, @behaviour, @on}
+use math::Vec3
 
 
 @system(Update, after: [bullets_move]) fn bullets_move(dt: float) {

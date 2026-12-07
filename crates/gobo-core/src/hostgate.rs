@@ -238,9 +238,161 @@ pub fn use_edit(src: &str, uses_end: Option<u32>, line: &str) -> (Span, String) 
     (Span::new(insert_at as u32, insert_at as u32), text)
 }
 
+/// Which module a type comes from: `Vec3` from `math`, `Timer` from `time`, `Transform` from
+/// `bevy`, the game's components from the game's module (`@module("volley")` in the interface).
+pub type TypeHomes = HashMap<String, String>;
+
+/// The prelude's types and where a script imports them from.
+const BUILTIN_HOMES: [(&str, &str); 13] = [
+    ("Vec2", "math"),
+    ("Vec3", "math"),
+    ("Vec4", "math"),
+    ("Quat", "math"),
+    ("Color", "math"),
+    ("Ease", "math"),
+    ("Timer", "time"),
+    ("Curve", "editor"),
+    ("CurveKey", "editor"),
+    ("Gradient", "editor"),
+    ("GradientStop", "editor"),
+    ("Problem", "editor"),
+    ("Entity", "ecs"),
+];
+
+/// The type homes of the language and of the host interface (`@module("name")` on a type).
+pub fn type_homes(interface: &[gobo_syntax::ast::Item]) -> TypeHomes {
+    use gobo_syntax::ast::{ExprKind, Item};
+    let mut out: TypeHomes = BUILTIN_HOMES
+        .iter()
+        .map(|(t, m)| (t.to_string(), m.to_string()))
+        .collect();
+    let module_of = |attrs: &[gobo_syntax::ast::Attr]| -> Option<String> {
+        attrs
+            .iter()
+            .find(|a| a.name.name == "module")
+            .and_then(|a| match a.args.first().map(|e| &e.kind) {
+                Some(ExprKind::Str(s)) if !s.is_empty() => Some(s.clone()),
+                _ => None,
+            })
+    };
+    for it in interface {
+        match it {
+            Item::Struct(s) => {
+                if let Some(m) = module_of(&s.attrs) {
+                    out.insert(s.name.name.clone(), m);
+                }
+            }
+            Item::Ecs(d) => {
+                if let Some(m) = module_of(&d.decl.attrs) {
+                    out.insert(d.decl.name.name.clone(), m);
+                }
+            }
+            Item::Enum(e) => {
+                if let Some(m) = module_of(&e.attrs) {
+                    out.insert(e.name.name.clone(), m);
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// A use of a type whose module the file does not import.
+#[derive(Clone, Debug)]
+pub struct TypeUse {
+    pub name: String,
+    pub module: String,
+    pub span: Span,
+}
+
+fn type_tokens(n: Node<'_>, homes: &TypeHomes, out: &mut Vec<(String, Span)>) {
+    if n.kind() == K::UseDecl {
+        return;
+    }
+    let mut prev: Option<K> = None;
+    for c in n.children() {
+        if c.is_token() {
+            let k = c.kind();
+            if k == K::Ident
+                && homes.contains_key(c.text())
+                && !matches!(prev, Some(K::Dot | K::ColonColon | K::At))
+            {
+                out.push((c.text().to_string(), c.span()));
+            }
+            if !k.is_trivia() {
+                prev = Some(k);
+            }
+        } else {
+            type_tokens(c, homes, out);
+            prev = Some(c.kind());
+        }
+    }
+}
+
+/// The types `parsed` uses without importing their module (first use of each).
+pub fn type_uses(parsed: &Parsed, homes: &TypeHomes) -> Vec<TypeUse> {
+    use gobo_syntax::ast::Item;
+    let mut declared: HashSet<&str> = HashSet::new();
+    let mut imported: HashSet<&str> = HashSet::new();
+    let mut globs: HashSet<&str> = HashSet::new();
+    for it in &parsed.module.items {
+        match it {
+            Item::Struct(d) => {
+                declared.insert(d.name.name.as_str());
+            }
+            Item::Ecs(d) => {
+                declared.insert(d.decl.name.name.as_str());
+            }
+            Item::Enum(d) => {
+                declared.insert(d.name.name.as_str());
+            }
+            Item::Behaviour(d) => {
+                declared.insert(d.name.name.as_str());
+            }
+            Item::Use(u) => {
+                for n in &u.names {
+                    imported.insert(n.name.trim_start_matches('@'));
+                }
+                if u.glob
+                    && let Some(m) = u.path.first()
+                {
+                    globs.insert(m.name.as_str());
+                }
+            }
+            _ => {}
+        }
+    }
+    if parsed.module.items.iter().any(
+        |i| matches!(i, Item::Fn(f) if f.name.name == "__eval" || f.name.name == "__probe" || f.name.name == "__repl"),
+    ) {
+        return Vec::new();
+    }
+    let mut refs = Vec::new();
+    type_tokens(parsed.tree.root(), homes, &mut refs);
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut out = Vec::new();
+    for (name, span) in refs {
+        let module = &homes[&name];
+        if declared.contains(name.as_str())
+            || imported.contains(name.as_str())
+            || globs.contains(module.as_str())
+            || !seen.insert(name.clone())
+        {
+            continue;
+        }
+        out.push(TypeUse {
+            name,
+            module: module.clone(),
+            span,
+        });
+    }
+    out
+}
+
 /// The errors of a script file: leftover L4e keywords, imports of names a module does not export,
 /// and host-module names used without a `use`.
-pub fn check(parsed: &Parsed, src: &str) -> Vec<Diagnostic> {
+pub fn check(parsed: &Parsed, src: &str, homes: &TypeHomes) -> Vec<Diagnostic> {
     if parsed.module.items.iter().any(
         |i| matches!(i, gobo_syntax::ast::Item::Fn(f) if f.name.name == "__eval" || f.name.name == "__probe" || f.name.name == "__repl"),
     ) {
@@ -292,7 +444,11 @@ pub fn check(parsed: &Parsed, src: &str) -> Vec<Diagnostic> {
         }
         return out;
     }
-    for (m, name, span) in &sc.bad_imports {
+    for (m, name, span) in sc
+        .bad_imports
+        .iter()
+        .filter(|(m, name, _)| homes.get(name).map(String::as_str) != Some(m.name))
+    {
         let mut d = Diagnostic::error(
             "E0257",
             format!("the host module `{}` has no item `{name}`", m.name),
@@ -301,6 +457,30 @@ pub fn check(parsed: &Parsed, src: &str) -> Vec<Diagnostic> {
         if let Some(s) = crate::check::suggest_name(name, m.item_names()) {
             d = d.with_help(format!("an item with a similar name exists: `{s}`"));
             d = d.with_rename_fix(&s);
+        }
+        out.push(d);
+    }
+    let mut line_first: HashSet<String> = HashSet::new();
+    for t in type_uses(parsed, homes) {
+        let mut d = Diagnostic::error(
+            "E0258",
+            format!(
+                "`{}` comes from the module `{}`, which this file does not import",
+                t.name, t.module
+            ),
+            t.span,
+        )
+        .with_help(format!(
+            "add `use {}::{}` at the top of the file",
+            t.module, t.name
+        ));
+        if line_first.insert(t.name.clone()) {
+            let line = format!("use {}::{}", t.module, t.name);
+            let (at, text) = use_edit(src, sc.uses_end, &line);
+            d.fixes.push(Fix {
+                title: format!("Add `{line}`"),
+                edits: vec![(at, text)],
+            });
         }
         out.push(d);
     }

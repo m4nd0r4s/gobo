@@ -390,7 +390,7 @@ coro fn t() {
 fn behaviour_coroutines_are_listed_with_their_reload_policy() {
     use gobo_core::compile_with_interface;
     use gobo_core::ecs::ReloadPolicy;
-    let iface = "@component struct Transform { translation: Vec3, rotation: Quat, scale: Vec3 }\n";
+    let iface = "use math::{Quat, Vec3}\n\n@component struct Transform { translation: Vec3, rotation: Quat, scale: Vec3 }\n";
     let p = compile_with_interface(
         "use ecs::{@behaviour, @on}\nuse time::wait\n\n@behaviour\nstruct B {\n var n: int = 0\n}\n\nimpl B {\n @on(run) coro run(var self) { wait(1.0) }\n @reload(abort) coro helper() { self.n += 1 }\n @reload(restart) coro other(x: int) { self.n += x }\n}",
         iface,
@@ -434,7 +434,7 @@ fn behaviour_coroutines_are_listed_with_their_reload_policy() {
 
 #[test]
 fn the_type_table_lists_coroutines_with_their_policy() {
-    let iface = "@component struct Transform { translation: Vec3, rotation: Quat, scale: Vec3 }\n";
+    let iface = "use math::{Quat, Vec3}\n\n@component struct Transform { translation: Vec3, rotation: Quat, scale: Vec3 }\n";
     let src = "use ecs::{@behaviour, @on}\nuse time::wait\n\n@behaviour\nstruct B {\n var n: int = 0\n}\n\nimpl B {\n @on(run) coro run(var self) { wait(1.0) }\n @reload(abort) coro helper() { self.n += 1 }\n}";
     let t = gobo_core::schema::type_table("t", src, &[]);
     // (the table needs the interface for `requires`; this one needs none)

@@ -10,6 +10,8 @@ const IFACE: &str = "\
 
 const DOOR: &str = r#"use math
 use ecs::{query, removed, @component, @event, @system, @behaviour, @on}
+use ecs::Entity
+use math::{Quat, Vec3}
 @component struct Health { max: float = 100.0, current: float = 100.0 }
 @component struct Regen { per_second: float = 2.0 }
 @component struct Dead { }
@@ -180,7 +182,7 @@ impl Counter {
 
 #[test]
 fn self_entity_pos_needs_transform_and_says_how_to_fix_it() {
-    let src = "use ecs::{@behaviour, @on}\n\n@behaviour\nstruct B { }\n\nimpl B { @on(update) fn update(var self, dt: float) { self.entity.pos = Vec3(0.0, 0.0, 0.0) }\n}";
+    let src = "use ecs::{@behaviour, @on}\nuse math::Vec3\n\n@behaviour\nstruct B { }\n\nimpl B { @on(update) fn update(var self, dt: float) { self.entity.pos = Vec3(0.0, 0.0, 0.0) }\n}";
     has_error(src, "E0221", "needs the entity's `Transform`");
     has_error(
         &src.replace("self.entity.pos", "self.transform.translation"),
@@ -238,7 +240,7 @@ fn state_must_be_plain_data() {
     // struct with a heap field is still not flat
     assert!(compile("use ecs::@behaviour\n\n@behaviour\nstruct B { export name: string = \"x\"\n var xs: [int] = [] }").is_ok());
     has_error(
-        "use ecs::@behaviour\n\nenum Mood { Idle, Chasing(target: Entity) }\n@behaviour\nstruct B { var m: Mood = Mood::Idle }",
+        "use ecs::@behaviour\nuse ecs::Entity\n\nenum Mood { Idle, Chasing(target: Entity) }\n@behaviour\nstruct B { var m: Mood = Mood::Idle }",
         "E0226",
         "must be plain data",
     );
@@ -382,6 +384,7 @@ fn the_type_table_lists_behaviours_and_writes_their_exports_sparsely() {
 fn timer_follows_bevys_semantics() {
     let src = r#"
 use ecs::{@behaviour, @on}
+use time::Timer
 @behaviour
 struct Pulse {
     var cooldown: Timer = Timer { duration: 0.5, repeating: true }
@@ -429,7 +432,7 @@ impl Pulse {
 
 #[test]
 fn write_access_is_spelled_mut_and_a_copy_is_never_silently_dropped() {
-    let head = "use ecs::{@component, @resource, @system, query, res, insert_res}\nuse time::wait\n\n@component struct A { x: float = 0.0 }\n@resource struct G { n: int = 0 }\n";
+    let head = "use ecs::{@component, @resource, @system, query, res, insert_res, Entity}\nuse time::wait\n\n@component struct A { x: float = 0.0 }\n@resource struct G { n: int = 0 }\n";
     // ok: a mut resource binding, a mut query item without `var`, a mut get
     compile(&format!(
         "{head}@system fn s() {{ var g = res<mut G>()\n g.n += 1\n for a in query<mut A>() {{ a.x += 1.0 }}\n for e in query<Entity>() {{ if let Some(a) = e.get<mut A>() {{ a.x = 2.0 }} }} }}"

@@ -1,7 +1,9 @@
+use bevy::Transform
 // A moving platform: tween a place between two points, with an easing curve you can pick in
 // Details (`Ease` is a payload-free enum, so it is a plain export).
 use ecs::{@behaviour, @on}
 use time::{wait, tween}
+use math::{Ease, Vec3}
 @behaviour(requires: [Transform])
 struct MovingPlatform {
     export a: Vec3 = Vec3(0.0, 0.0, 0.0)

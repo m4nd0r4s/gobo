@@ -257,8 +257,11 @@ fn player_move_runs_in_fixed_update_and_flag_follows_the_wind() {
     assert!(
         app.world_mut()
             .gobo_load(
-                r#"use math
+                r#"use bevy::Transform
+use math
 use ecs::{query, @component, @system, @behaviour, @on}
+use ecs::Entity
+use math::{Quat, Vec3}
 @component struct Input { x: float, y: float }
 @component struct Wind { strength: float = 0.0 }
 

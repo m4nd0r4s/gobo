@@ -169,3 +169,43 @@ fn l4g_migration_rewrites_the_moved_free_functions() {
     let d = gobo_core::compile_with_interface(old, IFACE, &[]).unwrap_err();
     assert!(d.iter().any(|d| d.code == "E0261"), "{d:?}");
 }
+
+#[test]
+fn types_are_imported_from_their_module() {
+    // the language's own value types come from `math`, `time`, `editor` and `ecs`
+    let src = "fn f(e: Entity, t: Timer) -> Vec3 { Vec3(1, 2, 3) }\n";
+    let d = compile_with_interface(src, IFACE, &[]).unwrap_err();
+    let names: Vec<_> = d.iter().map(|d| d.message.clone()).collect();
+    assert!(
+        names
+            .iter()
+            .any(|m| m.contains("`Vec3` comes from the module `math`")),
+        "{names:?}"
+    );
+    assert!(
+        names
+            .iter()
+            .any(|m| m.contains("`Entity` comes from the module `ecs`"))
+    );
+    assert!(
+        names
+            .iter()
+            .any(|m| m.contains("`Timer` comes from the module `time`"))
+    );
+    let ok = "use math::Vec3\nuse ecs::Entity\nuse time::Timer\nfn f(e: Entity, t: Timer) -> Vec3 { Vec3(1, 2, 3) }\n";
+    compile_with_interface(ok, IFACE, &[]).unwrap_or_else(|d| panic!("{d:?}"));
+    // a type the interface places in a module (`@module("bevy")`) is imported from it too
+    let iface = format!("{IFACE}\n@component @module(\"bevy\") struct Name {{ id: int }}\n");
+    let uses = "use ecs::@behaviour\n@behaviour(requires: [Name])\nstruct B { }\n";
+    let d = compile_with_interface(uses, &iface, &[]).unwrap_err();
+    assert!(
+        d.iter()
+            .any(|d| d.message.contains("`Name` comes from the module `bevy`")),
+        "{d:?}"
+    );
+    let fixed = format!("use bevy::Name\n{uses}");
+    compile_with_interface(&fixed, &iface, &[]).unwrap_or_else(|d| panic!("{d:?}"));
+    // the migration adds the line
+    let new = migrate::migrate("fn f() -> Vec3 { Vec3(1, 2, 3) }\n");
+    assert!(new.starts_with("use math::Vec3"), "{new}");
+}

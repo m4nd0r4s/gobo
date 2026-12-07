@@ -1,4 +1,5 @@
 // L4b: `use asset "path" as name` (the schema of a project asset as types of the script)
+use math::Color
 use asset "materials/crystal.mat.ron" as crystal
 use asset "vfx/beam_hit.vfx.ron" as beam_hit
 use asset "materials/dissolve.mat.ron"   as dissolve

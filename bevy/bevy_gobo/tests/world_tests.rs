@@ -5,9 +5,12 @@ use bevy::prelude::*;
 use bevy_gobo::testing::WorldTests;
 use bevy_gobo::*;
 
-const SCRIPT: &str = r#"use math
+const SCRIPT: &str = r#"use bevy::Transform
+use math
 use ecs::{@event, @behaviour, @on}
 use time::wait
+use ecs::Entity
+use math::Quat
 @event struct Interacted { by: Entity }
 
 @behaviour(requires: [Transform])
@@ -87,7 +90,7 @@ fn world_tests_run_in_simulated_time_and_assert_on_components() {
     let bad = by("a_failing_test_says_where");
     assert!(!bad.passed);
     assert_eq!(bad.message.as_deref(), Some("arithmetic"));
-    assert_eq!(bad.location.map(|l| l.0), Some(48), "{bad:?}");
+    assert_eq!(bad.location.map(|l| l.0), Some(51), "{bad:?}");
     // the plain `test` block is `gobo test`'s, not the app's
     assert_eq!(results.len(), 3, "{results:?}");
 }

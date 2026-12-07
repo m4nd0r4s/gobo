@@ -1,7 +1,9 @@
+use bevy::Transform
 // The same turret written twice: `on update` + `Timer` (the default form), and `coro` (the form
 // for phased logic). They fire on exactly the same frames; tests/coro_examples.rs asserts it.
 use ecs::{send, @message, @behaviour, @on}
 use time::wait
+use time::Timer
 @message struct ShotA { n: int }
 @message struct ShotB { n: int }
 

@@ -48,7 +48,7 @@ pub const RES_BASE: i64 = 4 << 20;
 pub const SPAWN_BASE: i64 = 5 << 20;
 
 /// Attributes the pass consumes (the checker never sees them).
-const ROLE_ATTRS: [&str; 4] = ["component", "event", "message", "resource"];
+const ROLE_ATTRS: [&str; 5] = ["component", "event", "message", "resource", "module"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum HookKind {
@@ -1011,6 +1011,7 @@ pub fn desugar(module: Module, skip: usize) -> Desugared {
         match it {
             Item::Ecs(d) => {
                 let mut decl = d.decl;
+                decl.attrs.retain(|a| a.name.name != "module");
                 // components and resources are stored in scenes: their fields are exports
                 if matches!(d.kind, EcsKind::Component | EcsKind::Resource) {
                     decl.data = true;

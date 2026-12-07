@@ -51,11 +51,11 @@ fn slots_goboi_and_round_trip() {
     assert_eq!(BodyRs::SLOTS, 2 + 1 + 3);
     assert_eq!(
         Stats::goboi(),
-        "struct Stats {\n    hp: float,\n    level: int,\n    alive: bool,\n}\n"
+        "@module(\"derive\") struct Stats {\n    hp: float,\n    level: int,\n    alive: bool,\n}\n"
     );
     assert_eq!(
         BodyRs::goboi(),
-        "struct Stats {\n    hp: float,\n    level: int,\n    alive: bool,\n}\n@component struct Body {\n    pos: Vec3,\n    owner: Entity,\n    stats: Stats,\n}\n"
+        "@module(\"derive\") struct Stats {\n    hp: float,\n    level: int,\n    alive: bool,\n}\n@component @module(\"derive\") struct Body {\n    pos: Vec3,\n    owner: Entity,\n    stats: Stats,\n}\n"
     );
     let b = BodyRs {
         pos: V3(1.0, -2.5, 3.0),
@@ -80,7 +80,7 @@ fn slots_goboi_and_round_trip() {
 #[test]
 fn the_generated_declaration_compiles_in_gobo() {
     let iface = BodyRs::goboi(); // the nested `Stats` comes with it
-    let src = "fn f(b: Body) -> float { b.stats.hp + b.pos.x }";
+    let src = "use derive::Body\nfn f(b: Body) -> float { b.stats.hp + b.pos.x }";
     let prog = gobo_host::gobo_core::compile_with_interface(src, &iface, &[]).unwrap();
     assert!(prog.func_index("f").is_some());
     assert!(

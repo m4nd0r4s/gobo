@@ -340,12 +340,42 @@ fn migrate_paths(path: &std::path::Path, rust: bool, out: &mut Vec<std::path::Pa
     }
 }
 
+/// A `.goboi` in the directory of `file` or above it (the project's host interface).
+fn find_goboi(file: &std::path::Path) -> Option<std::path::PathBuf> {
+    let mut dir = file.parent()?.canonicalize().ok()?;
+    for _ in 0..4 {
+        if let Ok(rd) = std::fs::read_dir(&dir) {
+            let mut found: Vec<_> = rd
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|x| x == "goboi"))
+                .collect();
+            found.sort();
+            if let Some(p) = found.into_iter().next() {
+                return Some(p);
+            }
+        }
+        dir = dir.parent()?.to_path_buf();
+    }
+    None
+}
+
 fn migrate_cmd(args: &[String]) -> ExitCode {
     let check = args.iter().any(|a| a == "--check");
     let rust = args.iter().any(|a| a == "--rust");
-    let paths: Vec<&String> = args.iter().filter(|a| !a.starts_with("--")).collect();
+    // `--interface FILE`: the host interface (types in modules); without it a `.goboi` next to the
+    // script is used
+    let iface_arg = args
+        .iter()
+        .position(|a| a == "--interface")
+        .and_then(|i| args.get(i + 1))
+        .cloned();
+    let paths: Vec<&String> = args
+        .iter()
+        .filter(|a| !a.starts_with("--") && Some(*a) != iface_arg.as_ref())
+        .collect();
     if paths.is_empty() {
-        eprintln!("usage: gobo migrate [--check] [--rust] PATH...");
+        eprintln!("usage: gobo migrate [--check] [--rust] [--interface FILE.goboi] PATH...");
         return ExitCode::FAILURE;
     }
     let mut files = Vec::new();
@@ -384,7 +414,17 @@ fn migrate_cmd(args: &[String]) -> ExitCode {
             out.push_str(&src[at..]);
             out
         } else {
-            gobo_core::migrate::migrate(&src)
+            let iface = iface_arg
+                .clone()
+                .map(std::path::PathBuf::from)
+                .or_else(|| find_goboi(&f));
+            let homes = match iface.and_then(|p| std::fs::read_to_string(p).ok()) {
+                Some(text) => gobo_core::hostgate::type_homes(
+                    &gobo_syntax::parse_interface(&text).module.items,
+                ),
+                None => gobo_core::hostgate::type_homes(&[]),
+            };
+            gobo_core::migrate::migrate_with(&src, &homes)
         };
         if out != src {
             dirty = true;
