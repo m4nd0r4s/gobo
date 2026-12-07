@@ -362,3 +362,59 @@ use ecs::Entity
     assert_eq!(v.field("score").and_then(Value::as_i64), Some(6));
     assert_eq!(app.world().get::<Hp>(e).unwrap().cur, 4.0);
 }
+
+#[test]
+fn despawn_all_removes_every_entity_with_a_component_at_the_end_of_the_stage() {
+    let mut app = app_with_rust_types();
+    load(
+        &mut app,
+        r#"
+use ecs::{despawn_all, @system}
+
+@system(Update) fn wipe(dt: float) { despawn_all<Hp>() }
+"#,
+    );
+    for _ in 0..3 {
+        app.world_mut().spawn(Hp { cur: 1.0, max: 1.0 });
+    }
+    let keep = app.world_mut().spawn(Transform::default()).id();
+    assert_eq!(count::<Hp>(&mut app), 3);
+    frames(&mut app, 1);
+    assert_eq!(count::<Hp>(&mut app), 0);
+    assert!(app.world().get_entity(keep).is_ok());
+}
+
+#[test]
+fn a_system_with_run_if_runs_only_while_its_condition_holds() {
+    let mut app = app();
+    load(
+        &mut app,
+        r#"
+use ecs::{res, @resource, @system}
+
+@resource struct Game { playing: bool = true, ticks: int = 0 }
+fn playing() -> bool { res<Game>().playing }
+
+@system(Update, run_if: playing) fn count(dt: float) {
+    var g = res<mut Game>()
+    g.ticks += 1
+}
+"#,
+    );
+    frames(&mut app, 3);
+    let ticks = |app: &App| {
+        app.world()
+            .resource::<GoboRuntime>()
+            .resource_value("Game")
+            .unwrap()
+            .field("ticks")
+            .and_then(Value::as_i64)
+    };
+    assert_eq!(ticks(&app), Some(3));
+    app.world_mut()
+        .resource_mut::<GoboRuntime>()
+        .set_resource("Game", "(playing: false, ticks: 3)")
+        .unwrap();
+    frames(&mut app, 3);
+    assert_eq!(ticks(&app), Some(3), "stopped while playing is false");
+}

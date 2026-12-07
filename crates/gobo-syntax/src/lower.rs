@@ -12,10 +12,52 @@ pub fn lower(tree: &SyntaxTree, diags: &mut Vec<Diagnostic>, interface: bool) ->
             K::FnDef => {
                 let mut f = cx.fn_decl(n);
                 // `@system fn name(..)` (L4f): the host module `ecs` declares the attribute
-                if !interface && let Some(sys) = take_attr(&mut f.attrs, "system") {
+                if !interface && let Some(mut sys) = take_attr(&mut f.attrs, "system") {
+                    // `run_if: playing`: the system returns at once unless `playing()` holds
+                    if let Some(i) = sys
+                        .labels
+                        .iter()
+                        .position(|l| l.as_deref() == Some("run_if"))
+                        && i < sys.args.len()
+                    {
+                        let cond = sys.args.remove(i);
+                        sys.labels.remove(i);
+                        let sp = cond.span;
+                        let call = Expr {
+                            kind: ExprKind::Call {
+                                callee: Box::new(cond),
+                                args: vec![],
+                            },
+                            span: sp,
+                        };
+                        let guard = Expr {
+                            kind: ExprKind::If {
+                                cond: Box::new(Expr {
+                                    kind: ExprKind::Unary(UnOp::Not, Box::new(call)),
+                                    span: sp,
+                                }),
+                                then: Block {
+                                    stmts: vec![Stmt::Expr(Expr {
+                                        kind: ExprKind::Return(None),
+                                        span: sp,
+                                    })],
+                                    tail: None,
+                                    span: sp,
+                                },
+                                els: None,
+                            },
+                            span: sp,
+                        };
+                        f.body.stmts.insert(0, Stmt::Expr(guard));
+                    }
                     let extra = expand_ecs_args(
                         &sys,
-                        &["a schedule (positional)", "after: [..]", "before: [..]"],
+                        &[
+                            "a schedule (positional)",
+                            "after: [..]",
+                            "before: [..]",
+                            "run_if: condition",
+                        ],
                         cx.diags,
                     );
                     f.attrs.extend(extra);
@@ -265,8 +307,12 @@ fn merge_behaviour_impls(items: &mut Vec<Item>) {
                     _ => on.name.clone(),
                 };
                 if f.coro || name.name == "run" {
-                    // the main coroutine: no `self` parameter, the fields are bare names
+                    // the main coroutine: no `self` parameter; `@on(run)` makes it `run`, whatever
+                    // the method is called
                     f.params.retain(|p| p.name.name != "self");
+                    if name.name == "run" {
+                        f.name.name = name.name.clone();
+                    }
                     b.fns.push(f);
                 } else {
                     b.hooks.push(HookDecl {
@@ -389,11 +435,8 @@ fn expand_ecs_args(a: &Attr, allowed: &[&str], diags: &mut Vec<Diagnostic>) -> V
                 if l.is_empty() {
                     msg = format!("`@{}` takes only named arguments", a.name.name);
                 }
-                let mut d = Diagnostic::error("E0262", msg, span)
+                let d = Diagnostic::error("E0262", msg, span)
                     .with_help(format!("the arguments are {}", allowed.join(", ")));
-                if l == "run_if" {
-                    d = d.with_help("`run_if` is not supported yet (bead l4f-followup)");
-                }
                 diags.push(d);
             }
         }
@@ -1001,13 +1044,14 @@ impl Cx<'_> {
                     "get" => AccessOp::Get,
                     "has" => AccessOp::Has,
                     "remove" => AccessOp::Remove,
+                    "despawn_all" => AccessOp::DespawnAll,
                     _ => AccessOp::Res,
                 };
                 let mutable = n
                     .child_tokens()
                     .any(|t| t.kind() == K::Ident && t.text() == "mut");
                 let ty = nodes().find(|c| is_type(c.kind()));
-                let base = if op == AccessOp::Res {
+                let base = if matches!(op, AccessOp::Res | AccessOp::DespawnAll) {
                     None
                 } else {
                     nodes()

@@ -151,6 +151,12 @@ pub const ECS: HostModule = HostModule {
             true,
         ),
         f(
+            "despawn_all",
+            "despawn_all<C>()",
+            "Despawn every entity that has the component `C` (at the end of the stage). A `@system` fn command.",
+            true,
+        ),
+        f(
             "removed",
             "removed<C>() -> [Entity]",
             "The entities that lost the component `C` this frame.",
@@ -258,8 +264,8 @@ pub const ECS: HostModule = HostModule {
         a(
             "system",
             Target::Fn,
-            "@system(Update, after: [other], before: [another]) fn name(dt: float)",
-            "A system: runs every frame in its schedule (positional: First, PreUpdate, Update, PostUpdate, FixedUpdate or Last; default Update); `after` and `before` list the systems it is ordered against (paths allowed: `bullets::move_bullets`). Its access set is computed from its queries and `res` calls.",
+            "@system(Update, after: [other], before: [another], run_if: condition) fn name(dt: float)",
+            "A system: runs every frame in its schedule (positional: First, PreUpdate, Update, PostUpdate, FixedUpdate or Last; default Update); `after` and `before` list the systems it is ordered against (paths allowed: `bullets::move_bullets`); `run_if: f` runs the system only while the `fn f() -> bool` holds. Its access set is computed from its queries and `res` calls.",
             None,
         ),
         a(

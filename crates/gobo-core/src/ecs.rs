@@ -1033,6 +1033,9 @@ pub fn desugar(module: Module, skip: usize) -> Desugared {
             Item::Fn(mut f) if f.has_body => {
                 p.in_system = false;
                 let mut body = std::mem::replace(&mut f.body, empty_block(f.span));
+                if f.ret.is_none() {
+                    p.discard_spawn_tail(&mut body);
+                }
                 p.rewrite_block(&mut body);
                 f.body = body;
                 out.push(Item::Fn(f));
@@ -1087,6 +1090,20 @@ impl Pass {
         } else {
             d.with_help(help)
         });
+    }
+
+    /// A `spawn(..)` that ends a block whose value is not used (a function without a return type,
+    /// a loop body, an `if` without `else`) is a statement: its `Entity` is discarded without `;`.
+    fn discard_spawn_tail(&self, b: &mut Block) {
+        let is_spawn = matches!(
+            b.tail.as_deref(),
+            Some(Expr { kind: ExprKind::Call { callee, .. }, .. })
+                if matches!(&callee.kind, ExprKind::Path(f) if f == "spawn")
+                    && !self.user_fns.contains("spawn")
+        );
+        if is_spawn && let Some(t) = b.tail.take() {
+            b.stmts.push(Stmt::Expr(*t));
+        }
     }
 
     /// `var g = res<mut G>()`: the copy is written back after each statement that changes it.
@@ -1670,6 +1687,7 @@ impl Pass {
             sub.block(&mut body);
             self.diags.append(&mut sub.errors);
             self.in_system = false;
+            self.discard_spawn_tail(&mut body);
             self.rewrite_block(&mut body);
             let mut params = vec![Param {
                 var: true,
@@ -1724,6 +1742,11 @@ impl Pass {
                 self.diags.append(&mut sub.errors);
             }
             self.in_system = false;
+            if f.ret.is_none() {
+                let mut b = std::mem::replace(&mut f.body, empty_block(f.span));
+                self.discard_spawn_tail(&mut b);
+                f.body = b;
+            }
             self.rewrite_block(&mut f.body);
             if f.coro {
                 let auto = f.name.name == "run";
@@ -1845,6 +1868,7 @@ impl Pass {
         self.cur_removed.clear();
         self.in_system = true;
         let mut body = std::mem::replace(&mut f.body, empty_block(f.span));
+        self.discard_spawn_tail(&mut body);
         self.rewrite_block(&mut body);
         f.body = body;
         f.attrs.clear();
@@ -1865,6 +1889,7 @@ impl Pass {
 
     fn rewrite_block(&mut self, b: &mut Block) {
         self.writebacks(b);
+        // (the callers of unit blocks discard a trailing `spawn(..)`)
         for s in &mut b.stmts {
             match s {
                 Stmt::Let(l) => self.rewrite(&mut l.init),
@@ -1925,6 +1950,9 @@ impl Pass {
             ExprKind::Access { base: Some(b), .. } => self.rewrite(b),
             ExprKind::If { cond, then, els } => {
                 self.rewrite(cond);
+                if els.is_none() {
+                    self.discard_spawn_tail(then);
+                }
                 self.rewrite_block(then);
                 if let Some(x) = els {
                     self.rewrite(x);
@@ -1932,6 +1960,7 @@ impl Pass {
             }
             ExprKind::While { cond, body } => {
                 self.rewrite(cond);
+                self.discard_spawn_tail(body);
                 self.rewrite_block(body);
             }
             ExprKind::IfLet {
@@ -1943,7 +1972,11 @@ impl Pass {
                     self.rewrite(x);
                 }
             }
-            ExprKind::Loop(b) | ExprKind::Block(b) => self.rewrite_block(b),
+            ExprKind::Loop(b) => {
+                self.discard_spawn_tail(b);
+                self.rewrite_block(b)
+            }
+            ExprKind::Block(b) => self.rewrite_block(b),
             ExprKind::Return(Some(x)) => self.rewrite(x),
             ExprKind::StructLit { fields, .. } => {
                 for (_, v) in fields {
@@ -1975,6 +2008,7 @@ impl Pass {
                 if !matches!(iter.kind, ExprKind::Query(_)) {
                     self.rewrite(iter);
                 }
+                self.discard_spawn_tail(body);
                 self.rewrite_block(body);
             }
             _ => {}
@@ -2054,11 +2088,48 @@ impl Pass {
             return;
         };
         let tname = type_name(&ty).unwrap_or("").to_string();
+        if op == AccessOp::DespawnAll {
+            if !self.in_system {
+                self.err(
+                    "E0222",
+                    "`despawn_all<C>()` is a command of a `@system` fn",
+                    span,
+                    "a hook or a coroutine despawns one entity at a time: `e.despawn()`",
+                );
+                return;
+            }
+            // `for e in query<Entity>(with: C) { e.despawn() }`
+            let q = QueryExpr {
+                items: vec![QueryItem {
+                    mutable: false,
+                    ty: named("Entity", ty.span),
+                }],
+                filters: vec![QueryFilter {
+                    kind: ident("with", ty.span),
+                    types: vec![ty.clone()],
+                }],
+                span,
+            };
+            let body = Block {
+                stmts: vec![Stmt::Expr(Expr {
+                    kind: ExprKind::Call {
+                        callee: Box::new(field(path("$gone", span), "despawn", span)),
+                        args: vec![],
+                    },
+                    span,
+                })],
+                tail: None,
+                span,
+            };
+            *e = self.query_loop(q, vec![(ident("$gone", span), false)], body, span);
+            return;
+        }
         let (table, base_id, what) = match op {
             AccessOp::Get => (&self.info.components, GET_BASE, "component"),
             AccessOp::Has => (&self.info.components, HAS_BASE, "component"),
             AccessOp::Res => (&self.info.resources, RES_BASE, "resource"),
             AccessOp::Remove => (&self.info.components, 0, "component"),
+            AccessOp::DespawnAll => unreachable!(),
         };
         let Some(idx) = table.iter().position(|t| t.name == tname) else {
             let help = match op {
@@ -2096,7 +2167,7 @@ impl Pass {
             AccessOp::Get => (format!("get_{tname}"), list_of(named(&tname, span))),
             AccessOp::Has => (format!("has_{tname}"), list_of(named("Entity", span))),
             AccessOp::Res => (format!("res_{tname}"), list_of(named(&tname, span))),
-            AccessOp::Remove => unreachable!(),
+            AccessOp::Remove | AccessOp::DespawnAll => unreachable!(),
         };
         if self.cmds.insert(fname.clone()) {
             let mut params = vec![param("id", named("int", span), span)];
@@ -2135,7 +2206,7 @@ impl Pass {
         };
         *e = match op {
             AccessOp::Res => index0(call),
-            AccessOp::Remove => unreachable!(),
+            AccessOp::Remove | AccessOp::DespawnAll => unreachable!(),
             AccessOp::Has => Expr {
                 kind: ExprKind::Binary(BinOp::Gt, Box::new(len(call)), Box::new(int(0, span))),
                 span,
@@ -2912,3 +2983,5 @@ pub fn validate(hir: &Hir, info: &EcsInfo) -> Vec<Diagnostic> {
     }
     out
 }
+
+pub use crate::ecs_wb::{UnusedQueryItem, unused_query_items};

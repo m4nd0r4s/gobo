@@ -1022,3 +1022,17 @@ fn print_and_log_are_known_to_hover_completion_and_signature_help() {
         .map(|a| str_of(&a[0], "label").to_string());
     assert_eq!(label.as_deref(), Some("fn info(message: string)"));
 }
+
+#[test]
+fn an_unused_query_item_is_a_lint_that_suggests_with() {
+    let (mut c, uri) = setup();
+    let src = "use ecs::{@component, @system, query}\n\n@component struct Enemy { hp: int = 1 }\n@system fn s(dt: float) {\n    for (en, t) in query<Enemy, Transform>() { let x = t }\n    for (_en, t) in query<Enemy, Transform>() { let y = t }\n}\n";
+    let ds = c.open(uri, src);
+    let w: Vec<_> = ds.iter().filter(|d| str_of(d, "code") == "W0305").collect();
+    assert_eq!(w.len(), 1, "{ds:?}");
+    assert!(
+        str_of(w[0], "message").contains("with: Enemy"),
+        "{:?}",
+        w[0]
+    );
+}

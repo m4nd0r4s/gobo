@@ -90,8 +90,6 @@ impl Timer {
             self.times_finished_this_tick = 0
         }
     }
-    /// Reached the duration (a repeating timer: during the last `tick`).
-    fn finished(self) -> bool { self.finished }
     /// Reached the duration during the last `tick`.
     fn just_finished(self) -> bool { self.times_finished_this_tick > 0 }
     fn reset(var self) {

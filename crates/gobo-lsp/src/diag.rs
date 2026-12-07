@@ -127,7 +127,8 @@ fn lint(
 ///
 /// * `W0301` an unused local (hint, greyed out);
 /// * `W0302` an `export` of a behaviour that no code reads;
-/// * `W0304` a coroutine that restarts on reload (`run`) and says nothing about it.
+/// * `W0304` a coroutine that restarts on reload (`run`) and says nothing about it;
+/// * `W0305` a query item the loop never uses (it only filters: `_name` or `with:`).
 fn lints(doc: &Document, a: &FileAnalysis) -> Vec<Shown> {
     let mut out = Vec::new();
     let used: std::collections::HashSet<usize> = a.index.refs.iter().map(|r| r.def).collect();
@@ -165,6 +166,24 @@ fn lints(doc: &Document, a: &FileAnalysis) -> Vec<Shown> {
             }
             _ => {}
         }
+    }
+    // a query item the loop never uses only filters: say so
+    for u in gobo_core::ecs::unused_query_items(&doc.parsed.module) {
+        out.push(lint(
+            doc,
+            "W0305",
+            2,
+            u.span,
+            format!(
+                "`{}` (the `{}` of the query) is never used: write `_{}` or use `with: {}`",
+                u.name, u.component, u.name, u.component
+            ),
+            false,
+            Some(Fix {
+                title: format!("Rename to `_{}`", u.name),
+                edits: vec![(u.span, format!("_{}", u.name))],
+            }),
+        ));
     }
     // coroutines that restart on reload without a stated policy
     let ecs = &a.core.hir.ecs;

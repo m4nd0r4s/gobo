@@ -260,3 +260,74 @@ pub(crate) fn first_suspension(
     }
     hit
 }
+
+/// A query item that the loop never uses: `for (en, t) in query<Enemy, Transform>()` with no `en`
+/// in the body. The component only filters the rows: `query<Transform>(with: Enemy)` says so.
+#[derive(Clone, Debug)]
+pub struct UnusedQueryItem {
+    /// The loop variable and where it is written.
+    pub name: String,
+    pub span: Span,
+    /// The component the item names.
+    pub component: String,
+}
+
+fn bodies(module: &Module) -> Vec<&Block> {
+    let mut out: Vec<&Block> = Vec::new();
+    for it in &module.items {
+        match it {
+            Item::Fn(f) | Item::System(f) => out.push(&f.body),
+            Item::Behaviour(b) => {
+                out.extend(b.hooks.iter().map(|h| &h.body));
+                out.extend(b.fns.iter().map(|f| &f.body));
+            }
+            Item::Impl(i) => out.extend(i.methods.iter().map(|f| &f.body)),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The unused components of the queries of `module` (the names starting with `_` are exempt).
+pub fn unused_query_items(module: &Module) -> Vec<UnusedQueryItem> {
+    let mut out = Vec::new();
+    for b in bodies(module) {
+        visit_block(b, &mut |e| {
+            let ExprKind::For {
+                vars, iter, body, ..
+            } = &e.kind
+            else {
+                return;
+            };
+            let ExprKind::Query(q) = &iter.kind else {
+                return;
+            };
+            if vars.len() != q.items.len() {
+                return;
+            }
+            for ((v, _), it) in vars.iter().zip(&q.items) {
+                let comp = match &it.ty.kind {
+                    TypeKind::Named(n) if n != "Entity" => n.clone(),
+                    _ => continue,
+                };
+                if it.mutable || v.name.starts_with('_') {
+                    continue;
+                }
+                let mut used = false;
+                visit_block(body, &mut |x| {
+                    if matches!(&x.kind, ExprKind::Path(p) if p == &v.name) {
+                        used = true;
+                    }
+                });
+                if !used {
+                    out.push(UnusedQueryItem {
+                        name: v.name.clone(),
+                        span: v.span,
+                        component: comp,
+                    });
+                }
+            }
+        });
+    }
+    out
+}

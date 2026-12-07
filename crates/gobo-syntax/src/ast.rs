@@ -327,6 +327,8 @@ pub enum AccessOp {
     Res,
     /// `e.remove<C>()`
     Remove,
+    /// `despawn_all<C>()`: despawn every entity that has `C` (a `@system` fn).
+    DespawnAll,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
