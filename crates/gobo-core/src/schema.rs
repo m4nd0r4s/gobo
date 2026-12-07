@@ -183,6 +183,9 @@ pub struct TypeDesc {
     pub requires: Vec<String>,
     /// The hooks of a behaviour: `update`, `event(Interacted)`, `change(Health)`, ...
     pub hooks: Vec<String>,
+    /// The coroutines of a behaviour with their reload policy: `run(restart)`,
+    /// `patrol(finish)`.
+    pub coros: Vec<String>,
 }
 
 /// One variant of an enum, as the Details dropdown and the scene serializer see it.
@@ -291,6 +294,16 @@ impl TypeTable {
                                 Some(t) => format!("{}({t})", h.kind.name()),
                                 None => h.kind.name().to_string(),
                             })
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                coros: hir
+                    .ecs
+                    .behaviour(&d.name)
+                    .map(|b| {
+                        b.coros
+                            .iter()
+                            .map(|c| format!("{}({})", c.name, c.reload.name()))
                             .collect()
                     })
                     .unwrap_or_default(),
@@ -1088,9 +1101,10 @@ impl TypeTable {
             let names = |v: &[String]| v.iter().map(|x| q(x)).collect::<Vec<_>>().join(", ");
             let extra = if t.role == "behaviour" {
                 format!(
-                    "            requires: [{}],\n            hooks: [{}],\n",
+                    "            requires: [{}],\n            hooks: [{}],\n            coros: [{}],\n",
                     names(&t.requires),
-                    names(&t.hooks)
+                    names(&t.hooks),
+                    names(&t.coros)
                 )
             } else {
                 String::new()
@@ -1211,9 +1225,10 @@ impl TypeTable {
                 let list = |v: &[String]| v.iter().map(|x| q(x)).collect::<Vec<_>>().join(",");
                 let extra = if t.role == "behaviour" {
                     format!(
-                        "\"requires\":[{}],\"hooks\":[{}],",
+                        "\"requires\":[{}],\"hooks\":[{}],\"coros\":[{}],",
                         list(&t.requires),
-                        list(&t.hooks)
+                        list(&t.hooks),
+                        list(&t.coros)
                     )
                 } else {
                     String::new()

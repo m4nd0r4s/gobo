@@ -18,7 +18,9 @@
 # 6. the swap seam: the rowan differential test of the spikes (skipped if rowan is not
 #    available offline, unless GOBO_CI_STRICT is set);
 # 7. a short libFuzzer run of every target (parse, pipeline, verify, ron, fmt, interface) when
-#    nightly and cargo-fuzz exist (GOBO_FUZZ_SECS, default 20; set 0 to skip).
+#    nightly and cargo-fuzz exist (GOBO_FUZZ_SECS, default 20; set 0 to skip), seeded with the
+#    syntax corpus (L2 ECS and L3 coroutine syntax included) and fuzz/gobo.dict;
+#    the deterministic fuzz of the core tests (`mutated_sources_never_panic`) runs in step 3.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mode="${1:-full}"
@@ -79,7 +81,9 @@ if [ "$secs" != 0 ] && command -v cargo-fuzz >/dev/null 2>&1 && rustup toolchain
   for t in parse pipeline verify ron fmt interface; do
     step "fuzz $t (${secs}s)"
     # the sanitizer retains freed memory on macOS: do not trip over its RSS accounting
-    (cd fuzz && cargo +nightly fuzz run "$t" -- -max_total_time="$secs" -rss_limit_mb=8192)
+    # the corpus of the syntax tests (including the L3 coroutine syntax) seeds every target, and
+    # fuzz/gobo.dict gives libFuzzer the vocabulary
+    (cd fuzz && cargo +nightly fuzz run "$t" "corpus/$t" ../crates/gobo-syntax/tests/corpus -- -max_total_time="$secs" -rss_limit_mb=8192 -dict=gobo.dict)
   done
 else
   echo "SKIP: fuzzing (needs cargo-fuzz and a nightly toolchain, or GOBO_FUZZ_SECS=0)"

@@ -374,3 +374,68 @@ coro fn t() {
     let m = run(src, &["t"], 0.125, 6);
     assert_eq!(m.concat(), vec![50]);
 }
+
+#[test]
+fn behaviour_coroutines_are_listed_with_their_reload_policy() {
+    use gobo_core::compile_with_interface;
+    use gobo_core::ecs::ReloadPolicy;
+    let iface = "@component struct Transform { translation: Vec3, rotation: Quat, scale: Vec3 }\n";
+    let p = compile_with_interface(
+        "behaviour B {\n var n: int = 0\n coro run() { wait(1.0) }\n @reload(abort) coro helper() { n += 1 }\n @reload(restart) coro other(x: int) { n += x }\n}",
+        iface,
+        &[],
+    )
+    .unwrap();
+    let b = &p.ecs.behaviours[0];
+    let by = |n: &str| b.coros.iter().find(|c| c.name == n).unwrap();
+    assert!(by("run").auto_start && by("run").reload == ReloadPolicy::Restart);
+    assert!(!by("helper").auto_start && by("helper").reload == ReloadPolicy::Abort);
+    assert_eq!(by("other").reload, ReloadPolicy::Restart);
+    assert_eq!(by("run").func, "B::run");
+    // the rules `run` has
+    for (src, what) in [
+        (
+            "behaviour B { coro run(x: int) { } }",
+            "takes no parameters",
+        ),
+        (
+            "behaviour B { coro run() -> int { 1 } }",
+            "takes no parameters",
+        ),
+        (
+            "behaviour B { @reload(sometimes) coro run() { } }",
+            "`@reload` takes",
+        ),
+    ] {
+        let e = compile_with_interface(src, iface, &[]).unwrap_err();
+        let text = gobo_core::render_diagnostics("t.gobo", src, &e);
+        assert!(text.contains("E0227") && text.contains(what), "{text}");
+    }
+    // a hook that starts a race is the same mistake as one that waits
+    let src = "behaviour B { var n: int = 0\n on update(dt: float) { race { { n += 1 } } } }";
+    let e = compile_with_interface(src, iface, &[]).unwrap_err();
+    let text = gobo_core::render_diagnostics("t.gobo", src, &e);
+    assert!(
+        text.contains("E0230") && text.contains("`race/all` suspends"),
+        "{text}"
+    );
+}
+
+#[test]
+fn the_type_table_lists_coroutines_with_their_policy() {
+    let iface = "@component struct Transform { translation: Vec3, rotation: Quat, scale: Vec3 }\n";
+    let src = "behaviour B {\n var n: int = 0\n coro run() { wait(1.0) }\n @reload(abort) coro helper() { n += 1 }\n}";
+    let t = gobo_core::schema::type_table("t", src, &[]);
+    // (the table needs the interface for `requires`; this one needs none)
+    let t = t.unwrap_or_else(|_| panic!("{iface}"));
+    let b = t.find("B").unwrap();
+    assert_eq!(b.coros, vec!["run(restart)", "helper(abort)"]);
+    assert!(
+        t.to_ron()
+            .contains("coros: [\"run(restart)\", \"helper(abort)\"]")
+    );
+    assert!(
+        t.to_json()
+            .contains("\"coros\":[\"run(restart)\",\"helper(abort)\"]")
+    );
+}

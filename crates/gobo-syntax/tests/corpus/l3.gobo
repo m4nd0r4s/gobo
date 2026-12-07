@@ -1,0 +1,51 @@
+// L3 syntax: coroutines, race and all, waits, and the typed accessors.
+component Health { hp: float = 100.0 }
+resource Score { points: int = 0 }
+message Beat { n: int }
+
+fn pause() { wait(0.25) }
+coro fn blink(times: int) {
+    var i = 0
+    while i < times {
+        wait(0.1)
+        yield_frame()
+        wait_frames(2)
+        i += 1
+    }
+}
+
+behaviour Guard requires Transform {
+    export speed: float = 3.0
+    var player: Entity
+    var n: int = 0
+    var width: float = 1.0
+
+    fn sees(self) -> bool {
+        if let Some(t) = player.get<Transform>() { length(t.translation - self.entity.pos) < 5.0 } else { false }
+    }
+
+    @reload(restart)
+    coro run() {
+        loop {
+            race {
+                patrol()
+                wait_until(|| sees())
+            }
+            all { { wait(0.5); n += 1 }; { blink(2) } }
+            tween(width, 3.0, 0.5, ease::in_out_cubic)
+            tween_from(self.entity.pos, Vec3(0.0, 0.0, 0.0), Vec3(1.0, 0.0, 0.0), 1.0, Ease::Linear)
+            let dt = next_frame()
+            if player.has<Health>() and res<Score>().points > 3 { set_res(Score { points: 0 }) }
+            send(Beat { n: n })
+        }
+    }
+
+    @reload(finish)
+    coro patrol() { loop { wait(1.0); n += 1 } }
+
+    @reload(abort)
+    coro   spare ( ) { pause() }
+}
+
+// `coro`, `race`, `all`, `res`, `get` and `has` stay plain names anywhere else:
+fn names(race: int, all: int, res: int) -> int { race + all + res }

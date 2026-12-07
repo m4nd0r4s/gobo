@@ -52,8 +52,9 @@ fn go(m: Mood, xs: [int]) -> Result<int, string> {
 test "t" { assert_eq(pick(1, 2), 2) }
 "#;
 
-const SEEDS: [&str; 8] = [
+const SEEDS: [&str; 9] = [
     NEW_SYNTAX,
+    include_str!("../../gobo-syntax/tests/corpus/l3.gobo"),
     include_str!("../../gobo-syntax/tests/corpus/l2.gobo"),
     include_str!("../../gobo-syntax/tests/corpus/weapon.gobo"),
     include_str!("../../gobo-syntax/tests/corpus/trees.gobo"),
@@ -64,6 +65,25 @@ const SEEDS: [&str; 8] = [
 ];
 
 const TOKENS: &[&str] = &[
+    "coro ",
+    "coro fn ",
+    "coro run() {",
+    "race {",
+    "all {",
+    "wait(0.5)",
+    "wait_frames(2)",
+    "yield_frame()",
+    "next_frame()",
+    "wait_until(|| x)",
+    "tween(p, 1.0, 2.0, ease::linear)",
+    "tween_from(p, 0.0, 1.0, 2.0, Ease::Smooth)",
+    "ease::in_out_cubic",
+    "@reload(finish)",
+    "@reload(abort)",
+    "e.get<Health>()",
+    "e.has<Health>()",
+    "res<Score>()",
+    "set_res(Score {})",
     "behaviour ",
     "component ",
     "event ",
