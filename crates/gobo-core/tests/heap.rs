@@ -418,6 +418,8 @@ fn leaked_cycles_are_bounded_by_the_budget() {
             rc_locals: 2,
             rc_regs: 6,
             closure_sig: None,
+            may_yield: false,
+            self_stride: 0,
         }],
         host: vec![],
         structs: vec![],

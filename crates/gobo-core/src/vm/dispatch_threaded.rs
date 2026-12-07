@@ -321,6 +321,28 @@ unsafe fn h_panic(vm: &mut Vm, pc: *const u32, _p: *mut u64, fuel: i64, _ctx: *m
     }
 }
 
+unsafe fn h_suspend(vm: &mut Vm, pc: *const u32, p: *mut u64, fuel: i64, _ctx: *mut ()) -> Res {
+    unsafe {
+        let ins = *pc;
+        vm.susp_kind = c_of(ins) as u8;
+        vm.susp_val = *p.add(b_of(ins));
+        vm.susp_dst = vm.pbase + a_of(ins);
+        vm.resume_pc = pc.add(1);
+        vm.fuel = fuel;
+        vm.suspended = true;
+        Ok(())
+    }
+}
+
+unsafe fn h_spawn(vm: &mut Vm, pc: *const u32, p: *mut u64, fuel: i64, ctx: *mut ()) -> Res {
+    unsafe {
+        let slot = vm.r_ptr.add(vm.rb + a_of(*pc));
+        vm.spawned.push(*slot);
+        *slot = 0;
+        dispatch!(vm, pc.add(1), p, fuel, ctx)
+    }
+}
+
 static HANDLERS: [H; 256] = {
     let mut t = [h_bad as H; 256];
     let mut i = 0;
@@ -351,6 +373,8 @@ static HANDLERS: [H; 256] = {
     t[Op::RetRc as usize] = h_retrc;
     t[Op::Unreachable as usize] = h_unreachable;
     t[Op::Panic as usize] = h_panic;
+    t[Op::Suspend as usize] = h_suspend;
+    t[Op::Spawn as usize] = h_spawn;
     t
 };
 
@@ -360,6 +384,16 @@ pub(super) unsafe fn run(vm: &mut Vm, ctx: *mut (), func: usize) -> Result<(), T
         vm.cur = f;
         let pc = (*f).code;
         let (p, fuel) = (vm.p_ptr, vm.fuel);
+        let h: H = *HANDLERS.get_unchecked((*pc & 0xff) as usize);
+        h(vm, pc, p, fuel, ctx)
+    }
+}
+
+/// Continue a suspended task (see [`Vm::resume_task`]).
+pub(super) unsafe fn resume(vm: &mut Vm, ctx: *mut ()) -> Result<(), Trap> {
+    unsafe {
+        let pc = vm.resume_pc;
+        let (p, fuel) = (vm.p_ptr.add(vm.pbase), vm.fuel);
         let h: H = *HANDLERS.get_unchecked((*pc & 0xff) as usize);
         h(vm, pc, p, fuel, ctx)
     }

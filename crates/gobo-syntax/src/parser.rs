@@ -373,6 +373,11 @@ impl<'a> Parser<'a> {
                 self.behaviour_inner();
                 self.finish();
             }
+            K::Ident if !self.interface && self.at_coro() => {
+                self.start_at(cp, K::FnDef);
+                self.fn_def_with(false);
+                self.finish();
+            }
             K::Ident
                 if !self.interface
                     && self.text() == "system"
@@ -525,6 +530,11 @@ impl<'a> Parser<'a> {
                         self.fn_def_with(false);
                         self.finish();
                     }
+                    K::Ident if self.at_coro() => {
+                        self.start_at(cp, K::FnDef);
+                        self.fn_def_with(false);
+                        self.finish();
+                    }
                     K::Ident if self.text() == "on" && self.tok(1).kind == K::Ident => {
                         self.start_at(cp, K::HookDef);
                         self.bump(); // `on`
@@ -618,7 +628,16 @@ impl<'a> Parser<'a> {
 
     /// `fn name<T: Bound>(params) -> ret { body }`; a trait method may end after the signature.
     fn fn_def_with(&mut self, allow_no_body: bool) {
-        self.bump();
+        if self.at_coro() {
+            // `coro fn name` or `coro name`: the marker is its own node so the name stays the
+            // first identifier of the function
+            self.start(K::CoroMark);
+            self.bump();
+            self.finish();
+            self.eat(K::FnKw);
+        } else {
+            self.bump();
+        }
         self.expect(K::Ident, "a function name");
         if self.at(K::Lt) && !self.nl_before() {
             self.generic_params();
@@ -762,7 +781,7 @@ impl<'a> Parser<'a> {
             let before = self.pos;
             let cp = self.checkpoint();
             self.attrs();
-            if self.at(K::FnKw) {
+            if self.at(K::FnKw) || self.at_coro() {
                 self.start_at(cp, K::FnDef);
                 self.fn_def_with(allow_no_body);
                 self.finish();
@@ -805,6 +824,17 @@ impl<'a> Parser<'a> {
             }
             self.expect(K::Ident, "a name");
         }
+    }
+
+    /// At `coro fn name(..)` or `coro name(..)`: a coroutine declaration (`coro` is a word of
+    /// its own only here; anywhere else it is an ordinary name).
+    fn at_coro(&self) -> bool {
+        self.cur() == K::Ident
+            && self.text() == "coro"
+            && (self.tok(1).kind == K::FnKw
+                || (self.tok(1).kind == K::Ident
+                    && matches!(self.tok(2).kind, K::LParen | K::Lt)
+                    && !self.tok(1).nl_before))
     }
 
     fn param_list(&mut self) {
@@ -1288,6 +1318,19 @@ impl<'a> Parser<'a> {
     /// `a::b::C`, or a struct literal when the last segment is capitalized.
     #[inline(never)]
     fn path_or_struct_lit(&mut self) {
+        // `race { .. }` and `all { .. }`: concurrent branches (a lowercase name before a `{` is
+        // otherwise never an expression, and a condition's `{` is not one either)
+        if matches!(self.text(), "race" | "all")
+            && !self.no_struct
+            && self.tok(1).kind == K::LBrace
+            && !self.tok(1).nl_before
+        {
+            self.start(K::ConcurrentExpr);
+            self.bump();
+            self.block();
+            self.finish();
+            return;
+        }
         // a path `a::b::C`; a struct literal when the last segment is capitalized
         let mut last = self.text();
         let mut n = 0usize;

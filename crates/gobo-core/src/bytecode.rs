@@ -59,6 +59,25 @@ ops! {
     MapLen, MapKeys, MapValues,
     // conditional jumps on an rc register (a = rc register, sbx = offset)
     JmpNull, JmpNotNull,
+    // coroutines: `Suspend a b c` suspends the task (`c` is the kind, `b` the prim register
+    // holding the seconds or the frames, `a` the register that receives the frame's `dt` when
+    // the task resumes); `Spawn a` moves the closure in rc register `a` into the list of child
+    // tasks the next join starts
+    Suspend, Spawn,
+}
+
+/// What a `Suspend` waits for (its `c` operand).
+pub mod susp {
+    /// `b` holds seconds (a float).
+    pub const TIME: u8 = 0;
+    /// `b` holds a number of frames (an int).
+    pub const FRAMES: u8 = 1;
+    /// The next frame.
+    pub const YIELD: u8 = 2;
+    /// Start the spawned children and wait for the first one to finish.
+    pub const JOIN_RACE: u8 = 3;
+    /// Start the spawned children and wait for all of them.
+    pub const JOIN_ALL: u8 = 4;
 }
 
 #[inline(always)]
@@ -126,6 +145,12 @@ pub struct Function {
     pub rc_regs: u16,
     /// A closure body: the index of its closure type. `CallClosure` checks it at run time.
     pub closure_sig: Option<u32>,
+    /// The function may suspend (`Suspend`, `Spawn`, or a call to one that may).
+    pub may_yield: bool,
+    /// Slots of the leading `var self` parameter when it is a behaviour instance: a task
+    /// refreshes these from the host's instance on every resume and writes them back when it
+    /// suspends (0: none).
+    pub self_stride: u16,
 }
 
 #[derive(Clone, Debug, Default)]

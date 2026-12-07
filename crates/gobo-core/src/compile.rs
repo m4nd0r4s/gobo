@@ -196,6 +196,7 @@ impl<'a> FnCompiler<'a> {
 
     fn finish(self, m: Meta) -> Function {
         let rc_locals = self.rc_max as u16;
+        let (may_yield, self_stride) = (self.f.may_yield, self.self_stride());
         Function {
             name: self.f.name.clone(),
             code: self.code,
@@ -217,7 +218,35 @@ impl<'a> FnCompiler<'a> {
             // room for the outgoing rc arguments of every call
             rc_regs: rc_locals + 4,
             closure_sig: self.f.closure_sig,
+            may_yield,
+            self_stride,
         }
+    }
+
+    /// The width of a leading `var self` that is a behaviour instance (see
+    /// [`Function::self_stride`]): the first prim parameter, named `self`.
+    fn self_stride(&self) -> u16 {
+        let mut off = 0u16;
+        for p in &self.f.params {
+            let l = &self.f.locals[p.local as usize];
+            if self.rc(l.ty) {
+                continue;
+            }
+            let is_behaviour = match l.ty {
+                Ty::Struct(sid) => {
+                    let name = &self.hir.structs[sid as usize].name;
+                    self.hir.ecs.behaviours.iter().any(|b| &b.name == name)
+                }
+                _ => false,
+            };
+            return if off == 0 && p.var && l.name == "self" && is_behaviour {
+                self.width(l.ty)
+            } else {
+                0
+            };
+        }
+        let _ = &mut off;
+        0
     }
 
     fn fail(&mut self, code: &'static str, msg: String, span: Span) {
@@ -631,6 +660,25 @@ impl<'a> FnCompiler<'a> {
                 }
                 self.next = n;
                 self.rc_next = rn;
+            }
+            HKind::Concurrent { race, branches } => {
+                // each branch is a closure that becomes a child task; the join starts them and
+                // suspends this task until the first (race) or every (all) branch is done
+                let (rmark, mark) = (self.rc_next, self.next);
+                for b in branches {
+                    let t = self.alloc_rc();
+                    self.rc_to(b, t);
+                    self.emit(abc(Op::Spawn, t, 0, 0));
+                }
+                self.rc_next = rmark;
+                let res = self.alloc(1);
+                let kind = if *race {
+                    susp::JOIN_RACE
+                } else {
+                    susp::JOIN_ALL
+                };
+                self.emit(abc(Op::Suspend, res, 0, kind));
+                self.next = mark;
             }
             HKind::While(c, body, step) => {
                 // loop inversion: one conditional back-edge per iteration
@@ -2208,6 +2256,21 @@ impl<'a> FnCompiler<'a> {
     fn intrinsic(&mut self, i: Intrinsic, args: &[HArg], dst: u8) {
         let mark = self.next;
         match i {
+            Intrinsic::Wait | Intrinsic::WaitFrames | Intrinsic::YieldFrame => {
+                // `a` receives the frame's `dt` when the task resumes: a register of its own
+                let res = if i == Intrinsic::YieldFrame {
+                    dst
+                } else {
+                    self.alloc(1)
+                };
+                let (arg, kind) = match i {
+                    Intrinsic::Wait => (self.expr_reg(&args[0].expr), susp::TIME),
+                    Intrinsic::WaitFrames => (self.expr_reg(&args[0].expr), susp::FRAMES),
+                    _ => (0, susp::YIELD),
+                };
+                self.cur_span = args.first().map_or(self.cur_span, |a| a.expr.span.start);
+                self.emit(abc(Op::Suspend, res, arg, kind));
+            }
             Intrinsic::Vec3New => {
                 let t = self.alloc(3);
                 for (k, a) in args.iter().enumerate() {
@@ -2227,7 +2290,10 @@ impl<'a> FnCompiler<'a> {
                     Intrinsic::Max => self.emit(abc(Op::MaxF, dst, regs[0], regs[1])),
                     Intrinsic::Dot => self.emit(abc(Op::V3Dot, dst, regs[0], regs[1])),
                     Intrinsic::Length => self.emit(abc(Op::V3Len, dst, regs[0], 0)),
-                    Intrinsic::Vec3New => unreachable!(),
+                    Intrinsic::Vec3New
+                    | Intrinsic::Wait
+                    | Intrinsic::WaitFrames
+                    | Intrinsic::YieldFrame => unreachable!(),
                 };
             }
         }

@@ -591,6 +591,7 @@ impl Checker<'_> {
                     span: t.span,
                     attrs: Vec::new(),
                     doc: String::new(),
+                    coro: false,
                 }),
                 _ => None,
             })
@@ -1219,6 +1220,9 @@ impl Checker<'_> {
             attrs: self.fn_attrs(&f.attrs),
             validate_of,
             closure_sig: None,
+            coro: f.coro,
+            may_yield: f.coro,
+            branch: false,
         }
     }
 
@@ -1279,6 +1283,9 @@ impl Checker<'_> {
             attrs: self.fn_attrs(&f.attrs),
             validate_of,
             closure_sig: None,
+            coro: f.coro,
+            may_yield: f.coro,
+            branch: false,
         }
     }
 
@@ -1457,6 +1464,7 @@ impl Checker<'_> {
                 span: v.span,
                 attrs: Vec::new(),
                 doc: v.doc.clone(),
+                coro: false,
             });
         }
         out
@@ -2102,6 +2110,7 @@ impl Checker<'_> {
             ExprKind::Closure { params, ret, body } => {
                 self.closure_expr(params, ret.as_ref(), body, expect, span)
             }
+            ExprKind::Concurrent { race, body } => self.concurrent_expr(*race, body, span),
             ExprKind::Path(name) => match self.lookup(name) {
                 Some(id) => hx(self.locals[id as usize].ty, HKind::Local(id), span),
                 None if name == "none" => match expect {
@@ -3644,6 +3653,9 @@ impl Checker<'_> {
             "max" => (&[Ty::Float, Ty::Float], Ty::Float, Intrinsic::Max),
             "dot" => (&[Ty::Vec3, Ty::Vec3], Ty::Float, Intrinsic::Dot),
             "length" => (&[Ty::Vec3], Ty::Float, Intrinsic::Length),
+            "wait" => (&[Ty::Float], Ty::Unit, Intrinsic::Wait),
+            "wait_frames" => (&[Ty::Int], Ty::Unit, Intrinsic::WaitFrames),
+            "yield_frame" => (&[], Ty::Float, Intrinsic::YieldFrame),
             _ => {
                 if let Some(v) = self.host_bare.get(name)
                     && v.len() > 1
@@ -3678,7 +3690,21 @@ impl Checker<'_> {
                             .iter()
                             .map(|h| h.name.rsplit("::").next().unwrap_or(&h.name).to_string()),
                     )
-                    .chain(["sqrt", "abs", "min", "max", "dot", "length", "Vec3"].map(String::from))
+                    .chain(
+                        [
+                            "sqrt",
+                            "abs",
+                            "min",
+                            "max",
+                            "dot",
+                            "length",
+                            "Vec3",
+                            "wait",
+                            "wait_frames",
+                            "yield_frame",
+                        ]
+                        .map(String::from),
+                    )
                     .collect();
                 let mut d = Diagnostic::error(
                     "E0113",

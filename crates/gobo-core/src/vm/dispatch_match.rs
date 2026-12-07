@@ -7,15 +7,34 @@ use crate::bytecode::*;
 
 pub(super) unsafe fn run(vm: &mut Vm, ctx: *mut (), func: usize) -> Result<(), Trap> {
     unsafe {
+        let f = vm.rt.as_ptr().add(func);
+        run_at(vm, ctx, f, (*f).code, 0, 0)
+    }
+}
+
+/// Continue a suspended task: the machine state is the one `Suspend` saved in the `Vm`.
+pub(super) unsafe fn resume(vm: &mut Vm, ctx: *mut ()) -> Result<(), Trap> {
+    unsafe { run_at(vm, ctx, vm.cur, vm.resume_pc, vm.pbase, vm.rb) }
+}
+
+unsafe fn run_at(
+    vm: &mut Vm,
+    ctx: *mut (),
+    start: *const super::FuncRt,
+    start_pc: *const u32,
+    start_pbase: usize,
+    start_rb: usize,
+) -> Result<(), Trap> {
+    unsafe {
         let rt = vm.rt.as_ptr();
         let host = vm.host.as_ptr();
         let mut r_base = vm.r_ptr;
         let max_depth = vm.max_depth;
-        let mut f = rt.add(func);
-        let mut pc = (*f).code;
-        let mut p = vm.p_ptr;
-        let mut pbase = 0usize;
-        let mut rb = 0usize;
+        let mut f = start;
+        let mut pc = start_pc;
+        let mut p = vm.p_ptr.add(start_pbase);
+        let mut pbase = start_pbase;
+        let mut rb = start_rb;
         let mut fuel = vm.fuel;
 
         macro_rules! trap {
@@ -189,6 +208,25 @@ pub(super) unsafe fn run(vm: &mut Vm, ctx: *mut (), func: usize) -> Result<(), T
                     sweep(rcb, (*f).rc_locals as usize);
                     *rcb = v;
                     pop_frame!();
+                }
+                Op::Suspend => {
+                    // save the machine in the `Vm`; the task pool copies the stacks out
+                    vm.susp_kind = c_of(ins) as u8;
+                    vm.susp_val = *p.add(b_of(ins));
+                    vm.susp_dst = pbase + a_of(ins);
+                    vm.resume_pc = pc.add(1);
+                    vm.cur = f;
+                    vm.pbase = pbase;
+                    vm.rb = rb;
+                    vm.fuel = fuel;
+                    vm.suspended = true;
+                    return Ok(());
+                }
+                Op::Spawn => {
+                    let slot = r_base.add(rb + a_of(ins));
+                    vm.spawned.push(*slot);
+                    *slot = 0;
+                    pc = pc.add(1);
                 }
                 Op::Unreachable => trap!(Trap::from_fail(a_of(ins))),
                 Op::Panic => {

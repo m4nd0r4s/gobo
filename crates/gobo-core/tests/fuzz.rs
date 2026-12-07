@@ -399,6 +399,8 @@ fn rand_func(rng: &mut Rng, name: &str, nfuncs: usize) -> Function {
         rc_locals: RC_LOCALS,
         rc_regs: RC_LOCALS + 4,
         closure_sig: None,
+        may_yield: false,
+        self_stride: 0,
     }
 }
 

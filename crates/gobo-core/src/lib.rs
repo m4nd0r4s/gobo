@@ -6,6 +6,7 @@
 pub mod bytecode;
 pub mod check;
 pub mod compile;
+pub mod coro;
 pub mod disasm;
 pub mod ecs;
 pub mod exhaust;
@@ -299,7 +300,8 @@ pub fn check_source_with(
             bodies,
         },
     )?;
-    let post = ecs::validate(&hir, &ds.info);
+    let mut post = ecs::validate(&hir, &ds.info);
+    post.extend(coro::analyze(&mut hir, &ds.info));
     if !post.is_empty() {
         return Err(post);
     }

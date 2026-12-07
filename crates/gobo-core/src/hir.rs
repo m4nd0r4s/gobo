@@ -162,6 +162,13 @@ pub struct HirFn {
     /// A closure body: the index of its closure type in the type table. Its first parameter is
     /// the closure object itself (the captured values).
     pub closure_sig: Option<u32>,
+    /// Declared `coro`.
+    pub coro: bool,
+    /// The function can suspend: declared `coro`, or it waits or calls one that may (inferred,
+    /// see [`crate::coro`]). Hooks, systems and ordinary closures must not.
+    pub may_yield: bool,
+    /// The body of one branch of a `race` or `all`: a closure that is a task of its own.
+    pub branch: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -203,6 +210,22 @@ pub enum Intrinsic {
     Dot,
     Length,
     Vec3New,
+    /// `wait(seconds)`: suspend the task for that long.
+    Wait,
+    /// `wait_frames(n)`: suspend the task for `n` frames.
+    WaitFrames,
+    /// `yield_frame()`: suspend until the next frame; the value is that frame's `dt`.
+    YieldFrame,
+}
+
+impl Intrinsic {
+    /// The intrinsics that suspend the task (`coro` functions only).
+    pub fn suspends(self) -> bool {
+        matches!(
+            self,
+            Intrinsic::Wait | Intrinsic::WaitFrames | Intrinsic::YieldFrame
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -315,6 +338,13 @@ pub enum HKind {
     },
     /// Call a closure value.
     CallClosure(Box<HExpr>, Vec<HExpr>),
+    /// `race { .. }` / `all { .. }`: each branch is a closure that becomes a child task; the
+    /// task suspends until the first (`race`, the others are cancelled) or every (`all`) branch
+    /// has finished. Type `()`.
+    Concurrent {
+        race: bool,
+        branches: Vec<HExpr>,
+    },
     /// `{ k: v, .. }` (the expression's type is the map type; `{}` for an empty one).
     MapLit(Vec<(HExpr, HExpr)>),
     /// An empty `Set<T>`.

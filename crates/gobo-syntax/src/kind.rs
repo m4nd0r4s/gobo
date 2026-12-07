@@ -166,6 +166,8 @@ kinds!(
     QueryExpr,
     QueryFilter,
     RemovedExpr,
+    CoroMark,
+    ConcurrentExpr,
     ErrorNode,
 );
 

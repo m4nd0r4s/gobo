@@ -211,6 +211,8 @@ pub struct FnDecl {
     pub span: Span,
     pub attrs: Vec<Attr>,
     pub doc: String,
+    /// Declared `coro`: the function may suspend (`wait`, `yield_frame`, `race`, `all`).
+    pub coro: bool,
 }
 
 /// `validate Type(self) -> [Problem] { .. }`
@@ -368,6 +370,12 @@ pub enum ExprKind {
     },
     /// `loop { .. }`
     Loop(Block),
+    /// `race { a  b }` and `all { a  b }`: every statement of the block is a branch task; `race`
+    /// finishes with the first branch and cancels the others, `all` waits for every branch.
+    Concurrent {
+        race: bool,
+        body: Block,
+    },
     /// `query<..>(..)`: only valid as the iterable of a `for` inside a `system` or behaviour hook.
     Query(QueryExpr),
     /// `removed<C>()`: the entities that lost `C` since this system last ran.

@@ -18,6 +18,7 @@ mod dispatch_threaded;
 pub mod obj;
 pub mod ops;
 mod rc_ops;
+pub mod task;
 mod values;
 
 use crate::bytecode::Program;
@@ -26,6 +27,7 @@ use crate::verify::{VerifyError, verify};
 use std::sync::Arc;
 
 pub use obj::{ListObj, heap_bytes, live_lists, live_objects, reset_live_objects};
+pub use task::{PassStats, TaskHost, TaskInfo, TaskPool, TaskRef, Wait};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -173,6 +175,8 @@ pub(crate) struct FuncRt {
     pub strs: *const usize,
     /// The closure type of a closure body (`u32::MAX` for an ordinary function).
     pub sig: u32,
+    /// Slots of a leading behaviour `var self` (0: none), see `Function::self_stride`.
+    pub self_stride: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -220,6 +224,15 @@ pub struct Vm {
     pub(crate) pbase: usize,
     pub(crate) rb: usize,
     dispatch: Dispatch,
+    // coroutines: what `Suspend` leaves behind for the task pool
+    pub(crate) suspended: bool,
+    pub(crate) susp_kind: u8,
+    pub(crate) susp_val: u64,
+    pub(crate) susp_dst: usize,
+    pub(crate) resume_pc: *const u32,
+    /// Closure objects `Spawn` moved here (owned), waiting for the join that starts them.
+    pub(crate) spawned: Vec<usize>,
+    pub(crate) tasks: task::TaskPool,
 }
 
 // SAFETY: the raw pointers point into memory the Vm owns (or into the Arc<Program> it holds);
@@ -388,6 +401,7 @@ impl Vm {
                 rc_locals: f.rc_locals as u32,
                 rc_regs: f.rc_regs as u32,
                 sig: f.closure_sig.unwrap_or(u32::MAX),
+                self_stride: f.self_stride as u32,
             })
             .collect();
         // start small: an idle VM costs a few KiB; the stacks double when a call needs more
@@ -421,6 +435,13 @@ impl Vm {
             pbase: 0,
             rb: 0,
             dispatch: Dispatch::Match,
+            suspended: false,
+            susp_kind: 0,
+            susp_val: 0,
+            susp_dst: 0,
+            resume_pc: std::ptr::null(),
+            spawned: Vec::new(),
+            tasks: task::TaskPool::default(),
         })
     }
 
@@ -481,6 +502,12 @@ impl Vm {
         if f.rc_params != 0 || f.ret_rc {
             return Err(bad(format!(
                 "`{}` takes or returns a heap value; call it from a script",
+                f.name
+            )));
+        }
+        if f.may_yield {
+            return Err(bad(format!(
+                "`{}` is a coroutine: start it as a task (`spawn_task`)",
                 f.name
             )));
         }
@@ -709,7 +736,15 @@ impl Vm {
 
 impl Drop for Vm {
     fn drop(&mut self) {
+        // tasks hold references on their saved stacks; closures waiting for a join too
+        let live: Vec<TaskRef> = self.tasks.task_slots().collect();
+        for r in live {
+            self.cancel(r);
+        }
         unsafe {
+            for w in std::mem::take(&mut self.spawned) {
+                obj::release(w);
+            }
             obj::sweep(self.r_ptr, self.r_cap);
             for &s in &self.str_pool {
                 obj::release(s);

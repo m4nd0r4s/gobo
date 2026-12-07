@@ -450,6 +450,7 @@ impl Cx<'_> {
             span: trimmed(n),
             attrs: self.attrs(n),
             doc: doc_of(n),
+            coro: n.child_node(K::CoroMark).is_some(),
         }
     }
 
@@ -674,6 +675,19 @@ impl Cx<'_> {
             K::IfExpr => self.lower_if_expr(n),
             K::WhileExpr if n.child_node(K::LetCond).is_some() => self.lower_while_let(n),
             K::WhileExpr => self.lower_while_expr(n),
+            K::ConcurrentExpr => {
+                let race = n
+                    .child_tokens()
+                    .find(|t| t.kind() == K::Ident)
+                    .is_some_and(|t| t.text() == "race");
+                match nodes().find(|b| b.kind() == K::Block) {
+                    Some(b) => ExprKind::Concurrent {
+                        race,
+                        body: self.block(b),
+                    },
+                    None => ExprKind::Error,
+                }
+            }
             K::LoopExpr => match nodes().find(|b| b.kind() == K::Block) {
                 Some(b) => ExprKind::Loop(self.block(b)),
                 None => ExprKind::Error,

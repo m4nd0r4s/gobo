@@ -284,6 +284,7 @@ fn host_fn(name: &str, params: Vec<Param>, ret: Option<TypeExpr>, span: Span) ->
         span,
         attrs: vec![],
         doc: String::new(),
+        coro: false,
     })
 }
 
@@ -488,6 +489,7 @@ impl Subst {
                 self.scopes.pop();
             }
             ExprKind::MustDiverge(x) => self.expr(x),
+            ExprKind::Concurrent { body, .. } => self.block(body),
             ExprKind::Int(_)
             | ExprKind::Float(_)
             | ExprKind::Bool(_)
@@ -968,6 +970,7 @@ impl Pass {
                 span: h.span,
                 attrs: vec![],
                 doc: h.doc.clone(),
+                coro: false,
             });
             hooks.push(HookInfo {
                 kind,

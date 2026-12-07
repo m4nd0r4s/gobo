@@ -92,6 +92,23 @@ pub fn verify(p: &Program) -> Result<(), VerifyError> {
             };
             match op {
                 Op::Nop | Op::Unreachable => {}
+                Op::Suspend => {
+                    if !f.may_yield {
+                        return Err(fail(pc, "Suspend in a function that cannot yield".into()));
+                    }
+                    prim(a, 1)?;
+                    match c as u8 {
+                        susp::TIME | susp::FRAMES => prim(b, 1)?,
+                        susp::YIELD | susp::JOIN_RACE | susp::JOIN_ALL => {}
+                        _ => return Err(fail(pc, "Suspend: unknown kind".into())),
+                    }
+                }
+                Op::Spawn => {
+                    if !f.may_yield {
+                        return Err(fail(pc, "Spawn in a function that cannot yield".into()));
+                    }
+                    rc(a)?;
+                }
                 Op::Panic => rc(a)?,
                 Op::LoadI => prim(a, 1)?,
                 Op::LoadK => {
@@ -177,6 +194,12 @@ pub fn verify(p: &Program) -> Result<(), VerifyError> {
                         return Err(fail(pc, "Call: callee index out of range".into()));
                     };
                     prim(a, callee.param_slots.max(callee.ret_slots) as usize)?;
+                    if callee.may_yield && !f.may_yield {
+                        return Err(fail(
+                            pc,
+                            format!("Call: `{}` may yield, `{}` may not", callee.name, f.name),
+                        ));
+                    }
                     if callee.rc_params > RC_OUT {
                         return Err(fail(pc, "Call: too many rc parameters".into()));
                     }

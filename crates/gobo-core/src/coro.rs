@@ -1,0 +1,284 @@
+//! `may_yield`: which functions can suspend (L3).
+//!
+//! A function **may yield** when it is declared `coro`, calls `wait`, `wait_frames`,
+//! `yield_frame`, contains a `race` or `all`, or calls a function that may yield. There is no
+//! `async` colouring: a plain `fn` that waits is simply inferred to be a coroutine. What must
+//! **not** yield is checked here, with the call chain in the message:
+//!
+//! * hooks (`on update`, `on event`, ..) and `system`s run to completion in one VM entry;
+//! * `validate` functions and `@test` functions (a test may be `@test coro`);
+//! * closures: `wait_until(|| ..)` and `animate(.., |k| ..)` call them every frame, so a closure
+//!   body is plain code. (The branches of a `race` are closures that *are* tasks.)
+use crate::ecs::EcsInfo;
+use crate::hir::*;
+use gobo_syntax::{Diagnostic, Span};
+use std::collections::HashSet;
+
+/// What a function body does that matters here: the first span where it suspends directly, and
+/// the functions it calls (with the span of the call).
+#[derive(Default)]
+struct Facts {
+    direct: Option<(Span, &'static str)>,
+    calls: Vec<(FnId, Span)>,
+}
+
+fn walk(e: &HExpr, f: &mut Facts) {
+    match &e.kind {
+        HKind::Call(Callee::Intrinsic(i), args) => {
+            if i.suspends() && f.direct.is_none() {
+                f.direct = Some((
+                    e.span,
+                    match i {
+                        Intrinsic::Wait => "wait",
+                        Intrinsic::WaitFrames => "wait_frames",
+                        _ => "yield_frame",
+                    },
+                ));
+            }
+            for a in args {
+                walk(&a.expr, f);
+            }
+        }
+        HKind::Call(Callee::Fn(id), args) => {
+            f.calls.push((*id, e.span));
+            for a in args {
+                walk(&a.expr, f);
+            }
+        }
+        HKind::Concurrent { branches, .. } => {
+            if f.direct.is_none() {
+                f.direct = Some((e.span, "race/all"));
+            }
+            // the branches are separate functions (closures): their captures are evaluated here
+            for b in branches {
+                each_child(b, &mut |c| walk(c, f));
+            }
+        }
+        _ => each_child(e, &mut |c| walk(c, f)),
+    }
+}
+
+/// Call `f` on every direct sub-expression of `e` (the shapes the checker produces).
+fn each_child(e: &HExpr, f: &mut dyn FnMut(&HExpr)) {
+    match &e.kind {
+        HKind::Int(_)
+        | HKind::Float(_)
+        | HKind::Bool(_)
+        | HKind::Unit
+        | HKind::Local(_)
+        | HKind::Str(_)
+        | HKind::None
+        | HKind::Break
+        | HKind::Continue
+        | HKind::SetNew
+        | HKind::Fail(_)
+        | HKind::Error => {}
+        HKind::Field(b, _)
+        | HKind::HField { base: b, .. }
+        | HKind::Some(b)
+        | HKind::IsSome(b)
+        | HKind::Unwrap(b)
+        | HKind::ToStr(b)
+        | HKind::Comp(b, _)
+        | HKind::Unary(_, b)
+        | HKind::Cast(b)
+        | HKind::ListLen(b)
+        | HKind::StrLen(b)
+        | HKind::MapLen(b)
+        | HKind::MapKeys(b)
+        | HKind::MapValues(b)
+        | HKind::Panic(b) => f(b),
+        HKind::Coalesce(a, b)
+        | HKind::Binary(_, a, b)
+        | HKind::Index(a, b)
+        | HKind::MapGet(a, b)
+        | HKind::MapHas(a, b) => {
+            f(a);
+            f(b);
+        }
+        HKind::IfLet {
+            scrut, then, els, ..
+        } => {
+            f(scrut);
+            f(then);
+            if let Some(x) = els {
+                f(x);
+            }
+        }
+        HKind::Call(_, args) => args.iter().for_each(|a| f(&a.expr)),
+        HKind::If(c, t, e2) => {
+            f(c);
+            f(t);
+            if let Some(x) = e2 {
+                f(x);
+            }
+        }
+        HKind::While(c, b, s) => {
+            f(c);
+            f(b);
+            if let Some(x) = s {
+                f(x);
+            }
+        }
+        HKind::Block(stmts, tail) => {
+            for s in stmts {
+                match s {
+                    HStmt::Let(_, x) | HStmt::Expr(x) => f(x),
+                }
+            }
+            if let Some(t) = tail {
+                f(t);
+            }
+        }
+        HKind::Return(v) => {
+            if let Some(x) = v {
+                f(x);
+            }
+        }
+        HKind::Assign(p, v) => {
+            place_children(p, f);
+            f(v);
+        }
+        HKind::StructLit(_, fields) => fields.iter().for_each(|(_, x)| f(x)),
+        HKind::List(xs) => xs.iter().for_each(f),
+        HKind::ListPush(p, v) => {
+            place_children(p, f);
+            f(v);
+        }
+        HKind::Match { scrut, arms } => {
+            f(scrut);
+            for a in arms {
+                if let Some(g) = &a.guard {
+                    f(g);
+                }
+                f(&a.body);
+            }
+        }
+        HKind::EnumNew { fields, .. } => fields.iter().for_each(|(_, x)| f(x)),
+        HKind::Closure { caps, .. } => caps.iter().for_each(|(_, _, x)| f(x)),
+        HKind::CallClosure(c, args) => {
+            f(c);
+            args.iter().for_each(f);
+        }
+        HKind::Concurrent { branches, .. } => branches.iter().for_each(f),
+        HKind::MapLit(entries) => entries.iter().for_each(|(k, v)| {
+            f(k);
+            f(v);
+        }),
+        HKind::MapInsert(p, k, v) => {
+            place_children(p, f);
+            f(k);
+            if let Some(x) = v {
+                f(x);
+            }
+        }
+        HKind::MapRemove(p, k) => {
+            place_children(p, f);
+            f(k);
+        }
+    }
+}
+
+fn place_children(p: &Place, f: &mut dyn FnMut(&HExpr)) {
+    for s in &p.steps {
+        if let Step::Index(i, _) = s {
+            f(i);
+        }
+    }
+}
+
+/// Infer `may_yield` for every function and report the ones that must not yield.
+pub fn analyze(hir: &mut Hir, info: &EcsInfo) -> Vec<Diagnostic> {
+    let n = hir.fns.len();
+    let facts: Vec<Facts> = hir
+        .fns
+        .iter()
+        .map(|f| {
+            let mut x = Facts::default();
+            walk(&f.body, &mut x);
+            x
+        })
+        .collect();
+    let mut yields: Vec<bool> = hir.fns.iter().map(|f| f.coro).collect();
+    for (i, x) in facts.iter().enumerate() {
+        if x.direct.is_some() {
+            yields[i] = true;
+        }
+    }
+    // a function that calls one that may yield may yield; iterate to the fixed point
+    loop {
+        let mut changed = false;
+        for i in 0..n {
+            if !yields[i]
+                && facts[i]
+                    .calls
+                    .iter()
+                    .any(|(c, _)| yields.get(*c as usize).copied().unwrap_or(false))
+            {
+                yields[i] = true;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    // what must not yield, and what to call it in the message
+    let mut hook_names: HashSet<&str> = HashSet::new();
+    for b in &info.behaviours {
+        for h in &b.hooks {
+            hook_names.insert(h.func.as_str());
+        }
+    }
+    let system_names: HashSet<&str> = info.systems.iter().map(|s| s.name.as_str()).collect();
+    let mut diags = Vec::new();
+    for (i, f) in hir.fns.iter().enumerate() {
+        if !yields[i] || f.branch {
+            continue;
+        }
+        let what = if hook_names.contains(f.name.as_str()) {
+            let hook = f.name.rsplit("::").next().unwrap_or(&f.name);
+            let hook = hook.split('$').next().unwrap_or(hook);
+            Some(format!("`{}`", hook.replacen("on_", "on ", 1)))
+        } else if system_names.contains(f.name.as_str()) {
+            Some(format!("the system `{}`", f.name))
+        } else if f.validate_of.is_some() {
+            Some("a `validate` function".to_string())
+        } else if f.attrs.test && !f.coro {
+            Some("a `@test` function".to_string())
+        } else if f.closure_sig.is_some() {
+            Some("a closure".to_string())
+        } else {
+            None
+        };
+        let Some(what) = what else { continue };
+        // the first reason: a direct suspension, or a call to a function that may yield
+        let (span, culprit) = match facts[i].direct {
+            Some((s, name)) => (s, format!("`{name}` suspends")),
+            None => {
+                let (c, s) = facts[i]
+                    .calls
+                    .iter()
+                    .find(|(c, _)| yields.get(*c as usize).copied().unwrap_or(false))
+                    .copied()
+                    .unwrap_or((0, f.span));
+                let cname = hir.fns.get(c as usize).map_or("?", |g| g.name.as_str());
+                let cname = cname.rsplit("::").next().unwrap_or(cname);
+                (s, format!("`{cname}` can suspend"))
+            }
+        };
+        let help = if f.closure_sig.is_some() {
+            "a closure body is plain code (it runs every time it is called); put the waiting in the coroutine that calls it"
+        } else {
+            "hooks run to completion in one frame: start a coroutine instead (`coro run()` runs after `on start` and may `wait`)"
+        };
+        diags.push(
+            Diagnostic::error("E0230", format!("{what} cannot wait: {culprit}"), span)
+                .with_help(help),
+        );
+    }
+    for (f, y) in hir.fns.iter_mut().zip(yields) {
+        f.may_yield = y;
+    }
+    diags
+}
