@@ -37,7 +37,7 @@ const SNIPPETS: &[&str] = &[
     "fn f() { }",
     "fn g(x: int) -> int { x }",
     "struct S { a: int }",
-    "behaviour B { }",
+    "use ecs::behaviour\n\n@behaviour\nstruct B { }",
     "@export ",
     "@reload(finish) ",
     "let x = 1",

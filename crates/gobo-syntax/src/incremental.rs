@@ -313,7 +313,7 @@ pub fn reparse(old: &Parsed, new_src: &str, interface: bool) -> (Parsed, Reparse
         let tree = old
             .tree
             .spliced(new_src, (i0, i1), &mini, (c0, c1), region_start, delta);
-        let parsed = crate::finish(tree, diags, lexer_count, marks);
+        let parsed = crate::finish(tree, diags, lexer_count, marks, interface);
         Ok((
             parsed,
             ReparseInfo {

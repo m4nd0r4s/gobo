@@ -74,7 +74,13 @@ fn parse_module_with(src: &str, interface: bool) -> Parsed {
     let mut builder = green::GreenBuilder::new(src);
     parse.build(src, &mut builder);
     let tree = builder.finish();
-    finish(tree, parse.diagnostics, parse.lexer_diags, parse.item_marks)
+    finish(
+        tree,
+        parse.diagnostics,
+        parse.lexer_diags,
+        parse.item_marks,
+        interface,
+    )
 }
 
 /// Lower a tree and merge the diagnostics: shared by the full and the incremental parse.
@@ -83,9 +89,10 @@ pub(crate) fn finish(
     parse_diagnostics: Vec<Diagnostic>,
     lexer_diagnostics: usize,
     item_marks: Vec<usize>,
+    interface: bool,
 ) -> Parsed {
     let mut diagnostics = parse_diagnostics.clone();
-    let module = lower::lower(&tree, &mut diagnostics);
+    let module = lower::lower(&tree, &mut diagnostics, interface);
     diagnostics.sort_by_key(|d| d.span.start);
     Parsed {
         tree,

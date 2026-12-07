@@ -1,7 +1,9 @@
 // L3 syntax: coroutines, race and all, waits, and the typed accessors.
-component Health { hp: float = 100.0 }
-resource Score { points: int = 0 }
-message Beat { n: int }
+use ecs::{res, set_res, send, component, resource, message, behaviour, on}
+use time::{wait, wait_frames, yield_frame, next_frame, wait_until, tween, tween_from}
+@component struct Health { hp: float = 100.0 }
+@resource struct Score { points: int = 0 }
+@message struct Beat { n: int }
 
 fn pause() { wait(0.25) }
 coro fn blink(times: int) {
@@ -14,18 +16,21 @@ coro fn blink(times: int) {
     }
 }
 
-behaviour Guard requires Transform {
+@behaviour(requires: [Transform])
+struct Guard {
     export speed: float = 3.0
     var player: Entity
     var n: int = 0
     var width: float = 1.0
+}
 
+impl Guard {
     fn sees(self) -> bool {
         if let Some(t) = player.get<Transform>() { length(t.translation - self.entity.pos) < 5.0 } else { false }
     }
 
     @reload(restart)
-    coro run() {
+    @on(run) coro run(var self) {
         loop {
             race {
                 patrol()

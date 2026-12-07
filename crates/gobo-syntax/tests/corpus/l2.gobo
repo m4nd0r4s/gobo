@@ -1,4 +1,5 @@
 use math
+use ecs::{query, removed, send, component, message, event, system, behaviour, on}
 // L2 syntax: loops and destructuring (gobo-i2v.35).
 fn next(i: int) -> int? { if i < 5 { Some(i * 10) } else { none } }
 
@@ -21,31 +22,34 @@ fn loops(n: int) -> int {
 }
 
 // L2 syntax: the ECS vocabulary.
-component Health { max: float = 100.0, current: float = 100.0 }
-component Regen { per_second: float = 2.0 }
-event Interacted { by: Entity }
-message Collected { value: int }
+@component struct Health { max: float = 100.0, current: float = 100.0 }
+@component struct Regen { per_second: float = 2.0 }
+@event struct Interacted { by: Entity }
+@message struct Collected { value: int }
 
 /// A hinged door.
 @after(Mover)
-behaviour Door requires Transform, Health {
+@behaviour(requires: [Transform, Health])
+struct Door {
     @group("Motion") @range(0, 180) export open_angle: float = 90.0
     var openness: float = 0.0
     var cooldown: Timer = Timer { duration: 0.5, repeating: true }
+}
 
-    on start() { openness = 0.25 }
-    on update(dt: float) {
+impl Door {
+    @on(start) fn start(var self) { openness = 0.25 }
+    @on(update) fn update(var self, dt: float) {
         cooldown.tick(dt)
         openness ?= math::approach(openness, 1.0, dt)
         self.entity.rotation = Quat { x: 0.0, y: openness, z: 0.0, w: 1.0 }
     }
-    on event(e: Interacted) { send(Collected { value: 1 }) }
-    on change(h: Health, of: owner) { openness = h.current }
+    @on(event) fn event(var self, e: Interacted) { send(Collected { value: 1 }) }
+    @on(change) fn change(var self, h: Health, of: owner) { openness = h.current }
     fn open(var self) { openness = 1.0 }
 }
 
 @schedule(Update) @after(regenerate)
-system regenerate(dt: float) {
+@system fn regenerate(dt: float) {
     for (var health, regen) in query<mut Health, Regen>(without: Regen, changed: Health) {
         health.current = math::min(health.max, health.current + regen.per_second * dt)
     }

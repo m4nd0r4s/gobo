@@ -177,6 +177,8 @@ pub struct TestDecl {
 pub struct Attr {
     pub name: Ident,
     pub args: Vec<Expr>,
+    /// `label:` of each argument (`@behaviour(requires: Transform, Pad)`), if written.
+    pub labels: Vec<Option<String>>,
     pub span: Span,
     /// The attribute as written, e.g. `@range(0, 180)`.
     pub text: String,

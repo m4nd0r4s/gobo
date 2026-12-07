@@ -440,7 +440,7 @@ impl<'a> Parser<'a> {
                 self.error_here("E0017", "expected an attribute name after `@`".into());
             }
             if self.at(K::LParen) && !self.nl_before() {
-                self.arg_list();
+                self.arg_list(true);
             }
             self.finish();
         }
@@ -593,6 +593,8 @@ impl<'a> Parser<'a> {
         if !self.eat(K::ExportKw) {
             self.eat(K::VarKw);
         }
+        // `export @range(0, 1) name: T`: attributes may also follow the modifier
+        self.attrs();
         if self.expect(K::Ident, "a field name") && self.expect(K::Colon, "`:` and a type") {
             self.ty();
             if self.at(K::Eq) && !self.nl_before() {
@@ -1249,7 +1251,7 @@ impl<'a> Parser<'a> {
             match op {
                 K::LParen => {
                     self.start_at(cp, K::CallExpr);
-                    self.arg_list();
+                    self.arg_list(false);
                     self.finish();
                     continue;
                 }
@@ -1323,7 +1325,9 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn arg_list(&mut self) {
+    /// `(a, b)`; in an attribute (`labels`) an argument may be written `label: value`
+    /// (`@behaviour(requires: Transform, Pad)`).
+    fn arg_list(&mut self, labels: bool) {
         self.start(K::ArgList);
         self.bump(); // `(`
         let saved = std::mem::replace(&mut self.no_struct, false);
@@ -1331,6 +1335,10 @@ impl<'a> Parser<'a> {
             let before = self.pos;
             self.start(K::Arg);
             self.eat(K::VarKw);
+            if labels && self.at(K::Ident) && self.tok(1).kind == K::Colon {
+                self.bump();
+                self.bump();
+            }
             self.expr(0);
             self.finish();
             if !self.eat(K::Comma) {

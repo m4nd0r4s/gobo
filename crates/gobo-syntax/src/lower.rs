@@ -4,12 +4,21 @@ use crate::ast::*;
 use crate::green::{Node, SyntaxTree};
 use crate::{Diagnostic, Span, SyntaxKind as K};
 
-pub fn lower(tree: &SyntaxTree, diags: &mut Vec<Diagnostic>) -> Module {
+pub fn lower(tree: &SyntaxTree, diags: &mut Vec<Diagnostic>, interface: bool) -> Module {
     let mut cx = Cx { diags, depth: 0 };
     let mut items = Vec::new();
     for n in tree.root().child_nodes() {
         match n.kind() {
-            K::FnDef => items.push(Item::Fn(cx.fn_decl(n))),
+            K::FnDef => {
+                let mut f = cx.fn_decl(n);
+                // `@system fn name(..)` (L4f): the host module `ecs` declares the attribute
+                if !interface && take_attr(&mut f.attrs, "system").is_some() {
+                    items.push(Item::System(f));
+                } else {
+                    items.push(Item::Fn(f));
+                }
+            }
+            K::StructDef if !interface => items.push(cx.struct_item(n)),
             K::StructDef => items.push(Item::Struct(cx.struct_decl(n, false))),
             K::DataDef => items.push(Item::Struct(cx.struct_decl(n, true))),
             K::EcsTypeDef => items.push(Item::Ecs(cx.ecs_decl(n))),
@@ -155,7 +164,72 @@ pub fn lower(tree: &SyntaxTree, diags: &mut Vec<Diagnostic>) -> Module {
             _ => {}
         }
     }
+    if !interface {
+        merge_behaviour_impls(&mut items);
+    }
     Module { items }
+}
+
+/// `impl Door { @on(update) fn update(var self, dt: float) { .. } fn helper(self) { .. } }` for a
+/// `@behaviour struct Door` is the behaviour's body: `@on(kind)` methods are its hooks, the others
+/// its helper functions (and coroutines). The impl item goes away.
+fn merge_behaviour_impls(items: &mut Vec<Item>) {
+    let mut i = 0;
+    while i < items.len() {
+        let target = match &items[i] {
+            Item::Impl(im) if im.trait_name.is_none() => match &im.ty.kind {
+                TypeKind::Named(n) => Some(n.clone()),
+                _ => None,
+            },
+            _ => None,
+        };
+        let pos = target.and_then(|n| {
+            items
+                .iter()
+                .position(|x| matches!(x, Item::Behaviour(b) if b.name.name == n))
+        });
+        let Some(bi) = pos else {
+            i += 1;
+            continue;
+        };
+        let Item::Impl(im) = items.remove(i) else {
+            unreachable!()
+        };
+        let bi = if bi > i { bi - 1 } else { bi };
+        let Item::Behaviour(b) = &mut items[bi] else {
+            unreachable!()
+        };
+        for mut f in im.methods {
+            if let Some(on) = take_attr(&mut f.attrs, "on") {
+                let name = match on.args.first().map(|e| &e.kind) {
+                    Some(ExprKind::Path(p)) => Ident {
+                        name: p.clone(),
+                        span: on.args[0].span,
+                    },
+                    _ => on.name.clone(),
+                };
+                if f.coro || name.name == "run" {
+                    // the main coroutine: no `self` parameter, the fields are bare names
+                    f.params.retain(|p| p.name.name != "self");
+                    b.fns.push(f);
+                } else {
+                    b.hooks.push(HookDecl {
+                        name,
+                        params: f.params,
+                        body: f.body,
+                        attrs: f.attrs,
+                        doc: f.doc,
+                        span: f.span,
+                    });
+                }
+            } else {
+                if f.coro {
+                    f.params.retain(|p| p.name.name != "self");
+                }
+                b.fns.push(f);
+            }
+        }
+    }
 }
 
 struct Cx<'d> {
@@ -203,7 +277,83 @@ fn ident_nth(n: Node<'_>, k: usize) -> Ident {
     }
 }
 
+/// Removes and returns the attribute called `name`.
+fn take_attr(attrs: &mut Vec<Attr>, name: &str) -> Option<Attr> {
+    let i = attrs.iter().position(|a| a.name.name == name)?;
+    Some(attrs.remove(i))
+}
+
+/// The `Ident`s of the arguments of `@behaviour(requires: A, B)` after the `requires:` label.
+fn requires_of(a: &Attr) -> Vec<Ident> {
+    let mut out = Vec::new();
+    let mut on = false;
+    for (i, e) in a.args.iter().enumerate() {
+        match a.labels.get(i).and_then(|l| l.as_deref()) {
+            Some("requires") => on = true,
+            Some(_) => on = false,
+            None => {}
+        }
+        if !on {
+            continue;
+        }
+        match &e.kind {
+            ExprKind::Path(p) => out.push(Ident {
+                name: p.clone(),
+                span: e.span,
+            }),
+            ExprKind::List(xs) => {
+                for x in xs {
+                    if let ExprKind::Path(p) = &x.kind {
+                        out.push(Ident {
+                            name: p.clone(),
+                            span: x.span,
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 impl Cx<'_> {
+    /// A struct of a script: `@component struct`, `@resource struct`, `@event struct`,
+    /// `@message struct` and `@behaviour(requires: ..) struct` are the ECS items of the host module
+    /// `ecs` (L4f); any other struct stays one.
+    fn struct_item(&mut self, n: Node<'_>) -> Item {
+        let mut decl = self.struct_decl(n, false);
+        for (name, kind) in [
+            ("component", EcsKind::Component),
+            ("event", EcsKind::Event),
+            ("message", EcsKind::Message),
+            ("resource", EcsKind::Resource),
+        ] {
+            if take_attr(&mut decl.attrs, name).is_some() {
+                return Item::Ecs(EcsDecl { kind, decl });
+            }
+        }
+        // the `@behaviour` attribute stays on the declaration (the checker's fix-its edit it)
+        if let Some(b) = decl
+            .attrs
+            .iter()
+            .find(|a| a.name.name == "behaviour")
+            .cloned()
+        {
+            return Item::Behaviour(BehaviourDecl {
+                name: decl.name,
+                requires: requires_of(&b),
+                fields: decl.fields,
+                hooks: Vec::new(),
+                fns: Vec::new(),
+                attrs: decl.attrs,
+                doc: decl.doc,
+                span: decl.span,
+            });
+        }
+        Item::Struct(decl)
+    }
+
     fn ecs_decl(&mut self, n: Node<'_>) -> EcsDecl {
         let kind = match n.child_token(K::Ident).map(|t| t.text()) {
             Some("event") => EcsKind::Event,
@@ -354,14 +504,23 @@ impl Cx<'_> {
                 let name = a
                     .child_tokens()
                     .find(|t| t.kind() == K::Ident || t.kind().is_keyword())?;
+                let mut labels = Vec::new();
                 let args = a.child_node(K::ArgList).map_or_else(Vec::new, |al| {
                     al.child_nodes()
                         .filter(|x| x.kind() == K::Arg)
-                        .filter_map(|x| x.child_nodes().next())
-                        .map(|e| self.expr(e))
+                        .filter_map(|x| {
+                            let e = x.child_nodes().next()?;
+                            labels.push(
+                                x.child_token(K::Ident)
+                                    .filter(|_| x.child_token(K::Colon).is_some())
+                                    .map(|t| t.text().to_string()),
+                            );
+                            Some(self.expr(e))
+                        })
                         .collect()
                 });
                 Some(Attr {
+                    labels,
                     name: Ident {
                         name: name.text().to_string(),
                         span: name.span(),
