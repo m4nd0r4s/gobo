@@ -39,7 +39,8 @@ use ty::HostSig;
 /// The standard prelude, written in Gobo and compiled with every module: the `Problem` type and
 /// its constructors (for `validate`), the editor's math and colour structs, and a few numeric
 /// helpers. Its names are reserved. It is the whole of L1's "minimal std".
-pub const PRELUDE: &str = r#"
+pub const PRELUDE: &str = concat!(
+    r#"
 /// What a validator reports: `severity` 0 is a warning, 1 an error; `at` names a field.
 struct Problem { severity: int, message: string, at: string }
 struct Vec2 { x: float, y: float }
@@ -172,101 +173,34 @@ fn math__range(n: int) -> [int] {
     for i in 0..n { out.push(i) }
     out
 }
-/// Apply `f` to every element.
-fn map<T, U>(xs: [T], f: fn(T) -> U) -> [U] {
-    var out: [U] = []
-    for x in xs { out.push(f(x)) }
-    out
-}
-/// The elements for which `keep` holds, in order.
-fn filter<T>(xs: [T], keep: fn(T) -> bool) -> [T] {
-    var out: [T] = []
-    for x in xs { if keep(x) { out.push(x) } }
-    out
-}
-/// Fold from the left: `fold([1, 2, 3], 0, |a, x| a + x)`.
-fn fold<T, A>(xs: [T], init: A, f: fn(A, T) -> A) -> A {
-    var acc = init
-    for x in xs { acc = f(acc, x) }
-    acc
-}
-fn any<T>(xs: [T], pred: fn(T) -> bool) -> bool {
-    for x in xs { if pred(x) { return true } }
-    false
-}
-fn all<T>(xs: [T], pred: fn(T) -> bool) -> bool {
-    for x in xs { if not pred(x) { return false } }
-    true
-}
-fn contains<T: Eq>(xs: [T], needle: T) -> bool {
-    for x in xs { if x == needle { return true } }
-    false
-}
-fn index_of<T: Eq>(xs: [T], needle: T) -> int {
-    var i = 0
-    while i < xs.len() {
-        if xs[i] == needle { return i }
-        i += 1
-    }
-    -1
-}
-fn sum<T: Num>(xs: [T]) -> T {
-    var acc = xs[0]
-    var i = 1
-    while i < xs.len() {
-        acc = acc + xs[i]
-        i += 1
-    }
-    acc
-}
-fn reversed<T>(xs: [T]) -> [T] {
-    var out: [T] = []
-    var i = xs.len() - 1
-    while i >= 0 {
-        out.push(xs[i])
-        i -= 1
-    }
-    out
-}
-/// Sort by a key: insertion sort (stable), enough for editor-sized lists.
-fn sort_by<T, K: Ord>(xs: [T], key: fn(T) -> K) -> [T] {
-    var out: [T] = []
-    for x in xs {
-        out.push(x)
-        var j = out.len() - 1
-        while j > 0 and key(out[j - 1]) > key(out[j]) {
-            let t = out[j]
-            out[j] = out[j - 1]
-            out[j - 1] = t
-            j -= 1
-        }
-    }
-    out
-}
-/// A set of the distinct elements of `xs`, in the order they first appear.
-fn set<T: Hash>(xs: [T]) -> Set<T> {
-    var s: Set<T> = {}
-    for x in xs { s.insert(x) }
-    s
-}
-fn first_where<T>(xs: [T], pred: fn(T) -> bool) -> T? {
-    for x in xs { if pred(x) { return Some(x) } }
-    none
-}
-"#;
+"#,
+    include_str!("prelude_methods.gobo")
+);
 
 /// The prelude's items followed by the user's, and how many items the prelude contributes.
 pub(crate) fn with_prelude(user: &gobo_syntax::ast::Module) -> (gobo_syntax::ast::Module, usize) {
-    static PRELUDE_AST: std::sync::OnceLock<gobo_syntax::ast::Module> = std::sync::OnceLock::new();
-    let p = PRELUDE_AST.get_or_init(|| {
+    // what every compile needs: the structs, enums and plain functions. The generic functions and the
+    // `impl` blocks (the methods of lists, strings, options and the math types) are instantiated from a
+    // static table where they are called (`check::generic::prelude_generics`), so they are not cloned.
+    static ITEMS: std::sync::OnceLock<Vec<gobo_syntax::ast::Item>> = std::sync::OnceLock::new();
+    let p = ITEMS.get_or_init(|| {
         let parsed = gobo_syntax::parse_module(PRELUDE);
         assert!(
             parsed.diagnostics.is_empty(),
             "the prelude must parse cleanly"
         );
-        parsed.module
+        parsed
+            .module
+            .items
+            .into_iter()
+            .filter(|it| match it {
+                gobo_syntax::ast::Item::Impl(_) => false,
+                gobo_syntax::ast::Item::Fn(f) => f.generics.is_empty(),
+                _ => true,
+            })
+            .collect()
     });
-    let mut items = p.items.clone();
+    let mut items = p.clone();
     let n = items.len();
     items.extend(user.items.iter().cloned());
     (gobo_syntax::ast::Module { items }, n)

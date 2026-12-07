@@ -140,8 +140,8 @@ fn each_child(e: &HExpr, f: &mut dyn FnMut(&HExpr)) {
             f(v);
         }
         HKind::StructLit(_, fields) => fields.iter().for_each(|(_, x)| f(x)),
-        HKind::List(xs) => xs.iter().for_each(f),
-        HKind::ListPush(p, v) => {
+        HKind::List(xs) | HKind::StrOp(_, xs) => xs.iter().for_each(f),
+        HKind::ListPush(p, v) | HKind::ListTrunc(p, v) => {
             place_children(p, f);
             f(v);
         }

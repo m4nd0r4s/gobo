@@ -1,0 +1,456 @@
+
+// ---- methods of the built-in types (L4h): real `impl` blocks, written in Gobo ----------------------
+//
+// `xs.map(f)` is `[]::map(xs, f)`: the key of an `impl` on a built-in type is `[]` (lists), `?` (options)
+// or the type's name. The methods that change a list in place (`push`, `pop`, `insert`, `remove`, `clear`,
+// `truncate`, `sort`, `sort_by`, `reverse`) are built into the checker (they need a `var` receiver and
+// work on the list itself, which a `var` parameter of a heap value cannot yet); everything below
+// returns a new value.
+impl<T> [T] {
+    /// Apply `f` to every element: `[1, 2].map(|x| x * 2)` is `[2, 4]`.
+    fn map<U>(self, f: fn(T) -> U) -> [U] {
+        var out: [U] = []
+        for x in self { out.push(f(x)) }
+        out
+    }
+    /// The elements for which `keep` holds, in order.
+    fn filter(self, keep: fn(T) -> bool) -> [T] {
+        var out: [T] = []
+        for x in self { if keep(x) { out.push(x) } }
+        out
+    }
+    /// Fold from the left: `[1, 2, 3].fold(0, |a, x| a + x)`.
+    fn fold<A>(self, init: A, f: fn(A, T) -> A) -> A {
+        var acc = init
+        for x in self { acc = f(acc, x) }
+        acc
+    }
+    /// Does `pred` hold for some element?
+    fn any(self, pred: fn(T) -> bool) -> bool {
+        for x in self { if pred(x) { return true } }
+        false
+    }
+    /// Does `pred` hold for every element?
+    fn all(self, pred: fn(T) -> bool) -> bool {
+        for x in self { if not pred(x) { return false } }
+        true
+    }
+    /// The first element for which `pred` holds, or `none`.
+    fn first_where(self, pred: fn(T) -> bool) -> T? {
+        for x in self { if pred(x) { return Some(x) } }
+        none
+    }
+    /// The first element, or `none` for an empty list.
+    fn first(self) -> T? { if self.len() == 0 { none } else { Some(self[0]) } }
+    /// The last element, or `none` for an empty list.
+    fn last(self) -> T? { if self.len() == 0 { none } else { Some(self[self.len() - 1]) } }
+    /// Is the list empty?
+    fn is_empty(self) -> bool { self.len() == 0 }
+    /// The elements `lo..hi` (the bounds are clamped to the list: `xs.slice(1, 3)` or `xs[1..3]`).
+    fn slice(self, lo: int, hi: int) -> [T] {
+        var out: [T] = []
+        var i = math::max(lo, 0)
+        let end = math::min(hi, self.len())
+        while i < end {
+            out.push(self[i])
+            i += 1
+        }
+        out
+    }
+    /// The list with its elements in the opposite order (`xs.reverse()` does it in place).
+    fn reversed(self) -> [T] {
+        var out: [T] = []
+        var i = self.len() - 1
+        while i >= 0 {
+            out.push(self[i])
+            i -= 1
+        }
+        out
+    }
+    /// A copy. Lists are values (`let b = a` copies), so this is only for readability.
+    fn clone(self) -> [T] { self }
+    /// The elements sorted by a key, smallest first; equal keys keep their order (a stable merge sort,
+    /// the key is computed once per element). `xs.sort_by(key)` sorts in place.
+    fn sorted_by<K: Ord>(self, key: fn(T) -> K) -> [T] {
+        let n = self.len()
+        if n < 2 { return self }
+        var keys: [K] = []
+        for x in self { keys.push(key(x)) }
+        var src: [int] = math::range(n)
+        var width = 1
+        while width < n {
+            var dst: [int] = []
+            var lo = 0
+            while lo < n {
+                let mid = math::min(lo + width, n)
+                let hi = math::min(lo + 2 * width, n)
+                var a = lo
+                var b = mid
+                while a < mid and b < hi {
+                    if keys[src[b]] < keys[src[a]] {
+                        dst.push(src[b])
+                        b += 1
+                    } else {
+                        dst.push(src[a])
+                        a += 1
+                    }
+                }
+                while a < mid {
+                    dst.push(src[a])
+                    a += 1
+                }
+                while b < hi {
+                    dst.push(src[b])
+                    b += 1
+                }
+                lo += 2 * width
+            }
+            src = dst
+            width *= 2
+        }
+        var out: [T] = []
+        for i in src { out.push(self[i]) }
+        out
+    }
+}
+impl<T: Eq> [T] {
+    /// Is `needle` in the list?
+    fn contains(self, needle: T) -> bool {
+        for x in self { if x == needle { return true } }
+        false
+    }
+    /// The index of the first `needle`, or -1.
+    fn index_of(self, needle: T) -> int {
+        var i = 0
+        while i < self.len() {
+            if self[i] == needle { return i }
+            i += 1
+        }
+        -1
+    }
+}
+impl<T: Ord> [T] {
+    /// The elements sorted, smallest first (`xs.sort()` sorts in place).
+    fn sorted(self) -> [T] { self.sorted_by(|x| x) }
+    /// The smallest element, or `none` for an empty list.
+    fn min(self) -> T? {
+        if self.len() == 0 { return none }
+        var m = self[0]
+        for x in self { if x < m { m = x } }
+        Some(m)
+    }
+    /// The largest element, or `none` for an empty list.
+    fn max(self) -> T? {
+        if self.len() == 0 { return none }
+        var m = self[0]
+        for x in self { if x > m { m = x } }
+        Some(m)
+    }
+}
+impl<T: Num> [T] {
+    /// The sum of the elements: `0` (or `0.0`) for an empty list.
+    fn sum(self) -> T {
+        var acc: T = 0
+        for x in self { acc = acc + x }
+        acc
+    }
+}
+impl<T: Hash> [T] {
+    /// A set of the distinct elements, in the order they first appear.
+    fn set(self) -> Set<T> {
+        var s: Set<T> = {}
+        for x in self { s.insert(x) }
+        s
+    }
+}
+impl [string] {
+    /// The strings joined with `sep` between them: `["a", "b"].join(", ")` is `"a, b"`.
+    fn join(self, sep: string) -> string {
+        var out = ""
+        var first = true
+        for s in self {
+            if not first { out = out + sep }
+            out = out + s
+            first = false
+        }
+        out
+    }
+}
+impl<T> T? {
+    /// The value, or `default` for `none` (`opt ?? default` is the same).
+    fn unwrap_or(self, default: T) -> T { self ?? default }
+    /// Apply `f` to the value of a `Some`.
+    fn map<U>(self, f: fn(T) -> U) -> U? {
+        if let Some(x) = self { Some(f(x)) } else { none }
+    }
+    /// Apply `f`, which itself may give `none`, to the value of a `Some`.
+    fn and_then<U>(self, f: fn(T) -> U?) -> U? {
+        if let Some(x) = self { f(x) } else { none }
+    }
+    /// `Ok(value)` for a `Some`, `Err(err)` for `none`.
+    fn ok_or<E>(self, err: E) -> Result<T, E> {
+        if let Some(x) = self { Ok(x) } else { Err(err) }
+    }
+}
+// ---- strings. A string is UTF-8 text: `len()` and every index are in BYTES; `slice` never splits a character.
+impl string {
+    /// Does the text contain `needle`? `"abc".contains("b")` is true.
+    fn contains(self, needle: string) -> bool { str__find(self, needle) >= 0 }
+    /// Does the text start with `prefix`?
+    fn starts_with(self, prefix: string) -> bool { str__find(self, prefix) == 0 }
+    /// Does the text end with `suffix`?
+    fn ends_with(self, suffix: string) -> bool {
+        let at = self.len() - suffix.len()
+        at >= 0 and str__slice(self, at, self.len()) == suffix
+    }
+    /// The byte index of the first `needle`, or -1.
+    fn index_of(self, needle: string) -> int { str__find(self, needle) }
+    /// Is the text empty?
+    fn is_empty(self) -> bool { self.len() == 0 }
+    /// The bytes `lo..hi` as text (clamped to the string; a character is never cut in half).
+    fn slice(self, lo: int, hi: int) -> string { str__slice(self, lo, hi) }
+    /// Without the whitespace at both ends.
+    fn trim(self) -> string { str__trim(self) }
+    /// Without the whitespace at the start.
+    fn trim_start(self) -> string { str__trim_start(self) }
+    /// Without the whitespace at the end.
+    fn trim_end(self) -> string { str__trim_end(self) }
+    /// In upper case.
+    fn upper(self) -> string { str__upper(self) }
+    /// In lower case.
+    fn lower(self) -> string { str__lower(self) }
+    /// The pieces between the occurrences of `sep`: `"a,b".split(",")` is `["a", "b"]`; an empty `sep` gives the whole text.
+    fn split(self, sep: string) -> [string] {
+        var out: [string] = []
+        if sep.len() == 0 {
+            out.push(self)
+            return out
+        }
+        var rest = self
+        while true {
+            let i = str__find(rest, sep)
+            if i < 0 { break }
+            out.push(str__slice(rest, 0, i))
+            rest = str__slice(rest, i + sep.len(), rest.len())
+        }
+        out.push(rest)
+        out
+    }
+    /// Every occurrence of `from` replaced by `to`.
+    fn replace(self, from: string, to: string) -> string {
+        if from.len() == 0 { return self }
+        var out = ""
+        var rest = self
+        while true {
+            let i = str__find(rest, from)
+            if i < 0 { break }
+            out = out + str__slice(rest, 0, i) + to
+            rest = str__slice(rest, i + from.len(), rest.len())
+        }
+        out + rest
+    }
+    /// The text `n` times in a row.
+    fn repeat(self, n: int) -> string {
+        var out = ""
+        var i = 0
+        while i < n {
+            out = out + self
+            i += 1
+        }
+        out
+    }
+    /// The characters, each as a one-character string: `"añ".chars()` is `["a", "ñ"]`.
+    fn chars(self) -> [string] {
+        var out: [string] = []
+        var i = 0
+        let n = self.len()
+        while i < n {
+            let b = str__byte(self, i)
+            let w = if b >= 240 { 4 } else if b >= 224 { 3 } else if b >= 192 { 2 } else { 1 }
+            out.push(str__slice(self, i, i + w))
+            i += w
+        }
+        out
+    }
+    /// The int the text spells (`"-12"`), or `none`.
+    fn parse_int(self) -> int? {
+        if str__parse_ok_int(self) { Some(str__parse_int(self)) } else { none }
+    }
+    /// The float the text spells (`"2.5"`, `"1e3"`), or `none`.
+    fn parse_float(self) -> float? {
+        if str__parse_ok_float(self) { Some(str__parse_float(self)) } else { none }
+    }
+    /// The text itself (so that `x.to_string()` reads the same for every type).
+    fn to_string(self) -> string { self }
+}
+impl int {
+    /// The text of the number: `42.to_string()` is `"42"`.
+    fn to_string(self) -> string { "{self}" }
+}
+impl float {
+    /// The text of the number: `1.5.to_string()` is `"1.5"`.
+    fn to_string(self) -> string { "{self}" }
+}
+impl bool {
+    /// `"true"` or `"false"`.
+    fn to_string(self) -> string { "{self}" }
+}
+// ---- what `"{x}"` shows for the compound types (see check/fmt.rs): generic, so every element is shown the same way
+fn fmt__list<T>(xs: [T]) -> string {
+    var out = "["
+    var first = true
+    for x in xs {
+        if not first { out = out + ", " }
+        out = out + "{x}"
+        first = false
+    }
+    out + "]"
+}
+fn fmt__opt<T>(o: T?) -> string {
+    if let Some(x) = o { "Some({x})" } else { "none" }
+}
+fn fmt__map<K, V>(m: Map<K, V>) -> string {
+    var out = "\{"
+    var first = true
+    for (k, v) in m {
+        if not first { out = out + ", " }
+        out = out + "{k}: {v}"
+        first = false
+    }
+    out + "}"
+}
+fn fmt__set<T>(s: Set<T>) -> string {
+    var out = "\{"
+    var first = true
+    for x in s {
+        if not first { out = out + ", " }
+        out = out + "{x}"
+        first = false
+    }
+    out + "}"
+}
+impl<T> [T] {
+    /// The text `"{xs}"` shows: `[1, 2, 3]`.
+    fn to_string(self) -> string { fmt__list(self) }
+}
+// ---- the math types: `Vec3` is built into the VM (fast paths for `+ - *` and `dot`, `length`); the
+// rest are structs of the prelude. All have literals (`Vec3 { x: 1.0, y: 2.0, z: 0.0 }`), `Type::new` for the
+// positional form, and the methods below.
+impl Vec3 {
+    /// `Vec3(1.0, 2.0, 3.0)`.
+    fn to_string(self) -> string { "Vec3({str__fixed(self.x, -1)}, {str__fixed(self.y, -1)}, {str__fixed(self.z, -1)})" }
+    /// `(0, 0, 0)`.
+    fn zero() -> Vec3 { Vec3::new(0.0, 0.0, 0.0) }
+    /// `(1, 1, 1)`.
+    fn one() -> Vec3 { Vec3::new(1.0, 1.0, 1.0) }
+    /// The squared length: no square root.
+    fn length_squared(self) -> float { self.dot(self) }
+    /// The vector scaled to length 1 (the zero vector stays zero).
+    fn normalize(self) -> Vec3 {
+        let l = self.length()
+        if l > 0.0 { self / l } else { self }
+    }
+    /// The cross product: perpendicular to both.
+    fn cross(self, o: Vec3) -> Vec3 {
+        Vec3::new(self.y * o.z - self.z * o.y, self.z * o.x - self.x * o.z, self.x * o.y - self.y * o.x)
+    }
+    /// The distance between two points.
+    fn distance(self, o: Vec3) -> float { (self - o).length() }
+    /// The point `t` of the way from `self` to `o` (`t` is not limited to 0..1).
+    fn lerp(self, o: Vec3, t: float) -> Vec3 { self + (o - self) * t }
+    /// Swizzle: `v.xy` is `Vec2 { x: v.x, y: v.y }`.
+    fn xy(self) -> Vec2 { Vec2 { x: self.x, y: self.y } }
+    /// Swizzle: `v.xz` is `Vec2 { x: v.x, y: v.z }` (the ground plane of a game with y up).
+    fn xz(self) -> Vec2 { Vec2 { x: self.x, y: self.z } }
+    /// Swizzle: `v.yz`.
+    fn yz(self) -> Vec2 { Vec2 { x: self.y, y: self.z } }
+}
+impl Vec2 {
+    /// `Vec2(1.0, 2.0)`.
+    fn to_string(self) -> string { "Vec2({self.x}, {self.y})" }
+    fn new(x: float, y: float) -> Vec2 { Vec2 { x: x, y: y } }
+    fn zero() -> Vec2 { Vec2 { x: 0.0, y: 0.0 } }
+    fn add(self, o: Vec2) -> Vec2 { Vec2 { x: self.x + o.x, y: self.y + o.y } }
+    fn sub(self, o: Vec2) -> Vec2 { Vec2 { x: self.x - o.x, y: self.y - o.y } }
+    fn scale(self, k: float) -> Vec2 { Vec2 { x: self.x * k, y: self.y * k } }
+    fn dot(self, o: Vec2) -> float { self.x * o.x + self.y * o.y }
+    fn length_squared(self) -> float { self.dot(self) }
+    fn length(self) -> float { math::sqrt(self.dot(self)) }
+    fn normalize(self) -> Vec2 {
+        let l = self.length()
+        if l > 0.0 { self.scale(1.0 / l) } else { self }
+    }
+    fn distance(self, o: Vec2) -> float { self.sub(o).length() }
+    fn lerp(self, o: Vec2, t: float) -> Vec2 { self.add(o.sub(self).scale(t)) }
+    /// `Vec3 { x, y, z }` from this vector and a z.
+    fn extend(self, z: float) -> Vec3 { Vec3::new(self.x, self.y, z) }
+}
+impl Vec4 {
+    /// `Vec4(1.0, 2.0, 3.0, 4.0)`.
+    fn to_string(self) -> string { "Vec4({self.x}, {self.y}, {self.z}, {self.w})" }
+    fn new(x: float, y: float, z: float, w: float) -> Vec4 { Vec4 { x: x, y: y, z: z, w: w } }
+    fn dot(self, o: Vec4) -> float { self.x * o.x + self.y * o.y + self.z * o.z + self.w * o.w }
+    fn length(self) -> float { math::sqrt(self.dot(self)) }
+    fn lerp(self, o: Vec4, t: float) -> Vec4 {
+        Vec4 { x: self.x + (o.x - self.x) * t, y: self.y + (o.y - self.y) * t, z: self.z + (o.z - self.z) * t, w: self.w + (o.w - self.w) * t }
+    }
+    fn xyz(self) -> Vec3 { Vec3::new(self.x, self.y, self.z) }
+}
+impl Quat {
+    /// `Quat(x, y, z, w)`.
+    fn to_string(self) -> string { "Quat({self.x}, {self.y}, {self.z}, {self.w})" }
+    /// No rotation.
+    fn identity() -> Quat { Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 } }
+    /// A turn of `angle` radians around `axis` (it need not be normalized).
+    fn from_axis_angle(axis: Vec3, angle: float) -> Quat {
+        let n = axis.normalize()
+        let s = math::sin(angle * 0.5)
+        Quat { x: n.x * s, y: n.y * s, z: n.z * s, w: math::cos(angle * 0.5) }
+    }
+    fn from_rotation_x(angle: float) -> Quat { Quat { x: math::sin(angle * 0.5), y: 0.0, z: 0.0, w: math::cos(angle * 0.5) } }
+    fn from_rotation_y(angle: float) -> Quat { Quat { x: 0.0, y: math::sin(angle * 0.5), z: 0.0, w: math::cos(angle * 0.5) } }
+    fn from_rotation_z(angle: float) -> Quat { Quat { x: 0.0, y: 0.0, z: math::sin(angle * 0.5), w: math::cos(angle * 0.5) } }
+    /// `self` then `o`... as Bevy: `a.mul(b)` is the rotation `b` followed by `a` (the Hamilton product `a * b`).
+    fn mul(self, o: Quat) -> Quat {
+        Quat {
+            x: self.w * o.x + self.x * o.w + self.y * o.z - self.z * o.y,
+            y: self.w * o.y - self.x * o.z + self.y * o.w + self.z * o.x,
+            z: self.w * o.z + self.x * o.y - self.y * o.x + self.z * o.w,
+            w: self.w * o.w - self.x * o.x - self.y * o.y - self.z * o.z,
+        }
+    }
+    /// The vector `v` turned by this rotation.
+    fn rotate(self, v: Vec3) -> Vec3 {
+        let q = Vec3::new(self.x, self.y, self.z)
+        let t = q.cross(v) * 2.0
+        v + t * self.w + q.cross(t)
+    }
+}
+/// sRGB (0..1, what colour pickers and hex codes show) to linear light (what `Color` stores).
+fn color__linear(c: float) -> float {
+    if c <= 0.04045 { c / 12.92 } else { math::pow((c + 0.055) / 1.055, 2.4) }
+}
+impl Color {
+    /// `Color(r, g, b, a)` in linear light.
+    fn to_string(self) -> string { "Color({self.r}, {self.g}, {self.b}, {self.a})" }
+    /// From linear components (HDR allowed: values above 1).
+    fn linear(r: float, g: float, b: float, a: float) -> Color { Color { r: r, g: g, b: b, a: a } }
+    /// From sRGB components 0..1 (what a colour picker shows): `Color::srgb(0.42, 0.61, 0.23)`.
+    fn srgb(r: float, g: float, b: float) -> Color {
+        Color { r: color__linear(r), g: color__linear(g), b: color__linear(b), a: 1.0 }
+    }
+    /// As `srgb`, with an alpha (alpha is not gamma-encoded).
+    fn srgba(r: float, g: float, b: float, a: float) -> Color {
+        Color { r: color__linear(r), g: color__linear(g), b: color__linear(b), a: a }
+    }
+    /// From a hex code written as an int: `Color::hex(0x6B9B3A)` (the literal `#6B9B3A` is the same colour).
+    fn hex(rgb: int) -> Color {
+        Color::srgb(((rgb / 65536) % 256) as float / 255.0, ((rgb / 256) % 256) as float / 255.0, (rgb % 256) as float / 255.0)
+    }
+    /// The same colour with another alpha.
+    fn with_alpha(self, a: float) -> Color { Color { r: self.r, g: self.g, b: self.b, a: a } }
+    /// A mix of two colours in linear light.
+    fn lerp(self, o: Color, t: float) -> Color {
+        Color { r: self.r + (o.r - self.r) * t, g: self.g + (o.g - self.g) * t, b: self.b + (o.b - self.b) * t, a: self.a + (o.a - self.a) * t }
+    }
+}

@@ -1,5 +1,5 @@
 //! The type checker: AST -> HIR. Local bidirectional inference (an expected type flows down, so
-//! `Vec3(0, 1, 0)` and `let x: float = 2` accept integer literals), no implicit `int`<->`float`
+//! `Vec3::new(0, 1, 0)` and `let x: float = 2` accept integer literals), no implicit `int`<->`float`
 //! conversion otherwise. Errors carry codes (`E01xx`), spans, secondary labels and help text.
 use crate::hir::*;
 use crate::ty::*;
@@ -9,8 +9,11 @@ use std::collections::HashMap;
 
 mod closure;
 mod coll;
+mod fmt;
 mod generic;
+mod listm;
 mod pat;
+use listm::str_builtin;
 
 /// Options of the checker.
 #[derive(Clone, Copy, Debug)]
@@ -393,6 +396,12 @@ impl Checker<'_> {
 
     fn run(&mut self, m: &ast::Module) -> Vec<HirFn> {
         if self.trace.is_some() {
+            // the prelude's generic functions and methods are instantiated from a static table: their
+            // spans are offsets in the prelude, so they are not traced either
+            for f in generic::prelude_generics().values() {
+                let base = f.name.name.rsplit("::").next().unwrap_or(&f.name.name);
+                self.skip.insert((base.to_string(), f.span));
+            }
             // the prelude's and the interface's declarations come before the user's
             let n = self.opts.prelude_items + self.opts.interface_items;
             for it in m.items.iter().take(n) {
@@ -731,26 +740,24 @@ impl Checker<'_> {
         // generic functions are instantiated at their calls
         let mut item_ix = 0usize;
         let prelude_items = self.prelude_fn_items;
-        let mut from_prelude = std::collections::HashSet::new();
         fn_decls.retain(|f| {
             let in_prelude = item_ix < prelude_items;
             item_ix += 1;
             if f.generics.is_empty() {
                 return true;
             }
-            // a module may define a generic function with the name of a prelude one
-            if self.generic_fns.contains_key(&f.name.name)
-                && !(from_prelude.contains(&f.name.name) && !in_prelude)
-            {
+            // the prelude's generic functions are in a static table (`prelude_generics`); a module may
+            // define one with the same name
+            if in_prelude {
+                return false;
+            }
+            if self.generic_fns.contains_key(&f.name.name) {
                 self.diags.push(Diagnostic::error(
                     "E0120",
                     format!("function `{}` is defined twice", f.name.name),
                     f.name.span,
                 ));
             } else {
-                if in_prelude {
-                    from_prelude.insert(f.name.name.clone());
-                }
                 self.generic_fns.insert(f.name.name.clone(), (*f).clone());
             }
             false
@@ -1503,7 +1510,7 @@ impl Checker<'_> {
                     if h.ty != Ty::Error && !Self::is_const(&h) {
                         self.err(
                             Diagnostic::error("E0161", "a default value must be a constant", e.span)
-                                .with_help("use literals, `none`, `Some(..)`, lists, struct literals and `Vec3(..)`"),
+                                .with_help("use literals, `none`, `Some(..)`, lists, struct literals and `Vec3::new(..)`"),
                         );
                     }
                     h
@@ -2401,6 +2408,53 @@ impl Checker<'_> {
                 if matches!(b.ty, Ty::Map(_)) {
                     return self.map_index(b, idx, span);
                 }
+                // `xs[lo..hi]` and `xs[lo..=hi]` are `xs.slice(lo, hi)` (lists and strings)
+                if let ExprKind::Range(lo, hi, inclusive) = &idx.kind {
+                    let hi_expr = if *inclusive {
+                        ast::Expr {
+                            kind: ExprKind::Binary(
+                                BinOp::Add,
+                                hi.clone(),
+                                Box::new(ast::Expr {
+                                    kind: ExprKind::Int(1),
+                                    span: hi.span,
+                                }),
+                            ),
+                            span: hi.span,
+                        }
+                    } else {
+                        (**hi).clone()
+                    };
+                    let (lo, name_span) = ((**lo).clone(), idx.span);
+                    return self.with_temp(b, span, |this, path| {
+                        let call = ast::Expr {
+                            kind: ExprKind::Call {
+                                callee: Box::new(ast::Expr {
+                                    kind: ExprKind::Field(
+                                        Box::new(path.clone()),
+                                        ast::Ident {
+                                            name: "slice".to_string(),
+                                            span: name_span,
+                                        },
+                                    ),
+                                    span,
+                                }),
+                                args: vec![
+                                    ast::Arg {
+                                        var: false,
+                                        expr: lo,
+                                    },
+                                    ast::Arg {
+                                        var: false,
+                                        expr: hi_expr,
+                                    },
+                                ],
+                            },
+                            span,
+                        };
+                        this.expr(&call, None)
+                    });
+                }
                 let i = self.expr(idx, Some(Ty::Int));
                 let i = self.coerce(i, Ty::Int, "index");
                 match b.ty {
@@ -2704,7 +2758,7 @@ impl Checker<'_> {
 
     fn interp(&mut self, parts: &[ast::InterpPart], span: Span) -> HExpr {
         let mut acc: Option<HExpr> = None;
-        for p in parts {
+        for (pi, p) in parts.iter().enumerate() {
             let piece = match p {
                 ast::InterpPart::Text(t) => {
                     let i = self.intern(t);
@@ -2712,27 +2766,13 @@ impl Checker<'_> {
                 }
                 ast::InterpPart::Expr(e) => {
                     let h = self.expr(e, None);
-                    match h.ty {
-                        Ty::Str | Ty::Error => h,
-                        Ty::Int | Ty::Float | Ty::Bool => {
-                            hx(Ty::Str, HKind::ToStr(Box::new(h)), e.span)
-                        }
-                        other => {
-                            let n = self.ty_name(other);
-                            self.err(
-                                Diagnostic::error(
-                                    "E0152",
-                                    format!("cannot interpolate a value of type `{n}`"),
-                                    e.span,
-                                )
-                                .with_help(
-                                    "only `int`, `float`, `bool` and `string` can appear in `{..}`",
-                                ),
-                            );
-                            hx(Ty::Error, HKind::Error, e.span)
-                        }
-                    }
+                    let spec = match parts.get(pi + 1) {
+                        Some(ast::InterpPart::Spec(s, at)) => Some((s.as_str(), *at)),
+                        _ => None,
+                    };
+                    self.display(h, e.span, spec)
                 }
+                ast::InterpPart::Spec(..) => continue,
             };
             acc = Some(match acc {
                 None => piece,
@@ -3480,6 +3520,29 @@ impl Checker<'_> {
                     HKind::Comp(Box::new(b), name.name.as_bytes()[0] - b'x'),
                     span,
                 ),
+                // swizzles: `v.xy` is the `Vec2` of the prelude's `Vec3::xy()`
+                "xy" | "xz" | "yz" => {
+                    let method = name.name.clone();
+                    self.with_temp(b, span, |this, path| {
+                        let call = ast::Expr {
+                            kind: ExprKind::Call {
+                                callee: Box::new(ast::Expr {
+                                    kind: ExprKind::Field(
+                                        Box::new(path.clone()),
+                                        ast::Ident {
+                                            name: method,
+                                            span: name.span,
+                                        },
+                                    ),
+                                    span,
+                                }),
+                                args: vec![],
+                            },
+                            span,
+                        };
+                        this.expr(&call, None)
+                    })
+                }
                 _ => {
                     self.no_field(Ty::Vec3, name);
                     hx(Ty::Error, HKind::Error, span)
@@ -3503,6 +3566,63 @@ impl Checker<'_> {
             && let Some(h) = self.variant_struct_lit(name, fields, span)
         {
             return h;
+        }
+        // `Vec3 { x: 1.0, y: 2.0, z: 0.0 }`: the built-in vector, built like any struct literal
+        if name.name == "Vec3" {
+            let mut parts: [Option<HExpr>; 3] = [None, None, None];
+            for (n, e) in fields {
+                let Some(k) = ["x", "y", "z"].iter().position(|c| *c == n.name) else {
+                    let mut d = Diagnostic::error(
+                        "E0103",
+                        format!("struct `Vec3` has no field `{}`", n.name),
+                        n.span,
+                    )
+                    .with_help("`Vec3` has the fields `x`, `y` and `z`");
+                    if n.name == ".." {
+                        d = Diagnostic::error(
+                            "E0123",
+                            "`Vec3 { .., ..base }` is not supported",
+                            n.span,
+                        )
+                        .with_help("write the three fields, or `Vec3::new(x, y, z)`");
+                    }
+                    self.err(d);
+                    self.expr(e, None);
+                    continue;
+                };
+                if parts[k].is_some() {
+                    self.err(Diagnostic::error(
+                        "E0125",
+                        format!("field `{}` is given twice", n.name),
+                        n.span,
+                    ));
+                }
+                let v = self.expr(e, Some(Ty::Float));
+                parts[k] = Some(self.coerce(v, Ty::Float, "vector component"));
+            }
+            let mut args = Vec::new();
+            for (k, p) in parts.into_iter().enumerate() {
+                match p {
+                    Some(expr) => args.push(HArg {
+                        expr,
+                        writeback: None,
+                    }),
+                    None => {
+                        let c = ["x", "y", "z"][k];
+                        self.err(Diagnostic::error(
+                            "E0129",
+                            format!("missing field `{c}` in the `Vec3` literal"),
+                            span,
+                        ));
+                        return hx(Ty::Error, HKind::Error, span);
+                    }
+                }
+            }
+            return hx(
+                Ty::Vec3,
+                HKind::Call(Callee::Intrinsic(Intrinsic::Vec3New), args),
+                span,
+            );
         }
         let Some(&sid) = self.struct_ids.get(name.name.as_str()).or_else(|| {
             self.struct_ids
@@ -3946,7 +4066,7 @@ impl Checker<'_> {
             }
             return hx(ret, HKind::Call(Callee::Fn(fid), hargs), span);
         }
-        if let Some(decl) = self.generic_fns.get(name).cloned() {
+        if let Some(decl) = self.generic_ref(name).cloned() {
             return self.call_generic(&decl, args, expect, span);
         }
         // host function
@@ -3997,15 +4117,43 @@ impl Checker<'_> {
             let t = self.tab.opt(h.ty);
             return hx(t, HKind::Some(Box::new(h)), span);
         }
+        // the VM's string operations, for the prelude's `impl string`
+        if let Some((tys, ret, f)) = str_builtin(name) {
+            if args.len() != tys.len() {
+                self.arity_error(name, tys.len(), args.len(), span, None);
+                for a in args {
+                    self.expr(&a.expr, None);
+                }
+                return hx(ret, HKind::Error, span);
+            }
+            let hs = self.plain_args(args, tys);
+            return hx(ret, HKind::StrOp(f, hs), span);
+        }
         // intrinsics
         let (tys, ret, which): (&[Ty], Ty, Intrinsic) = match name {
-            "Vec3" => (
+            "Vec3::new" | "vec3__new" => (
                 &[Ty::Float, Ty::Float, Ty::Float],
                 Ty::Vec3,
                 Intrinsic::Vec3New,
             ),
-            "dot" => (&[Ty::Vec3, Ty::Vec3], Ty::Float, Intrinsic::Dot),
-            "length" => (&[Ty::Vec3], Ty::Float, Intrinsic::Length),
+            "Vec3" => {
+                // the positional constructor is `Vec3::new` (a function of the type, like `Timer::once`)
+                let mut d = Diagnostic::error(
+                    "E0113",
+                    "`Vec3(x, y, z)` is now `Vec3::new(x, y, z)`",
+                    name_span,
+                )
+                .with_help("or write the literal `Vec3 { x: 1.0, y: 2.0, z: 0.0 }`; `gobo migrate FILE` rewrites the file");
+                d.fixes.push(gobo_syntax::Fix {
+                    title: "Write `Vec3::new`".into(),
+                    edits: vec![(name_span, "Vec3::new".into())],
+                });
+                self.err(d);
+                for a in args {
+                    self.expr(&a.expr, None);
+                }
+                return hx(Ty::Vec3, HKind::Error, span);
+            }
             "wait" => (&[Ty::Float], Ty::Unit, Intrinsic::Wait),
             "wait_frames" => (&[Ty::Int], Ty::Unit, Intrinsic::WaitFrames),
             "yield_frame" => (&[], Ty::Unit, Intrinsic::YieldFrame),
@@ -4046,9 +4194,7 @@ impl Checker<'_> {
                     )
                     .chain(
                         [
-                            "dot",
-                            "length",
-                            "Vec3",
+                            "Vec3::new",
                             "wait",
                             "wait_frames",
                             "yield_frame",
@@ -4184,6 +4330,9 @@ impl Checker<'_> {
         {
             return self.result_method(b, m, args, span);
         }
+        if let Some(h) = self.list_mutator(&b, base, m, args, span) {
+            return h;
+        }
         if let Some(h) = self.coll_method(&b, base, m, args, span) {
             return h;
         }
@@ -4194,7 +4343,6 @@ impl Checker<'_> {
                 | (Ty::Str, "len")
                 | (Ty::Opt(_), "is_some" | "is_none" | "unwrap")
                 | (Ty::Vec3, "length" | "dot")
-                | (Ty::Float, "sqrt" | "abs" | "min" | "max")
         );
         if b.ty == Ty::Error {
             return hx(Ty::Error, HKind::Error, span);
@@ -4219,15 +4367,22 @@ impl Checker<'_> {
         }
         if !known {
             let n = self.ty_name(b.ty);
-            self.err(Diagnostic::error(
+            let mut d = Diagnostic::error(
                 "E0114",
                 format!("no method `{}` on type `{n}`", m.name),
                 m.span,
-            ));
+            );
+            if matches!(b.ty, Ty::Float | Ty::Int) && matches!(name, "sqrt" | "abs" | "min" | "max")
+            {
+                d = d.with_help(format!(
+                    "numbers have no methods for this: write `math::{name}(x, ..)` after `use math`"
+                ));
+            }
+            self.err(d);
             return hx(Ty::Error, HKind::Error, span);
         }
         let want = match name {
-            "len" | "length" | "sqrt" | "abs" | "is_some" | "is_none" | "unwrap" => 0,
+            "len" | "length" | "is_some" | "is_none" | "unwrap" => 0,
             _ => 1,
         };
         if args.len() != want {
@@ -4274,33 +4429,7 @@ impl Checker<'_> {
                     span,
                 )
             }
-            (Ty::Float, "sqrt" | "abs") => {
-                let i = if name == "sqrt" {
-                    Intrinsic::Sqrt
-                } else {
-                    Intrinsic::Abs
-                };
-                hx(
-                    Ty::Float,
-                    HKind::Call(Callee::Intrinsic(i), vec![arg(b)]),
-                    span,
-                )
-            }
-            _ => {
-                // Float min / max
-                let o = self.expr(&args[0].expr, Some(Ty::Float));
-                let o = self.coerce(o, Ty::Float, "argument");
-                let i = if name == "min" {
-                    Intrinsic::Min
-                } else {
-                    Intrinsic::Max
-                };
-                hx(
-                    Ty::Float,
-                    HKind::Call(Callee::Intrinsic(i), vec![arg(b), arg(o)]),
-                    span,
-                )
-            }
+            _ => unreachable!("checked above"),
         }
     }
 }

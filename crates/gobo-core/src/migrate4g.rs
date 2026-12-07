@@ -99,6 +99,7 @@ pub fn findings_homes(
     let declared = declared_fns(parsed);
     free_calls(root, src, &declared, &mut out);
     renamed_math(root, &mut out);
+    l4h_forms(root, src, parsed, &declared, &mut out);
     for b in crate::ecs_bare::findings(
         &parsed.module,
         0,
@@ -614,10 +615,14 @@ fn free_calls(
                     arg_nodes[1].content_span_text(src).trim()
                 ),
             ),
-            (m, k) if LIST_METHODS.contains(&m) && k >= 1 => (
-                format!("`{m}(xs, ..)` is the method `xs.{m}(..)`"),
-                format!("{}.{m}({})", receiver_text(arg_nodes[0], src), rest(1)),
-            ),
+            (m, k) if LIST_METHODS.contains(&m) && k >= 1 => {
+                // the free `sort_by(xs, key)` returned a new list: that is `sorted_by` (L4h; `sort_by` sorts in place)
+                let to = if m == "sort_by" { "sorted_by" } else { m };
+                (
+                    format!("`{m}(xs, ..)` is the method `xs.{to}(..)`"),
+                    format!("{}.{to}({})", receiver_text(arg_nodes[0], src), rest(1)),
+                )
+            }
             ("range", 1) => (
                 "`range(n)` is `math::range(n)`".to_string(),
                 format!("math::range({})", rest(0)),
@@ -669,6 +674,133 @@ fn renamed_math(root: Node<'_>, out: &mut Vec<Finding>) {
                     edits: vec![(t.span(), (*new).to_string())],
                 });
             }
+        }
+    });
+}
+
+/// L4h: `Vec3(x, y, z)` is `Vec3::new(x, y, z)`; the float methods `x.abs()`, `x.sqrt()`, `a.min(b)`, `a.max(b)` are
+/// the `math::` functions (one spelling: the function, which is generic over ints and floats); `ease::out_back`
+/// is `Ease::OutBack`; `yield_frame()` is `next_frame()`; `.sort_by(key)` used as a value is `.sorted_by(key)`
+/// (it sorts in place now).
+fn l4h_forms(
+    root: Node<'_>,
+    src: &str,
+    parsed: &Parsed,
+    declared: &std::collections::HashSet<String>,
+    out: &mut Vec<Finding>,
+) {
+    // methods the file declares itself: `a.min(b)` may be theirs
+    let mut own: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    for it in &parsed.module.items {
+        if let gobo_syntax::ast::Item::Impl(im) = it {
+            own.extend(im.methods.iter().map(|m| m.name.name.as_str()));
+        }
+    }
+    walk(root, &mut |n| {
+        if n.kind() == K::PathExpr {
+            // `ease::out_back` (not a call callee of something else): the enum variant
+            let toks: Vec<_> = n.child_tokens().filter(|t| !t.kind().is_trivia()).collect();
+            if toks.len() == 3 && toks[0].text() == "ease" && toks[1].kind() == K::ColonColon {
+                let camel: String = toks[2]
+                    .text()
+                    .split('_')
+                    .map(|w| {
+                        let mut c = w.chars();
+                        c.next()
+                            .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
+                            .unwrap_or_default()
+                    })
+                    .collect();
+                out.push(Finding {
+                    span: n.content_span(),
+                    msg: format!("`ease::{}` is `Ease::{camel}`", toks[2].text()),
+                    help: "one spelling: the enum variant (`use math::Ease`)".into(),
+                    edits: vec![(n.content_span(), format!("Ease::{camel}"))],
+                });
+            }
+            return;
+        }
+        if n.kind() != K::CallExpr {
+            return;
+        }
+        let Some(callee) = n.child_nodes().next() else {
+            return;
+        };
+        let args = args_of(n);
+        let arg_nodes: Vec<Node<'_>> = args.iter().filter_map(|a| a.child_nodes().next()).collect();
+        if arg_nodes.len() != args.len() {
+            return;
+        }
+        let whole = n.content_span();
+        match callee.kind() {
+            K::PathExpr => {
+                let ids = ident_text(callee);
+                if ids == ["Vec3"] && args.len() == 3 && !declared.contains("Vec3") {
+                    out.push(Finding {
+                        span: callee.content_span(),
+                        msg: "`Vec3(x, y, z)` is `Vec3::new(x, y, z)`".into(),
+                        help: "the positional constructor is a function of the type, like `Timer::once`; `Vec3 { x: .., y: .., z: .. }` also works".into(),
+                        edits: vec![(callee.content_span(), "Vec3::new".into())],
+                    });
+                }
+                // `dot(a, b)` and `length(v)` are the methods of the vector
+                if (ids == ["dot"] && args.len() == 2 || ids == ["length"] && args.len() == 1)
+                    && !declared.contains(ids[0])
+                {
+                    let rest = if ids[0] == "dot" {
+                        arg_nodes[1].content_span_text(src).trim().to_string()
+                    } else {
+                        String::new()
+                    };
+                    out.push(Finding {
+                        span: whole,
+                        msg: format!("`{}(..)` is the method of the vector", ids[0]),
+                        help: "one spelling: `a.dot(b)`, `v.length()`".into(),
+                        edits: vec![(
+                            whole,
+                            format!("{}.{}({rest})", receiver_text(arg_nodes[0], src), ids[0]),
+                        )],
+                    });
+                }
+                if ids == ["yield_frame"] && args.is_empty() && !declared.contains("yield_frame") {
+                    out.push(Finding {
+                        span: whole,
+                        msg: "`yield_frame()` is `next_frame()`".into(),
+                        help: "one frame API: `wait_frames(n)`, `next_frame()` (which also gives the frame's `dt`)".into(),
+                        edits: vec![(whole, "next_frame()".into())],
+                    });
+                }
+            }
+            K::FieldExpr => {
+                let Some(recv) = callee.child_nodes().next() else {
+                    return;
+                };
+                let Some(name) = callee
+                    .child_tokens()
+                    .filter(|t| t.kind() == K::Ident)
+                    .last()
+                    .map(|t| t.text())
+                else {
+                    return;
+                };
+                let applies =
+                    matches!((name, args.len()), ("abs" | "sqrt", 0) | ("min" | "max", 1))
+                        && !own.contains(name)
+                        && !declared.contains(name);
+                if applies {
+                    let rest = arg_nodes
+                        .iter()
+                        .map(|a| format!(", {}", a.content_span_text(src).trim()))
+                        .collect::<String>();
+                    out.push(Finding {
+                        span: whole,
+                        msg: format!("`x.{name}(..)` is `math::{name}(x, ..)`"),
+                        help: "one spelling per operation: the `math` function (generic over ints and floats; `use math`)".into(),
+                        edits: vec![(whole, format!("math::{name}({}{rest})", recv.content_span_text(src).trim()))],
+                    });
+                }
+            }
+            _ => {}
         }
     });
 }

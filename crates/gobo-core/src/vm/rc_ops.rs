@@ -106,6 +106,26 @@ rc_ops! {
         *p.add(a_of(ins)) = ((*(o as *mut ListObj)).data.len() / stride_of((*o).meta)) as u64;
         Ok(())
     };
+    rc_list_trunc => |p, rcb, out, ins, f| {
+        // keep the first `n` elements (`xs.truncate(n)`; `pop` and `clear` are built on it)
+        let h = *rcb.add(a_of(ins)) as *mut ObjHeader;
+        if h.is_null() { return Err(Trap::BadObject); }
+        let k = kind_of(h);
+        if k != KIND_LIST_P && k != KIND_LIST_R { return Err(Trap::BadObject); }
+        let o = unique(rcb.add(a_of(ins)), k)? as *mut ListObj;
+        let stride = stride_of((*o).hdr.meta);
+        let n = *p.add(b_of(ins)) as i64;
+        if n < 0 { return Err(Trap::IndexOutOfBounds); }
+        let keep = (n as usize).saturating_mul(stride);
+        let data = &mut (*o).data;
+        if keep < data.len() {
+            if k == KIND_LIST_R {
+                for &v in &data[keep..] { release(v as usize); }
+            }
+            data.truncate(keep);
+        }
+        Ok(())
+    };
     rc_list_take => |p, rcb, out, ins, f| {
         let o = list_of(*rcb.add(b_of(ins)), KIND_LIST_R)?;
         if (*o).hdr.rc != 1 { return Err(Trap::BadObject); }
@@ -277,6 +297,116 @@ rc_ops! {
     str_len => |p, rcb, out, ins, f| {
         let x = expect(*rcb.add(b_of(ins)), KIND_STR)? as *mut StrObj;
         *p.add(a_of(ins)) = (*x).s.len() as u64;
+        Ok(())
+    };
+    // ---- the string library (L4h). Indices are byte offsets into the UTF-8 text.
+    str_find => |p, rcb, out, ins, f| {
+        let x = expect(*rcb.add(b_of(ins)), KIND_STR)? as *mut StrObj;
+        let y = expect(*rcb.add(c_of(ins)), KIND_STR)? as *mut StrObj;
+        *p.add(a_of(ins)) = match (*x).s.find(&*(*y).s) { Some(i) => i as u64, None => -1i64 as u64 };
+        Ok(())
+    };
+    str_slice => |p, rcb, out, ins, f| {
+        let x = expect(*rcb.add(b_of(ins)), KIND_STR)? as *mut StrObj;
+        let s: &str = &(*x).s;
+        let n = s.len() as i64;
+        let mut lo = (*p.add(c_of(ins)) as i64).clamp(0, n) as usize;
+        let mut hi = (*p.add(c_of(ins) + 1) as i64).clamp(0, n) as usize;
+        // never split a character: the start moves up, the end moves down
+        while lo < s.len() && !s.is_char_boundary(lo) { lo += 1; }
+        while hi > lo && !s.is_char_boundary(hi) { hi -= 1; }
+        let piece: &str = if hi > lo { &s[lo..hi] } else { "" };
+        put(rcb.add(a_of(ins)), new_str(piece) as usize);
+        if over_budget() { return Err(Trap::OutOfMemory); }
+        Ok(())
+    };
+    str_byte => |p, rcb, out, ins, f| {
+        let x = expect(*rcb.add(b_of(ins)), KIND_STR)? as *mut StrObj;
+        let i = *p.add(c_of(ins)) as usize;
+        *p.add(a_of(ins)) = match (*x).s.as_bytes().get(i) { Some(&b) => b as u64, None => -1i64 as u64 };
+        Ok(())
+    };
+    str_map => |p, rcb, out, ins, f| {
+        let x = expect(*rcb.add(b_of(ins)), KIND_STR)? as *mut StrObj;
+        let s: &str = &(*x).s;
+        let r: String = match c_of(ins) {
+            0 => s.trim().to_string(),
+            1 => s.trim_start().to_string(),
+            2 => s.trim_end().to_string(),
+            3 => s.to_uppercase(),
+            _ => s.to_lowercase(),
+        };
+        if r.len() > MAX_STR_LEN { return Err(Trap::OutOfMemory); }
+        put(rcb.add(a_of(ins)), new_str(r) as usize);
+        if over_budget() { return Err(Trap::OutOfMemory); }
+        Ok(())
+    };
+    str_parse => |p, rcb, out, ins, f| {
+        let x = expect(*rcb.add(b_of(ins)), KIND_STR)? as *mut StrObj;
+        let s: &str = &(*x).s;
+        let (ok, bits): (bool, u64) = match c_of(ins) {
+            0 | 1 => match s.parse::<i64>() { Ok(v) => (true, v as u64), Err(_) => (false, 0) },
+            _ => match s.parse::<f64>() {
+                Ok(v) if v.is_finite() => (true, v.to_bits()),
+                _ => (false, 0),
+            },
+        };
+        *p.add(a_of(ins)) = if c_of(ins) & 1 == 0 { ok as u64 } else { bits };
+        Ok(())
+    };
+    str_fixed => |p, rcb, out, ins, f| {
+        let x = f64::from_bits(*p.add(b_of(ins)));
+        let prec = *p.add(c_of(ins)) as i64;
+        // a negative count is "as the shortest f32 text" (the components of a `Vec3` are f32)
+        let t = if prec < 0 { format!("{:?}", x as f32) } else { format!("{x:.p$}", p = prec.min(30) as usize) };
+        put(rcb.add(a_of(ins)), new_str(t) as usize);
+        Ok(())
+    };
+    str_pad => |p, rcb, out, ins, f| {
+        // spec: bits 0..21 fill char, 21..23 align (1 left, 2 right, 3 centre), bit 23 zero-pad, bits 24..40 width
+        let x = expect(*rcb.add(b_of(ins)), KIND_STR)? as *mut StrObj;
+        let s: &str = &(*x).s;
+        let spec = *p.add(c_of(ins));
+        let fill = char::from_u32((spec & 0x1f_ffff) as u32).unwrap_or(' ');
+        let align = (spec >> 21) & 3;
+        let zero = (spec >> 23) & 1 == 1;
+        let width = ((spec >> 24) & 0xffff) as usize;
+        let len = s.chars().count();
+        if len >= width {
+            let o = *rcb.add(b_of(ins));
+            retain(o);
+            put(rcb.add(a_of(ins)), o);
+            return Ok(());
+        }
+        let pad = width - len;
+        let mut r = String::with_capacity(s.len() + pad * fill.len_utf8());
+        if zero {
+            // zeros go between the sign and the digits
+            let (sign, digits) = match s.strip_prefix(['-', '+']) { Some(d) => (&s[..1], d), None => ("", s) };
+            r.push_str(sign);
+            for _ in 0..pad { r.push('0'); }
+            r.push_str(digits);
+        } else {
+            let (l, rt) = match align { 1 => (0, pad), 3 => (pad / 2, pad - pad / 2), _ => (pad, 0) };
+            for _ in 0..l { r.push(fill); }
+            r.push_str(s);
+            for _ in 0..rt { r.push(fill); }
+        }
+        if r.len() > MAX_STR_LEN { return Err(Trap::OutOfMemory); }
+        put(rcb.add(a_of(ins)), new_str(r) as usize);
+        if over_budget() { return Err(Trap::OutOfMemory); }
+        Ok(())
+    };
+    str_radix => |p, rcb, out, ins, f| {
+        let v = *p.add(b_of(ins)) as i64;
+        let (sign, m) = (if v < 0 { "-" } else { "" }, v.unsigned_abs());
+        let t = match c_of(ins) {
+            0 => format!("{sign}{m:x}"),
+            1 => format!("{sign}{m:X}"),
+            2 => format!("{sign}{m:b}"),
+            _ => format!("{sign}{m:o}"),
+        };
+        put(rcb.add(a_of(ins)), new_str(t) as usize);
         Ok(())
     };
     str_from_i => |p, rcb, out, ins, f| {
@@ -599,6 +729,7 @@ macro_rules! rc_op_list {
             ListSetP rc_list_set_p h_list_set_p;
             ListSetR rc_list_set_r h_list_set_r;
             ListLen rc_list_len h_list_len;
+            ListTrunc rc_list_trunc h_list_trunc;
             ListTake rc_list_take h_list_take;
             ListPutR rc_list_put_r h_list_put_r;
             RcCopy rc_copy h_rc_copy;
@@ -620,6 +751,14 @@ macro_rules! rc_op_list {
             StrCat str_cat h_str_cat;
             StrEq str_eq h_str_eq;
             StrLen str_len h_str_len;
+            StrFind str_find h_str_find;
+            StrSlice str_slice h_str_slice;
+            StrByte str_byte h_str_byte;
+            StrMap str_map h_str_map;
+            StrParse str_parse h_str_parse;
+            StrFixed str_fixed h_str_fixed;
+            StrPad str_pad h_str_pad;
+            StrRadix str_radix h_str_radix;
             StrFromI str_from_i h_str_from_i;
             StrFromF str_from_f h_str_from_f;
             StrFromB str_from_b h_str_from_b;
@@ -674,6 +813,7 @@ macro_rules! rc_pat {
             | Op::ListSetP
             | Op::ListSetR
             | Op::ListLen
+            | Op::ListTrunc
             | Op::ListTake
             | Op::ListPutR
             | Op::RcCopy
@@ -695,6 +835,14 @@ macro_rules! rc_pat {
             | Op::StrCat
             | Op::StrEq
             | Op::StrLen
+            | Op::StrFind
+            | Op::StrSlice
+            | Op::StrByte
+            | Op::StrMap
+            | Op::StrParse
+            | Op::StrFixed
+            | Op::StrPad
+            | Op::StrRadix
             | Op::StrFromI
             | Op::StrFromF
             | Op::StrFromB

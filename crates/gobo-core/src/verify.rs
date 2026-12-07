@@ -421,6 +421,10 @@ pub fn verify(p: &Program) -> Result<(), VerifyError> {
                     prim(b, 1)?;
                     rc(c)?;
                 }
+                Op::ListTrunc => {
+                    rc(a)?;
+                    prim(b, 1)?;
+                }
                 Op::ListLen | Op::StrLen | Op::IsNull => {
                     prim(a, 1)?;
                     rc(b)?;
@@ -471,6 +475,51 @@ pub fn verify(p: &Program) -> Result<(), VerifyError> {
                     prim(a, 1)?;
                     rc(b)?;
                     rc(c)?;
+                }
+                Op::StrFind => {
+                    prim(a, 1)?;
+                    rc(b)?;
+                    rc(c)?;
+                }
+                Op::StrSlice => {
+                    rc(a)?;
+                    rc(b)?;
+                    prim(c, 2)?;
+                }
+                Op::StrByte => {
+                    prim(a, 1)?;
+                    rc(b)?;
+                    prim(c, 1)?;
+                }
+                Op::StrMap | Op::StrParse | Op::StrRadix => {
+                    let (limit, dst_rc, src_rc) = match op {
+                        Op::StrMap => (5, true, true),
+                        Op::StrParse => (4, false, true),
+                        _ => (4, true, false),
+                    };
+                    if dst_rc {
+                        rc(a)?
+                    } else {
+                        prim(a, 1)?
+                    }
+                    if src_rc {
+                        rc(b)?
+                    } else {
+                        prim(b, 1)?
+                    }
+                    if c >= limit {
+                        return Err(fail(pc, "string op: unknown function".into()));
+                    }
+                }
+                Op::StrFixed => {
+                    rc(a)?;
+                    prim(b, 1)?;
+                    prim(c, 1)?;
+                }
+                Op::StrPad => {
+                    rc(a)?;
+                    rc(b)?;
+                    prim(c, 1)?;
                 }
                 Op::StrFromI | Op::StrFromF | Op::StrFromB => {
                     rc(a)?;

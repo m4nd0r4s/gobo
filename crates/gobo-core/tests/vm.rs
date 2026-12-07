@@ -139,8 +139,8 @@ fn var_params_write_back() {
 
 #[test]
 fn vec3_ops() {
-    let src = "use math::Vec3\nfn f() -> float {\n let a = Vec3(1, 2, 3)\n let b = Vec3(0.5, 0.5, 0.5)\n let c = (a + b) * 2 - a / 2\n c.x + c.y + c.z + dot(a, b) + length(Vec3(0, 3, 4))\n}\n\
-               fn g() -> float { var v = Vec3(1, 1, 1)\n v.y = 5\n v.z += 2.5\n v.x + v.y + v.z }";
+    let src = "use math::Vec3\nfn f() -> float {\n let a = Vec3::new(1, 2, 3)\n let b = Vec3::new(0.5, 0.5, 0.5)\n let c = (a + b) * 2 - a / 2\n c.x + c.y + c.z + a.dot(b) + Vec3::new(0, 3, 4).length()\n}\n\
+               fn g() -> float { var v = Vec3::new(1, 1, 1)\n v.y = 5\n v.z += 2.5\n v.x + v.y + v.z }";
     // c = (1.5,2.5,3.5)*2 - (0.5,1,1.5) = (2.5, 4, 5.5); sum 12; dot = 3; length = 5
     assert_eq!(run(src, "f", &[], 1), vec![f(20.0)]);
     assert_eq!(run(src, "g", &[], 1), vec![f(1.0 + 5.0 + 3.5)]);
@@ -150,7 +150,7 @@ fn vec3_ops() {
 fn vec3_in_struct_field_updates() {
     let src = "use math::Vec3\nstruct M { pos: Vec3, vel: Vec3, t: float }\n\
                fn step(var m: M, dt: float) { m.pos = m.pos + m.vel * dt\n m.t += dt }\n\
-               fn f() -> float { var m = M { pos: Vec3(0, 0, 0), vel: Vec3(1, 2, 3), t: 0 }\n step(var m, 0.5)\n step(var m, 0.5)\n m.pos.x + m.pos.y + m.pos.z + m.t }";
+               fn f() -> float { var m = M { pos: Vec3::new(0, 0, 0), vel: Vec3::new(1, 2, 3), t: 0 }\n step(var m, 0.5)\n step(var m, 0.5)\n m.pos.x + m.pos.y + m.pos.z + m.t }";
     assert_eq!(run(src, "f", &[], 1), vec![f(6.0 + 1.0)]);
 }
 

@@ -1789,6 +1789,7 @@ impl Pass {
             methods.push(f);
         }
         out.push(Item::Impl(ImplDecl {
+            generics: Vec::new(),
             trait_name: None,
             ty: named(&name, b.name.span),
             methods,
@@ -2561,6 +2562,7 @@ impl Pass {
                     span,
                 );
                 out.push(Item::Impl(ImplDecl {
+                    generics: Vec::new(),
                     trait_name: None,
                     ty: named(&name, span),
                     methods: vec![FnDecl {
@@ -2992,6 +2994,63 @@ pub fn validate(hir: &Hir, info: &EcsInfo) -> Vec<Diagnostic> {
     // the host, or in a behaviour, which may hold strings)
     for r in info.resources.iter().filter(|c| !c.host) {
         check(&r.name, "resource", r.span);
+    }
+    // `after: [x]` / `before: [x]` that name nothing order nothing (the runtime ignores them): a typo is an error
+    let sys: Vec<&str> = info.systems.iter().map(|s| s.name.as_str()).collect();
+    let beh: Vec<&str> = info.behaviours.iter().map(|b| b.name.as_str()).collect();
+    let order_check = |out: &mut Vec<Diagnostic>,
+                       owner: &str,
+                       what: &str,
+                       kw: &str,
+                       names: &[String],
+                       known: &[&str],
+                       span: Span| {
+        for n in names {
+            if known.contains(&n.as_str()) {
+                continue;
+            }
+            let mut d = Diagnostic::error(
+                "E0268",
+                format!(
+                    "{what} `{owner}` is ordered `{kw}: [{n}]`, but the program has no {what} `{n}`"
+                ),
+                span,
+            );
+            if let Some(s) = crate::check::suggest_name(n, known.iter().copied()) {
+                d = d.with_help(format!("a {what} with a similar name exists: `{s}`"));
+            } else {
+                d = d.with_help(format!(
+                    "{what}s in other files are written with their module: `{kw}: [module::name]`"
+                ));
+            }
+            out.push(d);
+        }
+    };
+    for s in &info.systems {
+        order_check(&mut out, &s.name, "system", "after", &s.after, &sys, s.span);
+        order_check(
+            &mut out, &s.name, "system", "before", &s.before, &sys, s.span,
+        );
+    }
+    for b in &info.behaviours {
+        order_check(
+            &mut out,
+            &b.name,
+            "behaviour",
+            "after",
+            &b.after,
+            &beh,
+            b.span,
+        );
+        order_check(
+            &mut out,
+            &b.name,
+            "behaviour",
+            "before",
+            &b.before,
+            &beh,
+            b.span,
+        );
     }
     out
 }

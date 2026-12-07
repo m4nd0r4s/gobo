@@ -857,7 +857,9 @@ impl<'a> FnCompiler<'a> {
                 self.release_temp(sr, temp);
                 self.rc_next = rmark;
             }
+            HKind::StrOp(which, args) => self.str_op(*which, args, dst),
             HKind::ListPush(place, v) => self.list_push(place, v),
+            HKind::ListTrunc(place, n) => self.list_trunc(place, n),
             HKind::None => {
                 self.emit(abx(Op::LoadI, dst, 0));
             }
@@ -1113,6 +1115,7 @@ impl<'a> FnCompiler<'a> {
             HKind::Str(i) => {
                 self.emit(abx(Op::StrK, rdst, *i as u16));
             }
+            HKind::StrOp(which, args) => self.str_op(*which, args, rdst),
             HKind::ToStr(x) => {
                 let mark = self.next;
                 let rg = self.expr_reg(x);
@@ -2034,6 +2037,97 @@ impl<'a> FnCompiler<'a> {
             }
         } else {
             self.path_apply(place, Leaf::Push(val));
+        }
+        self.next = mark;
+        self.rc_next = rmark;
+    }
+
+    /// A string operation: `dst` is an rc register when the operation gives a string, a prim register otherwise.
+    fn str_op(&mut self, which: StrFn, args: &[HExpr], dst: u8) {
+        let (mark, rmark) = (self.next, self.rc_next);
+        self.cur_span = args.first().map_or(self.cur_span, |a| a.span.start);
+        match which {
+            StrFn::Find => {
+                let (a, at) = self.rc_operand(&args[0]);
+                let (b, bt) = self.rc_operand(&args[1]);
+                self.emit(abc(Op::StrFind, dst, a, b));
+                self.release_temp(b, bt);
+                self.release_temp(a, at);
+            }
+            StrFn::Slice => {
+                let (s, st) = self.rc_operand(&args[0]);
+                let r = self.alloc(2);
+                self.expr_to(&args[1], r);
+                self.expr_to(&args[2], r + 1);
+                self.emit(abc(Op::StrSlice, dst, s, r));
+                self.release_temp(s, st);
+            }
+            StrFn::Byte => {
+                let (s, st) = self.rc_operand(&args[0]);
+                let i = self.expr_reg(&args[1]);
+                self.emit(abc(Op::StrByte, dst, s, i));
+                self.release_temp(s, st);
+            }
+            StrFn::Trim
+            | StrFn::TrimStart
+            | StrFn::TrimEnd
+            | StrFn::Upper
+            | StrFn::Lower
+            | StrFn::ParseOkInt
+            | StrFn::ParseInt
+            | StrFn::ParseOkFloat
+            | StrFn::ParseFloat => {
+                let (s, st) = self.rc_operand(&args[0]);
+                let (op, c) = match which {
+                    StrFn::Trim => (Op::StrMap, 0),
+                    StrFn::TrimStart => (Op::StrMap, 1),
+                    StrFn::TrimEnd => (Op::StrMap, 2),
+                    StrFn::Upper => (Op::StrMap, 3),
+                    StrFn::Lower => (Op::StrMap, 4),
+                    StrFn::ParseOkInt => (Op::StrParse, 0),
+                    StrFn::ParseInt => (Op::StrParse, 1),
+                    StrFn::ParseOkFloat => (Op::StrParse, 2),
+                    _ => (Op::StrParse, 3),
+                };
+                self.emit(abc(op, dst, s, c));
+                self.release_temp(s, st);
+            }
+            StrFn::Fixed => {
+                let x = self.expr_reg(&args[0]);
+                let d = self.expr_reg(&args[1]);
+                self.emit(abc(Op::StrFixed, dst, x, d));
+            }
+            StrFn::Pad => {
+                let (s, st) = self.rc_operand(&args[0]);
+                let spec = self.expr_reg(&args[1]);
+                self.emit(abc(Op::StrPad, dst, s, spec));
+                self.release_temp(s, st);
+            }
+            StrFn::Radix(kind) => {
+                let x = self.expr_reg(&args[0]);
+                self.emit(abc(Op::StrRadix, dst, x, kind));
+            }
+        }
+        self.next = mark;
+        self.rc_next = rmark;
+    }
+
+    fn list_trunc(&mut self, place: &Place, n: &HExpr) {
+        let (mark, rmark) = (self.next, self.rc_next);
+        let nr = self.expr_reg(n);
+        if place.steps.is_empty() {
+            let lr = self.reg_of[place.root as usize] as u8;
+            self.emit(abc(Op::ListTrunc, lr, nr, 0));
+        } else {
+            self.path_apply(
+                place,
+                Leaf::Map {
+                    op: Op::ListTrunc,
+                    x: nr,
+                    y: 0,
+                    dst: None,
+                },
+            );
         }
         self.next = mark;
         self.rc_next = rmark;

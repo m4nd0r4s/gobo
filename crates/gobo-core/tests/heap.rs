@@ -290,17 +290,17 @@ struct P { pos: Vec3, w: float }
 struct Path { pts: [Vec3], ps: [P] }
 
 fn f() -> float {
-    var pts = [Vec3(1, 2, 3), Vec3(4, 5, 6)]
-    pts.push(Vec3(7, 8, 9))
-    pts[1] = Vec3(40, 50, 60)
+    var pts = [Vec3::new(1, 2, 3), Vec3::new(4, 5, 6)]
+    pts.push(Vec3::new(7, 8, 9))
+    pts[1] = Vec3::new(40, 50, 60)
     pts[0].y = 20.0
-    var ps = [P { pos: Vec3(0, 0, 0), w: 1.0 }]
-    ps.push(P { pos: Vec3(1, 1, 1), w: 2.0 })
+    var ps = [P { pos: Vec3::new(0, 0, 0), w: 1.0 }]
+    ps.push(P { pos: Vec3::new(1, 1, 1), w: 2.0 })
     ps[0].w = 10.0
     ps[1].pos.z = 9.0
     var holder = Path { pts: pts, ps: ps }
-    holder.pts.push(Vec3(100, 100, 100))
-    holder.ps[0].pos = Vec3(5, 5, 5)
+    holder.pts.push(Vec3::new(100, 100, 100))
+    holder.ps[0].pos = Vec3::new(5, 5, 5)
     var sum = 0.0
     for p in holder.pts { sum += p.x + p.y + p.z }
     for q in holder.ps { sum += q.w + q.pos.x + q.pos.y + q.pos.z }

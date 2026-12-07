@@ -112,8 +112,53 @@ impl Checker<'_> {
         let k = self.expr(key, Some(kt));
         let k = self.coerce(k, kt, "key");
         let opt = self.tab.opt(vt);
-        let get = hx(opt, HKind::MapGet(Box::new(m), Box::new(k)), span);
-        hx(vt, HKind::Unwrap(Box::new(get)), span)
+        // `{ let m = ..; let k = ..; if let Some(v) = m.get(k) { v } else { fail("key \"x\" not found") } }`
+        let (mty, mid) = (m.ty, self.hidden("$m", m.ty, false));
+        let kid = self.hidden("$k", kt, false);
+        let v = self.hidden("$v", vt, false);
+        let local = |id: LocalId, ty: Ty| hx(ty, HKind::Local(id), span);
+        let get = hx(
+            opt,
+            HKind::MapGet(Box::new(local(mid, mty)), Box::new(local(kid, kt))),
+            span,
+        );
+        let lit = |this: &mut Self, s: &str| {
+            let i = this.intern(s);
+            hx(Ty::Str, HKind::Str(i), span)
+        };
+        let cat = |a: HExpr, b: HExpr| {
+            hx(
+                Ty::Str,
+                HKind::Binary(BinOp::Add, Box::new(a), Box::new(b)),
+                span,
+            )
+        };
+        let shown = self.display_value(local(kid, kt), span, None);
+        let msg = if kt == Ty::Str {
+            let (open, close) = (lit(self, "key \""), lit(self, "\" not found"));
+            cat(cat(open, shown), close)
+        } else {
+            let (open, close) = (lit(self, "key "), lit(self, " not found"));
+            cat(cat(open, shown), close)
+        };
+        let found = hx(
+            vt,
+            HKind::IfLet {
+                local: v,
+                scrut: Box::new(get),
+                then: Box::new(local(v, vt)),
+                els: Some(Box::new(hx(Ty::Never, HKind::Panic(Box::new(msg)), span))),
+            },
+            span,
+        );
+        hx(
+            vt,
+            HKind::Block(
+                vec![HStmt::Let(mid, m), HStmt::Let(kid, k)],
+                Some(Box::new(found)),
+            ),
+            span,
+        )
     }
 
     /// `m[k] = v` and `m[k] += v`. `None` when the base is not a map.

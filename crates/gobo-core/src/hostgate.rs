@@ -436,7 +436,7 @@ pub fn check(parsed: &Parsed, src: &str, homes: &TypeHomes) -> Vec<Diagnostic> {
                 .with_help(format!("{}; `gobo migrate FILE` rewrites the file", f.help));
             if i == 0 {
                 d.fixes.push(Fix {
-                    title: "Migrate this file to the L4g syntax".into(),
+                    title: "Migrate this file to the L4h syntax".into(),
                     edits: all.clone(),
                 });
             }

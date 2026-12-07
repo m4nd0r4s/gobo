@@ -203,6 +203,48 @@ pub struct Place {
     pub ty: Ty,
 }
 
+/// The string operations the VM implements (L4h). Indices are byte offsets of the UTF-8 text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StrFn {
+    /// `(s, needle) -> int`: byte index of the first match, or -1.
+    Find,
+    /// `(s, lo, hi) -> string`: the bytes `lo..hi`, clamped and never splitting a character.
+    Slice,
+    /// `(s, i) -> int`: the byte at `i`, or -1.
+    Byte,
+    Trim,
+    TrimStart,
+    TrimEnd,
+    Upper,
+    Lower,
+    /// `(s) -> bool` / `int` / `float`: whether `s` is a whole int (float) and its value.
+    ParseOkInt,
+    ParseInt,
+    ParseOkFloat,
+    ParseFloat,
+    /// `(x: float, decimals: int) -> string`.
+    Fixed,
+    /// `(s, spec: int) -> string`: pad to a width (spec packs fill, alignment, zero flag and width).
+    Pad,
+    /// `(x: int) -> string` in base 16 (lower, upper), 2 or 8.
+    Radix(u8),
+}
+
+impl StrFn {
+    /// Does the operation leave a string (an rc value) rather than a number?
+    pub fn gives_string(self) -> bool {
+        !matches!(
+            self,
+            StrFn::Find
+                | StrFn::Byte
+                | StrFn::ParseOkInt
+                | StrFn::ParseInt
+                | StrFn::ParseOkFloat
+                | StrFn::ParseFloat
+        )
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Intrinsic {
     Sqrt,
@@ -312,8 +354,12 @@ pub enum HKind {
     ListLen(Box<HExpr>),
     /// `xs.push(v)` where `xs` is a place (a local, or a field path).
     ListPush(Place, Box<HExpr>),
+    /// `xs.truncate(n)` on a place: keep the first `n` elements (`pop`, `remove` and `clear` are built on it).
+    ListTrunc(Place, Box<HExpr>),
     /// `s.len()` for a string (bytes).
     StrLen(Box<HExpr>),
+    /// One of the VM's string operations (`str__find` and friends, which the prelude's `impl string` builds on).
+    StrOp(StrFn, Vec<HExpr>),
     /// `match scrutinee { arms }`. The checker proved the arms exhaustive.
     Match {
         scrut: Box<HExpr>,

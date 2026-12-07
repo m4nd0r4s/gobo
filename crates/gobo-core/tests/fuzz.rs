@@ -83,7 +83,7 @@ const TOKENS: &[&str] = &[
     "all {",
     "wait(0.5)",
     "wait_frames(2)",
-    "yield_frame()",
+    "next_frame()",
     "next_frame()",
     "wait_until(|| x)",
     "tween(p, 1.0, 2.0, ease::linear)",

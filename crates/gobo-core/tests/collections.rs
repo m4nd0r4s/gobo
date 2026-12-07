@@ -148,8 +148,8 @@ fn go() -> int {
     var by_slot: Map<Slot, int> = { Slot::Head: 5, Slot::Body: 6 }
     by_slot[Slot::Body] *= 2
     var pos: Map<string, Vec3> = {}
-    pos.insert("a", Vec3(1, 2, 3))
-    pos["b"] = Vec3(4, 5, 6)
+    pos.insert("a", Vec3::new(1, 2, 3))
+    pos["b"] = Vec3::new(4, 5, 6)
     var opt: Map<int, int?> = {}
     opt.insert(1, Some(5))
     opt.insert(2, none)
@@ -206,7 +206,7 @@ fn bad() -> int {
         let e = unsafe { vm.call(std::ptr::null_mut(), id, &[], &mut [0u64; 1]) }.unwrap_err();
         e.trap().unwrap()
     };
-    assert_eq!(t, Trap::NoneUnwrap);
+    assert_eq!(t, Trap::Assert); // `key 2 not found` (L4h)
     assert_eq!(live_objects(), before);
 }
 
@@ -228,7 +228,7 @@ fn collection_errors_are_explained() {
         "two names",
     );
     has_error(
-        "use math::Vec3\n\nfn f() -> int { var m = { 1: Vec3(0, 0, 0) }; let v = m.values(); 0 }",
+        "use math::Vec3\n\nfn f() -> int { var m = { 1: Vec3::new(0, 0, 0) }; let v = m.values(); 0 }",
         "E0201",
         "values()",
     );

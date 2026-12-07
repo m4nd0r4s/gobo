@@ -172,7 +172,7 @@ use math::Vec3
 
 @system(Update, after: [bullets_move]) fn bullets_move(dt: float) {
     for (b, t) in query<mut Bullet, mut Transform>() {
-        t.translation = Vec3(t.translation.x + b.vx * dt, 0.0, 0.0)
+        t.translation = Vec3::new(t.translation.x + b.vx * dt, 0.0, 0.0)
         b.vx = lerp2(b.vx, bullets::speed())
     }
 }

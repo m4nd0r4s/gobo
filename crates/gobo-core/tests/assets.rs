@@ -44,7 +44,7 @@ fn intensity() -> float {
     p.intensity
 }
 fn energy(h: beam_hit::Hit) -> float { h.energy * 2.0 }
-fn hit_energy() -> float { energy(beam_hit::Hit { energy: 1.5, at: Vec3(0.0, 1.0, 0.0) }) }
+fn hit_energy() -> float { energy(beam_hit::Hit { energy: 1.5, at: Vec3::new(0.0, 1.0, 0.0) }) }
 "#;
 
 #[test]

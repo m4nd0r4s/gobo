@@ -25,7 +25,7 @@ use editor::@validate
     export @group("Ammo") @range(1, 12) burst: int = 1
     export @color(hdr) tint: Color = Color { r: 1.0, g: 0.5, b: 0.2, a: 1.0 }
     export label: string = "sword"
-    export offsets: [Vec3] = [Vec3(0, 1, 0)]
+    export offsets: [Vec3] = [Vec3::new(0, 1, 0)]
     export owner: string? = none
     internal: int = 0
 }

@@ -12,7 +12,7 @@ fn codes(src: &str) -> Vec<String> {
     }
 }
 
-const OLD: &str = "// a door\ncomponent Hp { cur: float = 1.0 }\n\nbehaviour Door requires Transform {\n    export speed: float = 2.0\n    var t: float = 0.0\n    // each frame\n    on update(dt: float) { t += dt * speed }\n    coro run() { loop { wait(1.0) } }\n}\n\n@schedule(FixedUpdate) @after(other)\nsystem heal(dt: float) {\n    for (var h) in query<mut Hp>() { h.cur += dt }\n}\n";
+const OLD: &str = "// a door\ncomponent Hp { cur: float = 1.0 }\n\nbehaviour Door requires Transform {\n    export speed: float = 2.0\n    var t: float = 0.0\n    // each frame\n    on update(dt: float) { t += dt * speed }\n    coro run() { loop { wait(1.0) } }\n}\n\n@schedule(FixedUpdate) @after(other)\nsystem heal(dt: float) {\n    for (var h) in query<mut Hp>() { h.cur += dt }\n}\n\nsystem other(dt: float) { }\n";
 
 #[test]
 fn the_old_keywords_are_an_error_with_a_migration_fix() {
@@ -151,7 +151,10 @@ fn a_system_is_one_attribute_with_arguments() {
 fn l4g_migration_rewrites_the_moved_free_functions() {
     let old = "use ecs::{res, set_res, system, component, insert, remove}\n\n@component struct A { x: float = 0.0 }\n@resource struct G { n: int = 0 }\n@system fn s(dt: float) {\n    let xs = [3, 1, 2]\n    let ys = sort_by(filter(xs, |x| x > 1), |x| x)\n    var g = res<G>()\n    g.n = math::imin(g.n, 4) + range(3).len() + ys.len()\n    set_res(g)\n    for e in query<Entity>(with: A) { insert(e, A { x: 1.0 }); remove(e, A); trigger(e, Ping {}) }\n}\n";
     let new = migrate::migrate(old);
-    assert!(new.contains("xs.filter(|x| x > 1).sort_by(|x| x)"), "{new}");
+    assert!(
+        new.contains("xs.filter(|x| x > 1).sorted_by(|x| x)"),
+        "{new}"
+    );
     assert!(new.contains("var g = res<mut G>()"), "{new}");
     assert!(!new.contains("set_res"), "{new}");
     assert!(new.contains("math::min(g.n, 4)"), "{new}");
@@ -173,7 +176,7 @@ fn l4g_migration_rewrites_the_moved_free_functions() {
 #[test]
 fn types_are_imported_from_their_module() {
     // the language's own value types come from `math`, `time`, `editor` and `ecs`
-    let src = "fn f(e: Entity, t: Timer) -> Vec3 { Vec3(1, 2, 3) }\n";
+    let src = "fn f(e: Entity, t: Timer) -> Vec3 { Vec3::new(1, 2, 3) }\n";
     let d = compile_with_interface(src, IFACE, &[]).unwrap_err();
     let names: Vec<_> = d.iter().map(|d| d.message.clone()).collect();
     assert!(
@@ -192,7 +195,7 @@ fn types_are_imported_from_their_module() {
             .iter()
             .any(|m| m.contains("`Timer` comes from the module `time`"))
     );
-    let ok = "use math::Vec3\nuse ecs::Entity\nuse time::Timer\nfn f(e: Entity, t: Timer) -> Vec3 { Vec3(1, 2, 3) }\n";
+    let ok = "use math::Vec3\nuse ecs::Entity\nuse time::Timer\nfn f(e: Entity, t: Timer) -> Vec3 { Vec3::new(1, 2, 3) }\n";
     compile_with_interface(ok, IFACE, &[]).unwrap_or_else(|d| panic!("{d:?}"));
     // a type the interface places in a module (`@module("bevy")`) is imported from it too
     let iface = format!("{IFACE}\n@component @module(\"bevy\") struct Name {{ id: int }}\n");
@@ -206,7 +209,7 @@ fn types_are_imported_from_their_module() {
     let fixed = format!("use bevy::Name\n{uses}");
     compile_with_interface(&fixed, &iface, &[]).unwrap_or_else(|d| panic!("{d:?}"));
     // the migration adds the line
-    let new = migrate::migrate("fn f() -> Vec3 { Vec3(1, 2, 3) }\n");
+    let new = migrate::migrate("fn f() -> Vec3 { Vec3::new(1, 2, 3) }\n");
     assert!(new.starts_with("use math::Vec3"), "{new}");
 }
 

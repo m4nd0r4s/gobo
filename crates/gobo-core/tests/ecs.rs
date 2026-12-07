@@ -49,7 +49,7 @@ struct Mover {
 
 impl Mover {
     @on(update) fn update(var self, dt: float) {
-        self.transform.translation = self.transform.translation + Vec3(self.speed * dt, 0.0, 0.0)
+        self.transform.translation = self.transform.translation + Vec3::new(self.speed * dt, 0.0, 0.0)
     }
 }
 
@@ -183,7 +183,7 @@ impl Counter {
 
 #[test]
 fn self_entity_pos_needs_transform_and_says_how_to_fix_it() {
-    let src = "use ecs::{@behaviour, @on}\nuse math::Vec3\n\n@behaviour\nstruct B { }\n\nimpl B { @on(update) fn update(var self, dt: float) { self.entity.pos = Vec3(0.0, 0.0, 0.0) }\n}";
+    let src = "use ecs::{@behaviour, @on}\nuse math::Vec3\n\n@behaviour\nstruct B { }\n\nimpl B { @on(update) fn update(var self, dt: float) { self.entity.pos = Vec3::new(0.0, 0.0, 0.0) }\n}";
     has_error(src, "E0221", "needs the entity's `Transform`");
     has_error(
         &src.replace("self.entity.pos", "self.transform.translation"),

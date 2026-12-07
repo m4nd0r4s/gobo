@@ -12,6 +12,60 @@ const MAX_INSTANCES: usize = 2048;
 /// orders and hashes.
 const BUILTIN_TRAITS: &[&str] = &["Eq", "Ord", "Hash", "Num"];
 
+/// The hidden type parameter that makes a prelude method without type parameters "generic", so it is
+/// instantiated (checked and compiled) only where it is called.
+const LAZY: &str = "$lazy";
+
+/// The prelude's generic functions and the methods of its `impl` blocks (named `Type::method`, with the
+/// impl's type parameters merged in), built once: a program that never calls `"a".split(",")` carries
+/// nothing of it, and compiling does not clone the prelude's bodies.
+pub(crate) fn prelude_generics() -> &'static HashMap<String, ast::FnDecl> {
+    static TABLE: std::sync::OnceLock<HashMap<String, ast::FnDecl>> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut out = HashMap::new();
+        for it in &crate::prelude_module().items {
+            match it {
+                ast::Item::Fn(f) if !f.generics.is_empty() => {
+                    out.insert(f.name.name.clone(), f.clone());
+                }
+                ast::Item::Impl(im) => {
+                    let key = match (&im.ty.kind, Checker::builtin_impl_key(&im.ty)) {
+                        (_, Some(k)) => k.to_string(),
+                        (ast::TypeKind::Named(n), None) => n.clone(),
+                        _ => continue,
+                    };
+                    for meth in &im.methods {
+                        let mut f = meth.clone();
+                        f.name.name = format!("{key}::{}", meth.name.name);
+                        if !im.generics.is_empty() {
+                            let mut g = im.generics.clone();
+                            g.append(&mut f.generics);
+                            f.generics = g;
+                        }
+                        if f.generics.is_empty() {
+                            f.generics.push(ast::TypeParam {
+                                name: ast::Ident {
+                                    name: LAZY.to_string(),
+                                    span: f.name.span,
+                                },
+                                bounds: Vec::new(),
+                            });
+                        }
+                        for p in &mut f.params {
+                            if matches!(p.ty.kind, ast::TypeKind::Infer) {
+                                p.ty = im.ty.clone();
+                            }
+                        }
+                        out.insert(f.name.name.clone(), f);
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
+    })
+}
+
 impl Checker<'_> {
     // ---- traits and impls -----------------------------------------------------------------
 
@@ -24,6 +78,46 @@ impl Checker<'_> {
             Ty::Enum(i) if self.tab.enums[i as usize].result.is_none() => {
                 Some(self.tab.enums[i as usize].name.clone())
             }
+            // the built-in types take methods from `impl<T> [T] { .. }`, `impl string { .. }`, ..
+            Ty::List(_) => Some("[]".into()),
+            Ty::Opt(_) => Some("?".into()),
+            Ty::Str => Some("string".into()),
+            Ty::Int => Some("int".into()),
+            Ty::Float => Some("float".into()),
+            Ty::Bool => Some("bool".into()),
+            Ty::Vec3 => Some("Vec3".into()),
+            Ty::Map(_) => Some("Map".into()),
+            Ty::Set(_) => Some("Set".into()),
+            _ => None,
+        }
+    }
+
+    /// A generic function or method: the module's own, else the prelude's.
+    pub(super) fn generic_ref(&self, name: &str) -> Option<&ast::FnDecl> {
+        self.generic_fns
+            .get(name)
+            .or_else(|| prelude_generics().get(name))
+    }
+
+    /// The method-table key of the type an `impl` names, for the built-in types (whose type expression
+    /// may mention the impl's type parameters, so it cannot be resolved by itself).
+    fn builtin_impl_key(te: &ast::TypeExpr) -> Option<&'static str> {
+        match &te.kind {
+            ast::TypeKind::List(_) => Some("[]"),
+            ast::TypeKind::Option(_) => Some("?"),
+            ast::TypeKind::Named(n) => match n.as_str() {
+                "string" => Some("string"),
+                "int" => Some("int"),
+                "float" => Some("float"),
+                "bool" => Some("bool"),
+                "Vec3" => Some("Vec3"),
+                _ => None,
+            },
+            ast::TypeKind::Generic(n, _) => match n.as_str() {
+                "Map" => Some("Map"),
+                "Set" => Some("Set"),
+                _ => None,
+            },
             _ => None,
         }
     }
@@ -67,27 +161,42 @@ impl Checker<'_> {
             }
         }
         let mut out = Vec::new();
-        for it in &m.items {
+        for (ix, it) in m.items.iter().enumerate() {
             let ast::Item::Impl(im) = it else { continue };
-            let ty = self.resolve_type(&im.ty);
-            if ty == Ty::Error {
+            // the prelude's methods are in the static table (see `prelude_generics`): nothing to do per compile
+            if ix < self.opts.prelude_items {
                 continue;
             }
-            let Some(key) = self.type_key(ty) else {
-                self.err(
-                    Diagnostic::error(
-                        "E0192",
-                        "methods can only be added to structs and enums declared in a module",
-                        im.ty.span,
-                    )
-                    .with_help("write a free function and call it with method syntax: `x.f()`"),
-                );
-                continue;
+            let key = if let Some(k) = Self::builtin_impl_key(&im.ty) {
+                k.to_string()
+            } else {
+                let ty = self.resolve_type(&im.ty);
+                if ty == Ty::Error {
+                    continue;
+                }
+                let Some(key) = self.type_key(ty) else {
+                    self.err(
+                        Diagnostic::error(
+                            "E0192",
+                            "methods can only be added to structs, enums and the built-in types",
+                            im.ty.span,
+                        )
+                        .with_help("write a free function and call it with method syntax: `x.f()`"),
+                    );
+                    continue;
+                };
+                key
             };
             let mut have: Vec<&str> = Vec::new();
             for meth in &im.methods {
                 let mut f = meth.clone();
                 f.name.name = format!("{key}::{}", meth.name.name);
+                // `impl<T> [T] { fn map<U>(self, ..) }`: the impl's type parameters come first
+                if !im.generics.is_empty() {
+                    let mut g = im.generics.clone();
+                    g.append(&mut f.generics);
+                    f.generics = g;
+                }
                 for p in &mut f.params {
                     if matches!(p.ty.kind, ast::TypeKind::Infer) {
                         p.ty = im.ty.clone();
@@ -268,6 +377,18 @@ impl Checker<'_> {
         if params.iter().any(|(t, _)| *t == Ty::Error) || ret == Ty::Error {
             return None;
         }
+        if let Some((t, _)) = params.iter().find(|(t, v)| *v && self.tys().is_rc(*t)) {
+            let n = self.ty_name(*t);
+            self.err(
+                Diagnostic::error(
+                    "E0126",
+                    format!("`var` parameters of heap values (`{n}`) are not supported yet"),
+                    span,
+                )
+                .with_help("take the value and return the new one"),
+            );
+            return None;
+        }
         let id = self.fn_sigs.len() as u32;
         self.fn_ids.insert(key.clone(), id);
         self.fn_sigs.push(FnSig {
@@ -373,6 +494,16 @@ impl Checker<'_> {
         for (g, b) in decl.generics.iter().zip(&binds) {
             match b {
                 Some(t) => targs.push(*t),
+                None if g.name.name == LAZY => targs.push(Ty::Unit),
+                // an argument that already failed to check (a closure whose body has an error) is the
+                // reason the parameter is unknown: one diagnostic, not a cascade
+                None if hargs.iter().flatten().any(|h| {
+                    h.ty == Ty::Error
+                        || matches!(h.ty, Ty::Fn(i) if self.tab.fn_sig(i).is_some_and(|s| s.ret == Ty::Error))
+                }) =>
+                {
+                    return hx(Ty::Error, HKind::Error, span);
+                }
                 None => {
                     self.err(
                         Diagnostic::error(
@@ -430,11 +561,33 @@ impl Checker<'_> {
         for (h, (pty, pvar)) in hargs.into_iter().zip(&sig_params) {
             let h = h.unwrap();
             if *pvar {
-                self.err(Diagnostic::error(
-                    "E0127",
-                    "generic functions cannot take `var` parameters",
-                    span,
-                ));
+                // a `var` parameter is written back through its place, as for any function
+                let a = &args[out.len()];
+                if !a.var {
+                    self.err(
+                        Diagnostic::error(
+                            "E0131",
+                            "this argument is passed to a `var` parameter and must be written `var x`",
+                            a.expr.span,
+                        )
+                        .with_help("`var` at the call site shows that the callee can change the variable"),
+                    );
+                }
+                match self.place(&a.expr) {
+                    Some(p) => {
+                        self.check_mutable(&p, a.expr.span, "pass as `var`");
+                        let e = self.place_expr(&p, a.expr.span);
+                        out.push(HArg {
+                            expr: e,
+                            writeback: Some(p),
+                        });
+                    }
+                    None => out.push(HArg {
+                        expr: hx(Ty::Error, HKind::Error, a.expr.span),
+                        writeback: None,
+                    }),
+                }
+                continue;
             }
             let h = self.coerce(h, *pty, "argument");
             out.push(HArg {
@@ -460,19 +613,21 @@ impl Checker<'_> {
     ) -> Option<HExpr> {
         let mangled = self.type_key(b.ty).map(|k| format!("{k}::{}", m.name));
         let target = match mangled {
-            Some(mg) if self.fn_ids.contains_key(&mg) => Some(mg),
+            Some(mg) if self.fn_ids.contains_key(&mg) || self.generic_ref(&mg).is_some() => {
+                Some(mg)
+            }
             _ => None,
         };
         let name = target.unwrap_or_else(|| m.name.clone());
         let known_fn = self.fn_ids.contains_key(&name);
-        let known_generic = self.generic_fns.contains_key(&name);
+        let known_generic = self.generic_ref(&name).is_some();
         if !known_fn && !known_generic {
             return None;
         }
         // a prelude helper over lists (`contains`, `map`, ..) is a method of lists only: a string's
         // `"abc".contains("a")` must not resolve to the list one
         if !known_fn
-            && let Some(decl) = self.generic_fns.get(&name)
+            && let Some(decl) = self.generic_ref(&name)
             && matches!(
                 decl.params.first().map(|p| &p.ty.kind),
                 Some(ast::TypeKind::List(_))
@@ -493,17 +648,21 @@ impl Checker<'_> {
                 }
             }
         }
-        let first_var = known_fn
-            && self.fn_sigs[self.fn_ids[&name] as usize]
+        let first_var = if known_fn {
+            self.fn_sigs[self.fn_ids[&name] as usize]
                 .params
                 .first()
-                .is_some_and(|p| p.1);
+                .is_some_and(|p| p.1)
+        } else {
+            self.generic_ref(&name)
+                .is_some_and(|d| d.params.first().is_some_and(|p| p.var))
+        };
         let mut all = vec![ast::Arg {
             var: first_var,
             expr: base.clone(),
         }];
         all.extend(args.iter().cloned());
-        if !known_fn && let Some(decl) = self.generic_fns.get(&name).cloned() {
+        if !known_fn && let Some(decl) = self.generic_ref(&name).cloned() {
             return Some(self.call_generic(&decl, &all, expect, span));
         }
         Some(self.call_named(&name, m.span, &all, expect, span))

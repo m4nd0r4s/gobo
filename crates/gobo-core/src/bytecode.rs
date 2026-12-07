@@ -42,7 +42,7 @@ ops! {
     // Vec3 (two slots: x | y << 32, then z, all f32)
     V3New, V3Add, V3Sub, V3MulS, V3DivS, V3Neg, V3Dot, V3Len, V3Get, V3Set,
     // lists (rc registers). `P`: elements are prim words, `R`: elements are object pointers
-    ListNewP, ListNewR, ListPushP, ListPushR, ListGetP, ListGetR, ListSetP, ListSetR, ListLen,
+    ListNewP, ListNewR, ListPushP, ListPushR, ListGetP, ListGetR, ListSetP, ListSetR, ListLen, ListTrunc,
     // move an element out of / back into a uniquely owned list (copy-on-write paths)
     ListTake, ListPutR,
     // refcounts and registers
@@ -51,6 +51,9 @@ ops! {
     ObjNew, ObjInitR, ObjInitP, ObjGetR, ObjGetP, ObjSetR, ObjSetP, ObjTake, ObjPut,
     // strings
     StrK, StrCat, StrEq, StrLen, StrFromI, StrFromF, StrFromB,
+    // the string library (L4h): find, slice, byte, map (trim/upper/lower), parse, fixed-decimals text,
+    // padding to a width, int in another radix
+    StrFind, StrSlice, StrByte, StrMap, StrParse, StrFixed, StrPad, StrRadix,
     // options of rc values: null is `none`
     IsNull, UnwrapR, AssertSome,
     // maps and sets (`P`/`R`: a word or an object pointer, key first then value)

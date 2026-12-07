@@ -149,7 +149,7 @@ use math
 struct Item { name: string, cost: int }
 fn go() -> int {
     let items = [Item { name: "c", cost: 30 }, Item { name: "a", cost: 10 }, Item { name: "b", cost: 20 }]
-    let sorted = items.sort_by(|i| i.cost)
+    let sorted = items.sorted_by(|i| i.cost)
     let rev = math::range(4).reversed()
     sorted[0].cost + sorted[2].cost * 100 + rev[0] * 10000 + rev[3] * 100000
 }
@@ -274,9 +274,9 @@ fn trait_impl_errors() {
         "cannot find trait",
     );
     has_error(
-        "impl int { fn f(self) -> int { 1 } }",
+        "impl (int, int) { fn f(self) -> int { 1 } }",
         "E0192",
-        "structs and enums",
+        "structs, enums",
     );
 }
 

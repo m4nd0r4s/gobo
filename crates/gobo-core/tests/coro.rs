@@ -86,8 +86,8 @@ fn run(src: &str, names: &[&str], dt: f64, frames: usize) -> Vec<Vec<i64>> {
 #[test]
 fn waits_resume_in_creation_order_at_the_right_frame() {
     let src = r#"
-use time::{wait, wait_frames, yield_frame}
-coro fn a() { mark(1); wait(0.5); mark(2); yield_frame(); mark(3) }
+use time::{wait, wait_frames, next_frame}
+coro fn a() { mark(1); wait(0.5); mark(2); next_frame(); mark(3) }
 coro fn b() { mark(10); wait(0.25); mark(11); wait_frames(2); mark(12) }
 "#;
     let m = run(src, &["a", "b"], 0.25, 5);
@@ -332,7 +332,7 @@ fn err_of(src: &str) -> String {
 fn what_cannot_wait_is_a_compile_error_with_the_chain() {
     // a plain function that waits is inferred to be a coroutine; a closure may not call one
     let e = err_of(
-        "use time::wait\n\nfn f() -> int { wait(1.0)\n 3 }\nfn g(xs: [int]) -> [int] { xs.sort_by(|x| { f()\n x }) }",
+        "use time::wait\n\nfn f() -> int { wait(1.0)\n 3 }\nfn g(xs: [int]) -> [int] { xs.sorted_by(|x| { f()\n x }) }",
     );
     assert!(
         e.contains("E0230") && e.contains("a closure cannot wait"),

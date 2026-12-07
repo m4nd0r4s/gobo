@@ -310,15 +310,9 @@ pub const TIME: HostModule = HostModule {
             false,
         ),
         f(
-            "yield_frame",
-            "yield_frame()",
-            "Suspend until the next frame.",
-            false,
-        ),
-        f(
             "next_frame",
             "next_frame() -> float",
-            "Suspend until the next frame; returns its delta time.",
+            "Suspend until the next frame; returns its delta time (`next_frame()` alone is the way to wait one frame; `wait_frames(n)` waits n).",
             false,
         ),
         f(
@@ -331,6 +325,12 @@ pub const TIME: HostModule = HostModule {
             "tween",
             "tween(place, to, seconds, Ease::..)",
             "Move a value to a target over time (sugar for a loop with `yield_frame`).",
+            false,
+        ),
+        f(
+            "animate",
+            "animate(seconds, Ease::.., |k| ..)",
+            "For that many seconds call the closure once per frame with the eased progress `k` (0 to 1, exactly 1 at the end).",
             false,
         ),
         f(

@@ -10,7 +10,7 @@
 //!   expression (`self.entity.pos`, `width`, `self.light.intensity`) and is written every frame,
 //!   so it should have no side effects. The language has no named arguments and no field-path
 //!   literals, so this is the typed form of `tween(entity, .field, from:, to:, secs, ease)`.
-//! * `ease::in_out_cubic` is the variant `Ease::InOutCubic` of the prelude's `Ease` enum.
+//! * `Ease::InOutCubic` is a variant of the prelude's `Ease` enum (`use math::Ease`); the L4g spelling `ease::in_out_cubic` is gone (`gobo migrate`).
 //!
 //! The pass only visits the user's items (the prelude is already written in plain Gobo).
 use gobo_syntax::Span;
@@ -80,18 +80,6 @@ fn block_expr(stmts: Vec<Stmt>, span: Span) -> Expr {
     }
 }
 
-/// `in_out_cubic` -> `InOutCubic`
-fn camel(s: &str) -> String {
-    s.split('_')
-        .map(|w| {
-            let mut c = w.chars();
-            c.next().map_or(String::new(), |f| {
-                f.to_ascii_uppercase().to_string() + c.as_str()
-            })
-        })
-        .collect()
-}
-
 impl Sugar {
     fn block(&mut self, b: &mut Block) {
         for s in &mut b.stmts {
@@ -111,11 +99,7 @@ impl Sugar {
         let span = e.span;
         let mut repl: Option<Expr> = None;
         match &mut e.kind {
-            ExprKind::Path(n) => {
-                if let Some(v) = n.strip_prefix("ease::") {
-                    *n = format!("Ease::{}", camel(v));
-                }
-            }
+            ExprKind::Path(_) => {}
             ExprKind::Call { callee, args } => {
                 let ExprKind::Path(name) = &callee.kind else {
                     return;
