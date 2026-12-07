@@ -218,6 +218,24 @@ impl Program {
             .position(|f| f.name == name)
             .map(|i| i as u32)
     }
+    /// A function by the name a person types: exact, or (for a project, where every name is
+    /// `module::name`) a bare `name` that exactly one user function has.
+    pub fn resolve_fn(&self, name: &str) -> Option<u32> {
+        if let Some(i) = self.func_index(name) {
+            return Some(i);
+        }
+        let suffix = format!("::{name}");
+        let mut found = None;
+        for (i, f) in self.funcs.iter().enumerate() {
+            if f.name.ends_with(&suffix) && !f.name.contains('<') && self.is_user_fn(i) {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some(i as u32);
+            }
+        }
+        found
+    }
     pub fn code_bytes(&self) -> usize {
         self.funcs
             .iter()

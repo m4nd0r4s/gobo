@@ -246,3 +246,48 @@ behaviour Walker requires Transform {
         beh.hooks
     );
 }
+
+#[test]
+fn project_tests_run_and_failures_name_their_file() {
+    use gobo_core::testing::{TestOptions, run_project_tests};
+    let a = "fn two() -> int { 2 }\ntest \"two\" { assert_eq(two(), 2) }";
+    let b = "use a::two\ntest \"broken\" {\n    assert_eq(two(), 3)\n}";
+    let rs = run_project_tests(
+        &src(&[("a", a), ("b", b)]),
+        None,
+        &TestOptions::default(),
+        &mut |_| {},
+    )
+    .unwrap_or_else(|e| panic!("{}", e.render()));
+    assert_eq!(rs.len(), 2);
+    assert!(rs.iter().any(|r| r.name == "a::two" && r.passed));
+    let bad = rs.iter().find(|r| r.name == "b::broken").unwrap();
+    assert!(!bad.passed);
+    assert_eq!(bad.location, Some((3, 5)));
+    assert_eq!(bad.location_file.as_deref(), Some("scripts/b.gobo"));
+}
+
+#[test]
+fn a_bare_function_name_finds_the_one_module_that_has_it() {
+    let (p, _) = compile_project(
+        &src(&[
+            ("a", "fn go() -> int { 1 }"),
+            ("b", "fn run() -> int { 2 }"),
+        ]),
+        None,
+        &[],
+        None,
+    )
+    .unwrap();
+    assert!(p.resolve_fn("go").is_some());
+    assert_eq!(p.func_index("go"), None);
+    assert!(p.resolve_fn("b::run").is_some());
+    let (p, _) = compile_project(
+        &src(&[("a", "fn go() -> int { 1 }"), ("b", "fn go() -> int { 2 }")]),
+        None,
+        &[],
+        None,
+    )
+    .unwrap();
+    assert!(p.resolve_fn("go").is_none(), "ambiguous");
+}

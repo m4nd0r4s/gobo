@@ -1,15 +1,17 @@
 //! The `gobo` command.
 //!
 //! ```text
-//! gobo check FILE                      type-check and compile; print diagnostics
+//! gobo check FILE|DIR                  type-check and compile; print diagnostics (a directory, or a file
+//!                                      under a `gobo.toml`, is a project: every `.gobo` file below the
+//!                                      root is a module, see docs/guide/modules.md)
 //! gobo schema FILE [--json]            the type table (RON, or JSON), no code is run
-//! gobo run FILE FN [ARGS...] [--log LEVEL]  call a function with int, float, bool or string arguments;
+//! gobo run FILE|DIR FN [ARGS...] [--log LEVEL]  call a function with int, float, bool or string arguments;
 //!                                      `print` goes to stdout, `log::*` to stderr (`GOBO_LOG` sets the level)
 //! gobo validate FILE TYPE INSTANCE     run the type's validator on a .data.ron instance
 //! gobo repl                            read-eval-print loop (`:help` inside)
 //! gobo fmt [--check] FILE...           format in place (`--check`: list the files that would change)
 //! gobo dap                      a debug adapter over stdio that runs a script or a test (VS Code)
-//! gobo test FILE [FILTER] [--junit F] [--json] [--log LEVEL] [--show-output | --nocapture]
+//! gobo test FILE|DIR [FILTER] [--junit F] [--json] [--log LEVEL] [--show-output | --nocapture]
 //!                                      run `test "..." { }` blocks and `@test` functions; what a test
 //!                                      prints is shown under the failing ones (and the passing ones
 //!                                      with `--show-output`; `--nocapture` streams it as it happens)
@@ -17,6 +19,7 @@
 //! gobo lsp                             the language server over stdio (the same as `gobo-lsp`)
 //! ```
 use gobo_core::log::LogLevel;
+use gobo_core::project::ProjectSource;
 use gobo_core::schema::{TypeRef, Value, type_table};
 use gobo_core::vm::{Limits, Vm};
 use gobo_core::{compile_source, render_diagnostics};
@@ -26,6 +29,11 @@ use std::sync::Arc;
 
 fn read(path: &str) -> Result<String, String> {
     std::fs::read_to_string(path).map_err(|e| format!("cannot read `{path}`: {e}"))
+}
+
+/// The sources a path names: a directory or a file of a project (several files), or a lone file.
+fn open_sources(path: &str) -> Result<Vec<ProjectSource>, String> {
+    gobo_core::project::open(std::path::Path::new(path))
 }
 
 fn module_name(path: &str) -> String {
@@ -73,16 +81,28 @@ fn run_cmd(args: &[String]) -> Result<(), String> {
     let mut args = args.to_vec();
     let level = take_log_level(&mut args)?;
     let [file, func, rest @ ..] = args.as_slice() else {
-        return Err("usage: gobo run FILE FN [ARGS...]".into());
+        return Err("usage: gobo run FILE|DIR FN [ARGS...]".into());
     };
-    let src = read(file)?;
-    let table = type_table(&module_name(file), &src, &[])
-        .map_err(|d| render_diagnostics(file, &src, &d))?;
-    let desc = table
-        .fns
-        .iter()
-        .find(|f| &f.name == func)
-        .ok_or_else(|| format!("no function `{func}` in {file}"))?;
+    let sources = open_sources(file)?;
+    let (hir, map) =
+        gobo_core::check_project(&sources, None, &[], true, None).map_err(|e| e.render())?;
+    let table = gobo_core::schema::TypeTable::from_hir(&module_name(file), &hir);
+    // a project's functions are `module::name`: a bare name works when only one has it
+    let exact = table.fns.iter().find(|f| &f.name == func);
+    let suffix = format!("::{func}");
+    let mut by_suffix = table.fns.iter().filter(|f| f.name.ends_with(&suffix));
+    let desc = match (exact, by_suffix.next(), by_suffix.next()) {
+        (Some(f), _, _) => f,
+        (None, Some(f), None) => f,
+        (None, Some(a), Some(b)) => {
+            return Err(format!(
+                "`{func}` is ambiguous in {file}: `{}` or `{}`",
+                a.name, b.name
+            ));
+        }
+        (None, None, _) => return Err(format!("no function `{func}` in {file}")),
+    };
+    let func = &desc.name;
     if desc.params.len() != rest.len() {
         return Err(format!(
             "`{func}` takes {} arguments, got {}",
@@ -96,14 +116,21 @@ fn run_cmd(args: &[String]) -> Result<(), String> {
         .zip(rest)
         .map(|((_, t), a)| arg_value(t, a))
         .collect::<Result<_, _>>()?;
-    let prog = compile_source(&src, &[]).map_err(|d| render_diagnostics(file, &src, &d))?;
+    let prog = gobo_core::compile::compile(&hir).map_err(|d| {
+        gobo_core::ProjectError {
+            map: map.clone(),
+            diagnostics: d,
+        }
+        .render()
+    })?;
     let mut vm = Vm::new(Arc::new(prog), vec![], Limits::default()).map_err(|e| e.to_string())?;
     vm.set_log_level(level);
-    vm.set_source(file, &src);
+    let map = Arc::new(map);
+    vm.set_source_map(map.clone());
     let id = vm.program().func_index(func).unwrap();
     let v = vm
         .call_values_hostless(id, &vals)
-        .map_err(|e| e.render(file, &src))?;
+        .map_err(|e| e.render_map(&map))?;
     println!("{}", v.display());
     Ok(())
 }
@@ -231,7 +258,7 @@ fn test_cmd(args: &[String]) -> ExitCode {
         );
         return ExitCode::FAILURE;
     };
-    let src = match read(file) {
+    let sources = match open_sources(file) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("{e}");
@@ -248,17 +275,17 @@ fn test_cmd(args: &[String]) -> ExitCode {
         log_level: level,
         capture: json || !nocapture,
     };
-    let results = match gobo_core::testing::run_tests_opts(&src, filter, &opts, &mut |e| {
+    let results = match gobo_core::testing::run_project_tests(&sources, filter, &opts, &mut |e| {
         if json {
             println!("{}", gobo_core::testing::json_line(file, e));
         }
     }) {
         Ok(r) => r,
-        Err(d) => {
+        Err(e) => {
             if json {
-                println!("{}", gobo_core::testing::json_compile_error(file, &src, &d));
+                println!("{}", gobo_core::testing::json_project_error(file, &e));
             }
-            eprintln!("{}", render_diagnostics(file, &src, &d));
+            eprintln!("{}", e.render());
             return ExitCode::FAILURE;
         }
     };
@@ -331,16 +358,20 @@ fn main() -> ExitCode {
     match args.first().map(String::as_str) {
         Some("check") => {
             let Some(file) = args.get(1) else {
-                return fail("usage: gobo check FILE".into());
+                return fail("usage: gobo check FILE|DIR".into());
             };
-            match read(file) {
+            match open_sources(file) {
                 Err(e) => fail(e),
-                Ok(src) => match compile_source(&src, &[]) {
+                Ok(srcs) => match gobo_core::compile_project(&srcs, None, &[], None) {
+                    Ok(_) if srcs.len() > 1 => {
+                        println!("ok: {file} ({} files)", srcs.len());
+                        ExitCode::SUCCESS
+                    }
                     Ok(_) => {
                         println!("ok: {file}");
                         ExitCode::SUCCESS
                     }
-                    Err(d) => fail(render_diagnostics(file, &src, &d)),
+                    Err(e) => fail(e.render()),
                 },
             }
         }
@@ -348,9 +379,11 @@ fn main() -> ExitCode {
             let Some(file) = args.get(1) else {
                 return fail("usage: gobo schema FILE [--json]".into());
             };
-            match read(file) {
+            match open_sources(file) {
                 Err(e) => fail(e),
-                Ok(src) => match type_table(&module_name(file), &src, &[]) {
+                Ok(srcs) => match gobo_core::check_project(&srcs, None, &[], false, None)
+                    .map(|(h, _)| gobo_core::schema::TypeTable::from_hir(&module_name(file), &h))
+                {
                     Ok(t) => {
                         print!(
                             "{}",
@@ -362,7 +395,7 @@ fn main() -> ExitCode {
                         );
                         ExitCode::SUCCESS
                     }
-                    Err(d) => fail(render_diagnostics(file, &src, &d)),
+                    Err(e) => fail(e.render()),
                 },
             }
         }
@@ -383,8 +416,10 @@ fn main() -> ExitCode {
             let Some(file) = args.get(1) else {
                 return fail("usage: gobo disasm FILE [FN]".into());
             };
-            match read(file).and_then(|src| {
-                compile_source(&src, &[]).map_err(|d| render_diagnostics(file, &src, &d))
+            match open_sources(file).and_then(|srcs| {
+                gobo_core::compile_project(&srcs, None, &[], None)
+                    .map(|(p, _)| p)
+                    .map_err(|e| e.render())
             }) {
                 Err(e) => fail(e),
                 Ok(prog) => {

@@ -67,6 +67,61 @@ fn is_ident(s: &str) -> bool {
         && cs.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
+/// The marker file of a script root: a directory with a `gobo.toml` (it may be empty) is a project,
+/// and the `.gobo` files below it are its modules.
+pub const MARKER: &str = "gobo.toml";
+
+/// The script root a file belongs to: the nearest ancestor directory that has a [`MARKER`].
+pub fn find_root(file: &std::path::Path) -> Option<std::path::PathBuf> {
+    let abs = std::fs::canonicalize(file).ok()?;
+    let mut dir = abs.parent()?;
+    for _ in 0..24 {
+        if dir.join(MARKER).is_file() {
+            return Some(dir.to_path_buf());
+        }
+        dir = dir.parent()?;
+    }
+    None
+}
+
+/// What a command line path names: a directory is a project; a file inside a marked script root
+/// is that project; any other file is a lone script. The paths are those of the user (relative to
+/// where they are, when they are under it).
+pub fn open(path: &std::path::Path) -> Result<Vec<ProjectSource>, String> {
+    if !path.is_dir() && find_root(path).is_none() {
+        return discover(path);
+    }
+    let mut srcs = open_absolute(path)?;
+    // keep the paths relative to where the user is, like a lone file's
+    if let Ok(cwd) = std::env::current_dir() {
+        for s in &mut srcs {
+            if let Ok(rel) = std::path::Path::new(&s.path).strip_prefix(&cwd) {
+                s.path = rel.to_string_lossy().into_owned();
+            }
+        }
+    }
+    Ok(srcs)
+}
+
+/// As [`open`], with absolute paths (an editor's debugger needs them).
+pub fn open_absolute(path: &std::path::Path) -> Result<Vec<ProjectSource>, String> {
+    let canon =
+        std::fs::canonicalize(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    if canon.is_dir() {
+        return discover(&canon);
+    }
+    if let Some(root) = find_root(&canon) {
+        let srcs = discover(&root)?;
+        if srcs
+            .iter()
+            .any(|s| std::fs::canonicalize(&s.path).is_ok_and(|p| p == canon))
+        {
+            return Ok(srcs);
+        }
+    }
+    discover(&canon)
+}
+
 /// The `.gobo` files under a script root (or one file), sorted by path, as sources. A single file
 /// is a lone script (module `""`); a directory gives every file its module name.
 pub fn discover(root: &std::path::Path) -> Result<Vec<ProjectSource>, String> {

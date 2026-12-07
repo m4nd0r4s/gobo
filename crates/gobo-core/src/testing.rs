@@ -17,6 +17,8 @@ pub struct TestResult {
     pub message: Option<String>,
     /// `(line, column)` of the failing instruction, 1-based.
     pub location: Option<(u32, u32)>,
+    /// The file of `location` when it is not the suite's (a test of a project, which has many).
+    pub location_file: Option<String>,
     pub duration: Duration,
     /// What the test printed and logged (`print`, `log::*` at or above the runner's level), in
     /// order. The runner captures it; the caller decides whether to show it.
@@ -130,6 +132,23 @@ pub fn failure_of(src: &str, e: &ScriptError) -> (String, Option<(u32, u32)>) {
     (message, location)
 }
 
+/// As [`failure_of`] for a project: the file of the location too.
+pub fn failure_in(
+    map: &gobo_syntax::SourceMap,
+    e: &ScriptError,
+) -> (String, Option<(u32, u32)>, Option<String>) {
+    let (message, _) = failure_of("", e);
+    let at = e.frames.first().map(|fr| {
+        let (f, l, c) = map.line_col(fr.offset);
+        (f.to_string(), l as u32, c as u32)
+    });
+    (
+        message,
+        at.as_ref().map(|(_, l, c)| (*l, *c)),
+        at.map(|(f, _, _)| f),
+    )
+}
+
 /// Compile `src` and run its tests whose name contains `filter` (all of them for `None`).
 /// Compile errors are returned as such; a test that traps is a failed test.
 pub fn run_tests(src: &str, filter: Option<&str>) -> Result<Vec<TestResult>, Vec<Diagnostic>> {
@@ -154,6 +173,34 @@ pub fn run_tests_opts(
 ) -> Result<Vec<TestResult>, Vec<Diagnostic>> {
     let hir = crate::check_source(src, &[], true)?;
     let prog = Arc::new(crate::compile::compile(&hir)?);
+    let map = Arc::new(gobo_syntax::SourceMap::single(opts.file, src));
+    Ok(run_tests_prog(&hir, prog, map, filter, opts, on))
+}
+
+/// Run the tests of a project (the `.gobo` files of a script root, see [`crate::project`]).
+/// `opts.file` names the project (its root) in the reports.
+pub fn run_project_tests(
+    sources: &[crate::project::ProjectSource],
+    filter: Option<&str>,
+    opts: &TestOptions<'_>,
+    on: &mut dyn FnMut(&TestEvent<'_>),
+) -> Result<Vec<TestResult>, crate::ProjectError> {
+    let (hir, map) = crate::check_project(sources, None, &[], true, None)?;
+    let prog = match crate::compile::compile(&hir) {
+        Ok(p) => Arc::new(p),
+        Err(diagnostics) => return Err(crate::ProjectError { map, diagnostics }),
+    };
+    Ok(run_tests_prog(&hir, prog, Arc::new(map), filter, opts, on))
+}
+
+fn run_tests_prog(
+    hir: &crate::hir::Hir,
+    prog: Arc<crate::bytecode::Program>,
+    map: Arc<gobo_syntax::SourceMap>,
+    filter: Option<&str>,
+    opts: &TestOptions<'_>,
+    on: &mut dyn FnMut(&TestEvent<'_>),
+) -> Vec<TestResult> {
     let wanted: Vec<(usize, String)> = hir
         .fns
         .iter()
@@ -177,11 +224,15 @@ pub fn run_tests_opts(
         on(&TestEvent::TestStart { name: &name });
         let started = Instant::now();
         let out = LogBuffer::new();
-        let done = |passed: bool, message: Option<String>, location| TestResult {
+        let done = |passed: bool,
+                    message: Option<String>,
+                    location,
+                    location_file: Option<String>| TestResult {
             name: name.clone(),
             passed,
             message,
             location,
+            location_file,
             duration: started.elapsed(),
             output: out.take(),
         };
@@ -190,26 +241,29 @@ pub fn run_tests_opts(
                 false,
                 Some("a test takes no parameters and returns nothing".into()),
                 None,
+                None,
             )
         } else {
             match Vm::new(prog.clone(), vec![], test_limits()) {
-                Err(e) => done(false, Some(e.to_string()), None),
+                Err(e) => done(false, Some(e.to_string()), None, None),
                 Ok(mut vm) => {
                     if opts.capture {
                         vm.set_log_sink(Box::new(out.clone()));
                     }
                     vm.set_log_level(opts.log_level);
-                    vm.set_source(opts.file, src);
+                    vm.set_source_map(map.clone());
                     let outcome = if prog.funcs[i].may_yield {
                         run_coro_test(&mut vm, i as u32)
                     } else {
                         vm.call_values_hostless(i as u32, &[]).map(|_| ())
                     };
                     match outcome {
-                        Ok(()) => done(true, None, None),
+                        Ok(()) => done(true, None, None, None),
                         Err(e) => {
-                            let (message, location) = failure_of(src, &e);
-                            done(false, Some(message), location)
+                            let (message, location, file) = failure_in(&map, &e);
+                            // a lone file is the suite's own file
+                            let file = file.filter(|_| !map.is_single());
+                            done(false, Some(message), location, file)
                         }
                     }
                 }
@@ -224,7 +278,7 @@ pub fn run_tests_opts(
         failed,
         ms: suite.elapsed().as_secs_f64() * 1e3,
     });
-    Ok(results)
+    results
 }
 
 fn json_str(s: &str) -> String {
@@ -295,6 +349,9 @@ pub fn json_line(file: &str, e: &TestEvent<'_>) -> String {
             }
             if let Some((l, c)) = r.location {
                 s.push_str(&format!(",\"line\":{l},\"column\":{c}"));
+                if let Some(f) = &r.location_file {
+                    s.push_str(&format!(",\"source\":{}", json_str(f)));
+                }
             }
             s.push_str(&format!(
                 ",\"duration_ms\":{:.3},\"output\":[{}]}}",
@@ -334,6 +391,28 @@ pub fn json_compile_error(file: &str, src: &str, diags: &[Diagnostic]) -> String
     )
 }
 
+/// As [`json_compile_error`] for a project: each diagnostic names its file.
+pub fn json_project_error(root: &str, e: &crate::ProjectError) -> String {
+    let items: Vec<String> = e
+        .diagnostics
+        .iter()
+        .map(|d| {
+            let (f, l, c) = e.map.line_col(d.span.start);
+            format!(
+                "{{\"code\":{},\"message\":{},\"source\":{},\"line\":{l},\"column\":{c}}}",
+                json_str(d.code),
+                json_str(&d.message),
+                json_str(f)
+            )
+        })
+        .collect();
+    format!(
+        "{{\"event\":\"compile_error\",\"file\":{},\"diagnostics\":[{}]}}",
+        json_str(root),
+        items.join(",")
+    )
+}
+
 /// The plain-text report: one line per test, the failures explained, a summary line.
 pub fn report(file: &str, results: &[TestResult]) -> String {
     report_with(file, results, false)
@@ -359,7 +438,8 @@ pub fn report_with(file: &str, results: &[TestResult], show_output: bool) -> Str
                 s.push_str(&format!("    {line}\n"));
             }
             if let Some((l, c)) = r.location {
-                s.push_str(&format!("    at {file}:{l}:{c}\n"));
+                let at = r.location_file.as_deref().unwrap_or(file);
+                s.push_str(&format!("    at {at}:{l}:{c}\n"));
             }
         }
     }
@@ -425,7 +505,7 @@ pub fn junit(file: &str, results: &[TestResult]) -> String {
             let msg = r.message.clone().unwrap_or_default();
             let at = r
                 .location
-                .map(|(l, c)| format!("{file}:{l}:{c}"))
+                .map(|(l, c)| format!("{}:{l}:{c}", r.location_file.as_deref().unwrap_or(file)))
                 .unwrap_or_default();
             s.push_str(&format!(
                 ">\n    <failure message=\"{}\">{}\n{}</failure>\n{sysout}  </testcase>\n",

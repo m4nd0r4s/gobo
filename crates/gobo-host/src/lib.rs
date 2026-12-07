@@ -420,6 +420,8 @@ pub enum LoadError {
     Vm(VmError),
     /// The interface declares a host function the engine has no implementation for.
     MissingHost(String),
+    /// A project (several files) does not compile: the diagnostics name their files.
+    Project(gobo_core::ProjectError),
 }
 impl LoadError {
     pub fn render(&self, file: &str, src: &str) -> String {
@@ -427,6 +429,7 @@ impl LoadError {
             LoadError::Compile(d) => gobo_core::render_diagnostics(file, src, d),
             LoadError::Vm(e) => e.to_string(),
             LoadError::MissingHost(n) => format!("no host function `{n}` is bound"),
+            LoadError::Project(e) => e.render(),
         }
     }
 }
@@ -441,6 +444,12 @@ impl std::fmt::Display for LoadError {
             ),
             LoadError::Vm(e) => e.fmt(f),
             LoadError::MissingHost(n) => write!(f, "no host function `{n}` is bound"),
+            LoadError::Project(e) => write!(
+                f,
+                "{} compile error(s): {}",
+                e.diagnostics.len(),
+                e.diagnostics.first().map_or("", |d| &d.message)
+            ),
         }
     }
 }
@@ -603,6 +612,33 @@ impl<C> Engine<C> {
         Ok((hir, prog))
     }
 
+    /// Compile a project (the `.gobo` files of a script root, one module each) against this
+    /// engine's interface: the checked tree, the program and the source map for its diagnostics.
+    pub fn compile_project(
+        &self,
+        sources: &[gobo_core::project::ProjectSource],
+    ) -> Result<(gobo_core::hir::Hir, Program, gobo_syntax::SourceMap), gobo_core::ProjectError>
+    {
+        let iface = self.goboi();
+        let (hir, map) =
+            gobo_core::check_project(sources, Some(&iface), &[], true, self.assets.as_deref())?;
+        match gobo_core::compile::compile_with(&hir, gobo_core::compile::Options::default()) {
+            Ok(prog) => Ok((hir, prog, map)),
+            Err(diagnostics) => Err(gobo_core::ProjectError { map, diagnostics }),
+        }
+    }
+
+    /// As [`Engine::load_file`] for a project: log records and traps name the file they are in.
+    pub fn load_project(
+        &self,
+        sources: &[gobo_core::project::ProjectSource],
+    ) -> Result<Runtime<C>, LoadError> {
+        let (_, prog, map) = self.compile_project(sources).map_err(LoadError::Project)?;
+        let mut rt = self.instantiate(prog)?;
+        rt.vm.set_source_map(Arc::new(map));
+        Ok(rt)
+    }
+
     /// Compile, verify and instantiate a VM for `src`.
     pub fn load(&self, src: &str) -> Result<Runtime<C>, LoadError> {
         self.load_file("", src)
@@ -681,7 +717,7 @@ impl<C> Runtime<C> {
     pub fn func<A: Args, R: GoboTy>(&self, name: &str) -> Result<ScriptFn<A, R>, SigError> {
         let prog = self.vm.program();
         let id = prog
-            .func_index(name)
+            .resolve_fn(name)
             .ok_or_else(|| SigError(format!("no function `{name}`")))?;
         let f = &prog.funcs[id as usize];
         let ok = f.param_tys == A::tys() && f.ret_ty == R::TY;
