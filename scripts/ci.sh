@@ -34,6 +34,9 @@
 #    directory loading, per-file hot reload and `write_interface` (step 5), the language server across files
 #    and its keystroke latency on eight files (step 6b), and smoke runs of `gobo check|test|run` on the
 #    three-file example `editors/vscode/examples/project` below;
+# 6e. the Volley round (L4e): `math::*`/`rand::*` ops, update syntax and the `use` rule for the std modules (`gobo-core`
+#    `--test stdlib`), `spawn`/`despawn`/`set_res`/messages/export defaults in a headless Bevy app (`bevy_gobo` `spawn`, step 5),
+#    and `gobo check DIR` reading the project's `.goboi` (`gobo-cli` tests, step 3);
 # 7. a short libFuzzer run of every target (parse, pipeline, verify, ron, fmt, interface,
 #    reparse, lsp, asset) when
 #    nightly and cargo-fuzz exist (GOBO_FUZZ_SECS, default 20; set 0 to skip), seeded with the
@@ -106,6 +109,8 @@ cargo test -p gobo-core --release --test debug --test assets --test testrunner -
 ./target/editor/gobo test editors/vscode/examples/debug/brain.gobo --show-output | grep -q 'chase starts 10.0 m away'
 # L4d: a project is a directory with a gobo.toml; its files are modules that `use` each other
 cargo test -p gobo-core --release --test project --test project_fuzz
+# L4e: the std modules, update syntax, struct literals
+cargo test -p gobo-core --release --test stdlib
 ./target/editor/gobo check editors/vscode/examples/project | grep -q '(3 files)'
 ./target/editor/gobo test editors/vscode/examples/project | grep -q '3 passed; 0 failed'
 ./target/editor/gobo run editors/vscode/examples/project main 2>/dev/null | grep -q '^50.0$'
