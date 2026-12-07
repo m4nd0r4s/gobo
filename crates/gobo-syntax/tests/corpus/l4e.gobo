@@ -1,3 +1,5 @@
+use math
+use rand
 // L4e: struct update syntax, spawn, insert, remove, std math and rand
 struct P { x: float, y: float = 2.0 }
 resource Game { score: int = 0, lives: int = 3 }

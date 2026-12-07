@@ -1,3 +1,4 @@
+use math
 // L2 syntax: loops and destructuring (gobo-i2v.35).
 fn next(i: int) -> int? { if i < 5 { Some(i * 10) } else { none } }
 
@@ -35,7 +36,7 @@ behaviour Door requires Transform, Health {
     on start() { openness = 0.25 }
     on update(dt: float) {
         cooldown.tick(dt)
-        openness ?= approach(openness, 1.0, dt)
+        openness ?= math::approach(openness, 1.0, dt)
         self.entity.rotation = Quat { x: 0.0, y: openness, z: 0.0, w: 1.0 }
     }
     on event(e: Interacted) { send(Collected { value: 1 }) }
@@ -46,7 +47,7 @@ behaviour Door requires Transform, Health {
 @schedule(Update) @after(regenerate)
 system regenerate(dt: float) {
     for (var health, regen) in query<mut Health, Regen>(without: Regen, changed: Health) {
-        health.current = min(health.max, health.current + regen.per_second * dt)
+        health.current = math::min(health.max, health.current + regen.per_second * dt)
     }
     for var h in query<mut Health>() { h.current ?= 0.0 }
     for (e, maybe) in query<Entity, Option<Regen>>(any_of: (Health, Regen)) { let x = e }

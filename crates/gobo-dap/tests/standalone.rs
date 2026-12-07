@@ -24,6 +24,7 @@ fn chatty() {
     log::debug(\"hidden unless logLevel is debug\")
     log::warn(\"careful\")
 }
+use log
 ";
 
 struct Editor {

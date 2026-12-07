@@ -146,18 +146,6 @@ const INTRINSIC_DOCS: &[(&str, &str, &str)] = &[
         "fn Vec3(x: float, y: float, z: float) -> Vec3",
         "A three-component vector; integer literals are accepted for the components.",
     ),
-    ("sqrt", "fn sqrt(x: float) -> float", "The square root."),
-    ("abs", "fn abs(x: float) -> float", "The absolute value."),
-    (
-        "min",
-        "fn min(a: float, b: float) -> float",
-        "The smaller of two numbers.",
-    ),
-    (
-        "max",
-        "fn max(a: float, b: float) -> float",
-        "The larger of two numbers.",
-    ),
     (
         "dot",
         "fn dot(a: Vec3, b: Vec3) -> float",

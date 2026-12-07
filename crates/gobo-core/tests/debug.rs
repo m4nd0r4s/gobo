@@ -378,8 +378,8 @@ fn a_global_pause_stops_the_next_instruction_that_runs() {
 
 #[test]
 fn a_prelude_function_is_never_stepped_into() {
-    // `clamp` is in the prelude: its spans are not the user's lines
-    let src = "fn f(x: float) -> float {\n    clamp(x, 0.0, 1.0)\n}\n";
+    // `math::approach` is in the prelude: its spans are not the user's lines
+    let src = "fn f(x: float) -> float {\n    math::approach(x, 1.0, 5.0)\n}\nuse math\n";
     let mut vm = vm_of(src);
     let seen = attach(
         &mut vm,

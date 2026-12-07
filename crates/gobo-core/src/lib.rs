@@ -17,6 +17,7 @@ pub mod log;
 pub mod project;
 pub mod repl;
 pub mod schema;
+pub mod stdgate;
 pub mod stdlib;
 pub mod sugar;
 pub mod testing;
@@ -93,14 +94,13 @@ impl Timer {
         self.times_finished_this_tick = 0
     }
     fn fraction(self) -> float { if self.duration <= 0.0 { 1.0 } else { self.elapsed / self.duration } }
-    fn remaining(self) -> float { max(self.duration - self.elapsed, 0.0) }
+    fn remaining(self) -> float { math::max(self.duration - self.elapsed, 0.0) }
 }
 fn warn(message: string, at: string) -> Problem { Problem { severity: 0, message: message, at: at } }
 fn error(message: string, at: string) -> Problem { Problem { severity: 1, message: message, at: at } }
-fn clamp(x: float, lo: float, hi: float) -> float { min(max(x, lo), hi) }
-fn lerp(a: float, b: float, t: float) -> float { a + (b - a) * t }
-fn approach(current: float, target: float, step: float) -> float {
-    if current < target { min(current + step, target) } else { max(current - step, target) }
+/// `math::approach`: move `current` towards `target` by at most `step`.
+fn math__approach(current: float, target: float, step: float) -> float {
+    if current < target { math::min(current + step, target) } else { math::max(current - step, target) }
 }
 /// Easing curves for `tween` and `animate`, from 0 to 1 over `k` in 0..1 (`ease::in_out_cubic` is
 /// the variant `Ease::InOutCubic`).
@@ -121,7 +121,7 @@ fn ease_out_bounce(k: float) -> float {
 }
 /// The eased value of `k` (clamped to 0..1) under `e`.
 fn ease_apply(e: Ease, k0: float) -> float {
-    let k = clamp(k0, 0.0, 1.0)
+    let k = math::clamp(k0, 0.0, 1.0)
     let u = 1.0 - k
     match e {
         Ease::Linear => k,
@@ -145,18 +145,18 @@ coro fn wait_until(pred: fn() -> bool) {
 coro fn animate(secs: float, e: Ease, f: fn(float)) {
     var t = 0.0
     while t < secs {
-        t = min(t + next_frame(), secs)
+        t = math::min(t + next_frame(), secs)
         f(ease_apply(e, t / secs))
     }
     if secs <= 0.0 { f(1.0) }
 }
-fn radians(deg: float) -> float { deg * 0.017453292519943295 }
-fn degrees(rad: float) -> float { rad * 57.29577951308232 }
-fn sign(x: float) -> float { if x > 0.0 { 1.0 } else if x < 0.0 { -1.0 } else { 0.0 } }
-fn imin(a: int, b: int) -> int { if a < b { a } else { b } }
-fn imax(a: int, b: int) -> int { if a > b { a } else { b } }
-fn iabs(a: int) -> int { if a < 0 { -a } else { a } }
-fn clamp_int(x: int, lo: int, hi: int) -> int { imin(imax(x, lo), hi) }
+fn math__radians(deg: float) -> float { deg * 0.017453292519943295 }
+fn math__degrees(rad: float) -> float { rad * 57.29577951308232 }
+fn math__sign(x: float) -> float { if x > 0.0 { 1.0 } else if x < 0.0 { -1.0 } else { 0.0 } }
+fn math__imin(a: int, b: int) -> int { if a < b { a } else { b } }
+fn math__imax(a: int, b: int) -> int { if a > b { a } else { b } }
+fn math__iabs(a: int) -> int { if a < 0 { -a } else { a } }
+fn math__iclamp(x: int, lo: int, hi: int) -> int { math__imin(math__imax(x, lo), hi) }
 /// Apply `f` to every element.
 fn map<T, U>(xs: [T], f: fn(T) -> U) -> [U] {
     var out: [U] = []
@@ -369,6 +369,10 @@ pub fn check_source_assets(
     if parse_errors(&parsed) {
         return Err(parsed.diagnostics);
     }
+    let gate = stdgate::check(&parsed, &Default::default());
+    if !gate.is_empty() {
+        return Err(gate);
+    }
     let mut iface = builtin_interface_items();
     if let Some(i) = interface {
         let ip = gobo_syntax::parse_interface(i);
@@ -535,6 +539,13 @@ pub fn link_parsed(
                 )
                 .with_help("a module is named by its path under the script root"),
             );
+        }
+    }
+    let modules: std::collections::HashSet<&str> = files.iter().map(|f| f.module).collect();
+    for (f, base) in files.iter().zip(&bases) {
+        for mut d in stdgate::check(f.parsed, &modules) {
+            d.shift(*base);
+            diagnostics.push(d);
         }
     }
     let mut iface = builtin_interface_items();

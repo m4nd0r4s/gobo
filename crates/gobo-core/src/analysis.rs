@@ -57,9 +57,11 @@ pub fn analyze_with_assets(
     bodies: bool,
     assets: Option<&dyn crate::assets::AssetSchemaProvider>,
 ) -> Analysis {
+    let mut diags = parsed.diagnostics.clone();
+    diags.extend(crate::stdgate::check(parsed, &Default::default()));
     analyze_user(
         &parsed.module,
-        parsed.diagnostics.clone(),
+        diags,
         parsed.tree.source(),
         interface,
         host,

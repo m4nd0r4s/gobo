@@ -450,7 +450,7 @@ fn the_repl_evaluates_with_no_frame_while_the_game_runs() {
     let r = ed.ok(
         "evaluate",
         obj([
-            ("expression", "clamp(7.5, 0.0, 2.0) + 1.0".into()),
+            ("expression", "math::clamp(7.5, 0.0, 2.0) + 1.0".into()),
             ("context", "repl".into()),
         ]),
     );

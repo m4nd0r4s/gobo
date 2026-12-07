@@ -2434,6 +2434,7 @@ impl<'a> FnCompiler<'a> {
             }
             Std::RandInt => self.emit(abc(Op::RandI, dst, regs[0], regs[1])),
             Std::RandSeed => self.emit(abc(Op::RandSeed, regs[0], 0, 0)),
+            Std::Prelude => unreachable!("the checker calls the prelude function"),
         };
         self.next = mark;
         dst

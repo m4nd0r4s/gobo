@@ -1,10 +1,11 @@
+use math
 use bullets::*
 use enemies::formation
 
 fn farthest(dt: float) -> float {
     var best = 0.0
     for b in formation::volley(4) {
-        best = max(best, advanced(b, dt))
+        best = math::max(best, advanced(b, dt))
     }
     best
 }

@@ -120,6 +120,22 @@ fn max(a: float, b: float) -> float
 fn clamp(x: float, lo: float, hi: float) -> float
 /// The point `t` of the way from `a` to `b` (`t` is not limited to 0..1).
 fn lerp(a: float, b: float, t: float) -> float
+/// Move `current` towards `target` by at most `step`, without passing it.
+fn approach(current: float, target: float, step: float) -> float
+/// Degrees to radians.
+fn radians(deg: float) -> float
+/// Radians to degrees.
+fn degrees(rad: float) -> float
+/// -1.0, 0.0 or 1.0 by the sign of `x`.
+fn sign(x: float) -> float
+/// The smaller of two ints (there is no overloading: the int forms start with `i`).
+fn imin(a: int, b: int) -> int
+/// The larger of two ints.
+fn imax(a: int, b: int) -> int
+/// The absolute value of an int.
+fn iabs(a: int) -> int
+/// An int limited to `lo..=hi`.
+fn iclamp(x: int, lo: int, hi: int) -> int
 module rand
 /// A float in `0.0 <= x < 1.0`, from the VM's own generator (xoshiro256++): the same seed gives the same sequence.
 fn float() -> float
@@ -148,6 +164,8 @@ pub enum Std {
     RandRange,
     RandInt,
     RandSeed,
+    /// Written in Gobo in the prelude as `math__name` (the checker rewrites the call).
+    Prelude,
 }
 
 /// The unary functions `MathF` computes, indexed by its `c` operand.
@@ -188,11 +206,36 @@ pub fn builtin(host_name: &str) -> Option<Std> {
         ("math", "max") => Std::Max,
         ("math", "clamp") => Std::Clamp,
         ("math", "lerp") => Std::Lerp,
+        (
+            "math",
+            "approach" | "radians" | "degrees" | "sign" | "imin" | "imax" | "iabs" | "iclamp",
+        ) => Std::Prelude,
         ("math", u) => Std::Unary(UNARY.iter().position(|n| *n == u)? as u8),
         ("rand", "float") => Std::RandFloat,
         ("rand", "range") => Std::RandRange,
         ("rand", "int") => Std::RandInt,
         ("rand", "seed") => Std::RandSeed,
+        _ => return None,
+    })
+}
+
+/// Where a function that used to be a bare global lives now.
+pub fn moved(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "sqrt" => "math::sqrt",
+        "abs" => "math::abs",
+        "min" => "math::min",
+        "max" => "math::max",
+        "clamp" => "math::clamp",
+        "lerp" => "math::lerp",
+        "approach" => "math::approach",
+        "radians" => "math::radians",
+        "degrees" => "math::degrees",
+        "sign" => "math::sign",
+        "imin" => "math::imin",
+        "imax" => "math::imax",
+        "iabs" => "math::iabs",
+        "clamp_int" => "math::iclamp",
         _ => return None,
     })
 }

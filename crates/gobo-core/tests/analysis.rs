@@ -156,7 +156,7 @@ fn requires_transform_fix() {
 #[test]
 fn calling_a_function_without_parentheses_offers_the_call() {
     let iface = "module time\nfn dt() -> float\n";
-    let src = "fn f() -> float { time::dt * 2.0 }\n";
+    let src = "fn f() -> float { time::dt * 2.0 }\nuse time\n";
     let a = run_with(src, iface);
     let d = code(&a, "E0101");
     assert!(

@@ -28,7 +28,7 @@ fn f(v: Value) -> f64 {
     v.as_f64().unwrap_or_else(|| panic!("{v:?}"))
 }
 
-const MATH: &str = r#"
+const MATH: &str = r#"use math
 fn trig(x: float) -> float { math::sin(x) * math::sin(x) + math::cos(x) * math::cos(x) }
 fn all(x: float) -> [float] {
     [math::sin(x), math::cos(x), math::tan(x), math::asin(0.5), math::acos(0.5), math::atan(1.0),
@@ -92,7 +92,7 @@ fn math_functions_match_the_float_ones() {
     }
 }
 
-const RAND: &str = r#"
+const RAND: &str = r#"use rand
 fn rolls(seed: int) -> [int] {
     rand::seed(seed)
     var out: [int] = []
@@ -176,4 +176,71 @@ fn update_syntax_errors_name_the_problem() {
     )
     .unwrap_err();
     assert!(format!("{e:?}").contains("no field `y`"), "{e:?}");
+}
+
+fn errors(src: &str) -> String {
+    format!(
+        "{:?}",
+        gobo_core::compile_source(src, &[])
+            .err()
+            .unwrap_or_default()
+    )
+}
+
+#[test]
+fn std_modules_need_a_use() {
+    let e = errors("fn f() -> float { math::sin(1.0) }");
+    assert!(e.contains("E0256") && e.contains("add `use math`"), "{e}");
+    let e = errors("fn f() { rand::seed(1) }\nfn g() { log::info(\"x\") }");
+    assert!(e.contains("`rand`") && e.contains("`log`"), "{e}");
+    // the quick fix is an edit that inserts the line
+    let ds = gobo_core::compile_source("fn f() -> float { math::sin(1.0) }", &[]).unwrap_err();
+    assert_eq!(ds[0].fixes[0].edits[0].1, "use math\n");
+    // every form of `use` satisfies it
+    for head in [
+        "use math",
+        "use math::sin",
+        "use math::{sin, cos}",
+        "use math::*",
+    ] {
+        let src = format!("{head}\nfn f() -> float {{ math::sin(1.0) }}");
+        assert!(gobo_core::compile_source(&src, &[]).is_ok(), "{head}");
+    }
+    // a bare name needs the import too, and a moved global says where it went
+    assert!(gobo_core::compile_source("use math::sin\nfn f() -> float { sin(0.0) }", &[]).is_ok());
+    let e = errors("fn f() -> float { sin(0.0) }");
+    assert!(e.contains("E0113"), "{e}");
+    let e = errors("fn f() -> float { min(1.0, 2.0) }");
+    assert!(e.contains("moved to the `math` module"), "{e}");
+    let e = errors("fn f() -> int { imax(1, 2) }");
+    assert!(e.contains("math::imax"), "{e}");
+}
+
+#[test]
+fn in_a_project_each_file_asks_for_what_it_uses() {
+    use gobo_core::project::ProjectSource;
+    let files = vec![
+        ProjectSource {
+            path: "a.gobo".into(),
+            module: "a".into(),
+            text: "use math\nfn f() -> float { math::sin(0.0) }\n".into(),
+        },
+        ProjectSource {
+            path: "b.gobo".into(),
+            module: "b".into(),
+            text: "fn g() -> float { math::cos(0.0) }\n".into(),
+        },
+    ];
+    let e = gobo_core::compile_project(&files, None, &[], None)
+        .err()
+        .expect("b has no use");
+    let text = format!("{:?}", e.diagnostics);
+    assert!(text.contains("E0256"), "{text}");
+    let d = e.diagnostics.iter().find(|d| d.code == "E0256").unwrap();
+    assert!(e.render().contains("b.gobo"), "{}", e.render());
+    assert_eq!(
+        e.diagnostics.iter().filter(|d| d.code == "E0256").count(),
+        1,
+        "{d:?}"
+    );
 }

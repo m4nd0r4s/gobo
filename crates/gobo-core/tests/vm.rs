@@ -90,7 +90,7 @@ fn while_loop_and_assign() {
 
 #[test]
 fn float_math_and_casts() {
-    let src = "fn f(n: int) -> float {\n let x = n as float * 1.5\n sqrt(x * x) + 2\n}\nfn g(x: float) -> int { x as int }";
+    let src = "fn f(n: int) -> float {\n let x = n as float * 1.5\n math::sqrt(x * x) + 2\n}\nfn g(x: float) -> int { x as int }\nuse math\n";
     assert_eq!(run(src, "f", &[4], 1), vec![f(8.0)]);
     assert_eq!(run(src, "g", &[f(-3.9)], 1), vec![(-3i64) as u64]);
 }

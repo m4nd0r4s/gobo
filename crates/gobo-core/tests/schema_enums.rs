@@ -7,7 +7,7 @@ use gobo_core::vm::{Limits, Vm, live_objects};
 use gobo_core::{compile_source, render_diagnostics};
 use std::sync::Arc;
 
-const SRC: &str = r#"
+const SRC: &str = r#"use math
 /// How the door reacts.
 enum Mode {
     Closed,
@@ -30,7 +30,7 @@ data Door {
     export tint: Gradient = Gradient { stops: [GradientStop { t: 0.0, color: Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 } }] }
 }
 
-fn snap(a: float) -> float { clamp(a, 0.0, 180.0) }
+fn snap(a: float) -> float { math::clamp(a, 0.0, 180.0) }
 
 validate Door(self) -> [Problem] {
     var out: [Problem] = []

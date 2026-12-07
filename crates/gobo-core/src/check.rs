@@ -3845,6 +3845,13 @@ impl Checker<'_> {
         expect: Option<Ty>,
         span: Span,
     ) -> HExpr {
+        // `math::imin(..)`: the std functions written in Gobo live in the prelude as `math__imin`
+        if let Some(rest) = name.strip_prefix("math::")
+            && crate::stdlib::builtin(name) == Some(crate::stdlib::Std::Prelude)
+            && self.fn_ids.contains_key(&format!("math__{rest}"))
+        {
+            return self.call_named(&format!("math__{rest}"), name_span, args, expect, span);
+        }
         // `Enum::Variant(args)` (a function `Type::name` of the same spelling wins)
         if name.contains("::")
             && !self.fn_ids.contains_key(name)
@@ -3971,10 +3978,6 @@ impl Checker<'_> {
                 Ty::Vec3,
                 Intrinsic::Vec3New,
             ),
-            "sqrt" => (&[Ty::Float], Ty::Float, Intrinsic::Sqrt),
-            "abs" => (&[Ty::Float], Ty::Float, Intrinsic::Abs),
-            "min" => (&[Ty::Float, Ty::Float], Ty::Float, Intrinsic::Min),
-            "max" => (&[Ty::Float, Ty::Float], Ty::Float, Intrinsic::Max),
             "dot" => (&[Ty::Vec3, Ty::Vec3], Ty::Float, Intrinsic::Dot),
             "length" => (&[Ty::Vec3], Ty::Float, Intrinsic::Length),
             "wait" => (&[Ty::Float], Ty::Unit, Intrinsic::Wait),
@@ -4017,10 +4020,6 @@ impl Checker<'_> {
                     )
                     .chain(
                         [
-                            "sqrt",
-                            "abs",
-                            "min",
-                            "max",
                             "dot",
                             "length",
                             "Vec3",
@@ -4037,7 +4036,14 @@ impl Checker<'_> {
                     format!("cannot find function `{name}` in this scope"),
                     name_span,
                 );
-                if let Some(s) = suggest(name, cands.iter().map(String::as_str)) {
+                if let Some(to) = crate::stdlib::moved(name) {
+                    d = d.with_help(format!(
+                        "`{name}` moved to the `math` module: write `{to}` after `use math`"
+                    ));
+                }
+                if let Some(s) = suggest(name, cands.iter().map(String::as_str))
+                    && crate::stdlib::moved(name).is_none()
+                {
                     d = d.with_help(format!("a function with a similar name exists: `{s}`"));
                     d = d.with_rename_fix(&s);
                 }

@@ -209,7 +209,7 @@ impl Sugar {
         let advance = assign(
             path(&k, span),
             call(
-                "min",
+                "math::min",
                 vec![
                     bin(
                         BinOp::Add,

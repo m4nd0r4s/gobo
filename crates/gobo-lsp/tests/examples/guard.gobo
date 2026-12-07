@@ -1,3 +1,4 @@
+use math
 // A guard: patrols between two points; the moment it sees the player it stops and chases,
 // and when it has lost the player for two seconds it goes back to its patrol.
 //   race { patrol()  wait_until(|| sees_player()) }   (the first branch to finish cancels the other)
@@ -53,7 +54,7 @@ behaviour Guard requires Transform {
     fn step_towards(var self, p: Vec3, dt: float) {
         let to = p - self.entity.pos
         let dist = length(to)
-        self.entity.pos = self.entity.pos + to / dist * min(speed * dt, dist)
+        self.entity.pos = self.entity.pos + to / dist * math::min(speed * dt, dist)
     }
 
     coro chase() {

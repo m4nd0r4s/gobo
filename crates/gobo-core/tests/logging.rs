@@ -26,6 +26,7 @@ coro fn slow() {
     wait(0.1)
     log::info("woke")
 }
+use log
 "#;
 
 fn modes() -> Vec<Dispatch> {
@@ -156,7 +157,7 @@ fn records_without_a_source_have_no_line() {
 
 #[test]
 fn the_test_runner_captures_output_per_test() {
-    let src = r#"
+    let src = r#"use log
 test "quiet" { assert(true) }
 test "talks" {
     print("hello")

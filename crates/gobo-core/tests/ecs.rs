@@ -8,7 +8,7 @@ const IFACE: &str = "\
 @component struct Transform { translation: Vec3, rotation: Quat, scale: Vec3 }
 ";
 
-const DOOR: &str = r#"
+const DOOR: &str = r#"use math
 component Health { max: float = 100.0, current: float = 100.0 }
 component Regen { per_second: float = 2.0 }
 component Dead { }
@@ -24,7 +24,7 @@ behaviour Door requires Transform {
     var target: float = 0.0
 
     on update(dt: float) {
-        openness = approach(openness, target, 2.0 * dt)
+        openness = math::approach(openness, target, 2.0 * dt)
         self.entity.rotation = Quat { x: 0.0, y: openness * open_angle, z: 0.0, w: 1.0 }
     }
 
@@ -46,7 +46,7 @@ behaviour Mover requires Transform {
 @schedule(Update)
 system regenerate(dt: float) {
     for (var health, regen) in query<mut Health, Regen>(without: Dead) {
-        health.current = min(health.max, health.current + regen.per_second * dt)
+        health.current = math::min(health.max, health.current + regen.per_second * dt)
     }
 }
 
