@@ -423,11 +423,12 @@ fn playing() -> bool { res<Game>().playing }
 fn spawn_takes_a_behaviour_literal_with_export_values() {
     let src = r#"
 use ecs::{spawn, query, Entity, @behaviour, @on, @system, @component}
+use editor::@range
 use math::Vec3
 
 @behaviour
 struct Ship {
-    export speed: float = 9.0
+    export @range(1, 20) speed: float = 9.0
     export lives: int = 3
     export home: Vec3 = Vec3::new(0.0, 0.0, 0.0)
     var cd: float = 0.5

@@ -1481,6 +1481,8 @@ impl Pass {
             .map(|f| FieldDecl {
                 export: false,
                 state: false,
+                attrs: vec![],
+                doc: String::new(),
                 ..f.clone()
             })
             .collect();
