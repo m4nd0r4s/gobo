@@ -226,7 +226,6 @@ pub(crate) struct BType {
     fields: Vec<FieldRt>,
     defaults: Vec<u64>,
     req: Vec<Req>,
-    cid: ComponentId,
     hooks: Hooks,
 }
 
@@ -495,6 +494,12 @@ impl GoboRuntime {
         self.scene_ids = ids;
     }
 
+    /// The Bevy component id of a script `component` or a registered Rust component.
+    pub fn component_id(&self, name: &str) -> Option<ComponentId> {
+        self.codec_ix
+            .get(name)
+            .map(|&i| self.codecs[i].component_id())
+    }
     pub fn table(&self) -> Option<&TypeTable> {
         self.loaded.as_ref().map(|l| &l.table)
     }
@@ -727,15 +732,11 @@ impl GoboRuntime {
                 });
             }
             // the behaviour's own component
-            let cid = match self.behaviour_cids.get(&info.name) {
-                Some(&c) => c,
-                None => {
-                    let c = register_behaviour_component(world, &info.name);
-                    self.behaviour_cids.insert(info.name.clone(), c);
-                    self.by_component.insert(c, info.name.clone());
-                    c
-                }
-            };
+            if !self.behaviour_cids.contains_key(&info.name) {
+                let c = register_behaviour_component(world, &info.name);
+                self.behaviour_cids.insert(info.name.clone(), c);
+                self.by_component.insert(c, info.name.clone());
+            }
             let mut hooks = Hooks::default();
             for h in &info.hooks {
                 let Some(func) = prog.func_index(&h.func) else {
@@ -797,7 +798,6 @@ impl GoboRuntime {
                 fields,
                 defaults,
                 req,
-                cid,
                 hooks,
             });
         }
@@ -1231,7 +1231,7 @@ fn gather(world: &World, bt: &BType, arena: &mut Arena, only: Option<&[usize]>) 
     }
     let (stride, rw) = (arena.stride, arena.req_words);
     arena.req_snap.resize(arena.len() * rw, 0);
-    let mut one = |arena: &mut Arena, i: usize| {
+    let one = |arena: &mut Arena, i: usize| {
         let Ok(er) = world.get_entity(arena.entities[i]) else {
             return;
         };
@@ -1933,11 +1933,11 @@ impl GoboRuntime {
             .ok_or_else(|| format!("no behaviour named `{name}` is loaded"))?;
         let mut words = bt.defaults.clone();
         if let Some(text) = ron {
-            let mut v = ld.table.read_instance(name, text)?;
-            resolve_scene_refs(&mut v, &self.scene_ids)?;
+            let v = ld.table.read_instance(name, text)?;
             for f in bt.fields.iter().filter(|f| f.export) {
                 if let Some(val) = v.field(&f.name) {
-                    let w = ld.prog.encode_flat(f.ty, val)?;
+                    let val = crate::from_scene(&f.tyref, val.clone(), &self.scene_ids)?;
+                    let w = ld.prog.encode_flat(f.ty, &val)?;
                     words[f.off..f.off + f.w].copy_from_slice(&w);
                 }
             }
@@ -2053,8 +2053,22 @@ impl GoboRuntime {
             .get(name)
             .map(|&i| self.codecs[i].clone())
             .ok_or_else(|| format!("no component named `{name}`"))?;
-        let mut v = ld.table.read_instance(name, ron)?;
-        resolve_scene_refs(&mut v, &self.scene_ids)?;
+        let v = ld.table.read_instance(name, ron)?;
+        let desc = ld.table.find(name);
+        let v = match (v, desc) {
+            (Value::Struct(fs), Some(d)) => Value::Struct(
+                fs.into_iter()
+                    .map(|(n, x)| {
+                        let x = match d.fields.iter().find(|f| f.name == n) {
+                            Some(f) => crate::from_scene(&f.ty, x, &self.scene_ids)?,
+                            None => x,
+                        };
+                        Ok((n, x))
+                    })
+                    .collect::<Result<_, String>>()?,
+            ),
+            (v, _) => v,
+        };
         let ty = ld
             .prog
             .struct_ty(name)
@@ -2076,8 +2090,4 @@ impl GoboRuntime {
         let ty = ld.prog.struct_ty(name)?;
         Some(ld.prog.decode_flat(ty, &words))
     }
-}
-
-fn resolve_scene_refs(v: &mut Value, ids: &HashMap<String, Entity>) -> Result<(), String> {
-    crate::resolve_refs(v, ids)
 }

@@ -14,9 +14,6 @@
 //! * [`GoboWorld`] is the world API: load and reload scripts, attach behaviours with a scene's
 //!   RON blob, read and write exports, enable and disable, resume a faulted behaviour.
 #![allow(unsafe_code)]
-// the host macro expands to `::gobo_host::..`
-extern crate gobo as gobo_host;
-
 mod codec;
 mod host;
 mod runtime;
@@ -30,7 +27,6 @@ use bevy::prelude::*;
 use bevy::reflect::GetTypeRegistration;
 use gobo::GoboData;
 use gobo_core::schema::{TypeRef, Value};
-use gobo_core::ty::Ty;
 use std::any::TypeId;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -233,39 +229,27 @@ pub trait GoboWorld {
     fn gobo_problems(&self) -> Vec<Problem>;
 }
 
-fn resolve_refs(v: &mut Value, ids: &HashMap<String, Entity>) -> Result<(), String> {
-    match v {
-        Value::Ref(p) => {
+/// The in-memory form of a scene value: `Ref("path")` becomes the entity it names.
+pub(crate) fn from_scene(
+    ty: &TypeRef,
+    v: Value,
+    ids: &HashMap<String, Entity>,
+) -> Result<Value, String> {
+    Ok(match (ty, v) {
+        (TypeRef::Entity, Value::Str(p) | Value::Ref(p)) => {
             let e = ids
                 .get(p.as_str())
                 .ok_or_else(|| format!("the entity reference `{p}` is not in the scene"))?;
-            *v = Value::Int(e.to_bits() as i64);
+            Value::Int(e.to_bits() as i64)
         }
-        Value::Some(x) => resolve_refs(x, ids)?,
-        Value::List(xs) | Value::Tuple(xs) | Value::Set(xs) => {
-            for x in xs {
-                resolve_refs(x, ids)?;
-            }
-        }
-        Value::Struct(fs) => {
-            for (_, x) in fs {
-                resolve_refs(x, ids)?;
-            }
-        }
-        Value::Enum { fields, .. } => {
-            for (_, x) in fields {
-                resolve_refs(x, ids)?;
-            }
-        }
-        Value::Map(kv) => {
-            for (k, x) in kv {
-                resolve_refs(k, ids)?;
-                resolve_refs(x, ids)?;
-            }
-        }
-        _ => {}
-    }
-    Ok(())
+        (TypeRef::Option(t), Value::Some(x)) => Value::Some(Box::new(from_scene(t, *x, ids)?)),
+        (TypeRef::List(t), Value::List(xs)) => Value::List(
+            xs.into_iter()
+                .map(|x| from_scene(t, x, ids))
+                .collect::<Result<_, _>>()?,
+        ),
+        (_, v) => v,
+    })
 }
 
 /// The scene form of a value: entities by their id path.
@@ -380,8 +364,4 @@ impl GoboRuntime {
         self.behaviour_cid(name)
             .ok_or_else(|| format!("no behaviour named `{name}` is loaded"))
     }
-}
-
-pub(crate) fn ty_of_struct(p: &gobo_core::bytecode::Program, name: &str) -> Option<Ty> {
-    p.struct_ty(name)
 }

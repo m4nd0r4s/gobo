@@ -1,6 +1,7 @@
 //! Host call cost, both directions. Target (proposal §13 B4): Rust -> Gobo <= 40 ns, Gobo -> Rust
 //! <= 20 ns plus the function; the L0 go/no-go is < 80 ns.
 //! Run: `CARGO_INCREMENTAL=0 cargo bench -p gobo-bench --bench host_call`
+extern crate gobo_host as gobo;
 use gobo_bench::{measure, ns_per};
 use gobo_core::vm::{Dispatch, Limits};
 use gobo_host::{Engine, Vec3};

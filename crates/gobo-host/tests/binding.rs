@@ -1,5 +1,6 @@
 //! L1b host binding: functions that take and return strings, lists, options, structs, `data` and
 //! enums; module namespaces and `use`; error messages from the host; the `.goboi` interface.
+extern crate gobo_host as gobo;
 use gobo_host::{Engine, Trap, Value};
 
 struct Game {

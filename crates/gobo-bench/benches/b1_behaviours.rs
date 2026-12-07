@@ -2,6 +2,7 @@
 //! component read), called in bulk from the dense instance arena in one VM entry. This is the
 //! VM-only half; `spikes/bevy` measures the same inside a Bevy exclusive system.
 //! Run: `CARGO_INCREMENTAL=0 cargo bench -p gobo-bench --bench b1_behaviours`
+extern crate gobo_host as gobo;
 use gobo_bench::{measure, ms, ns_per};
 use gobo_core::vm::{Dispatch, Limits};
 use gobo_host::{Engine, Vec3};

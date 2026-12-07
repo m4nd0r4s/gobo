@@ -1,4 +1,5 @@
 //! `#[derive(GoboData)]`: Rust structs as runs of VM slots, with their `.goboi` declaration.
+extern crate gobo_host as gobo;
 use gobo_host::GoboData;
 
 #[derive(Default, Clone, PartialEq, Debug)]

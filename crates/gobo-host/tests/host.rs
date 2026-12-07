@@ -1,3 +1,4 @@
+extern crate gobo_host as gobo;
 use gobo_host::{Engine, SigError, Trap, Vec3};
 
 struct Game {

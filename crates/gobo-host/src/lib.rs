@@ -22,6 +22,7 @@ pub use gobo_core::vm::{Dispatch, Limits, ScriptError, Trap};
 pub use gobo_host_macros::{GoboData, module};
 
 // the macro expands to `::gobo_host::...`, also inside this crate's own tests
+extern crate self as gobo;
 extern crate self as gobo_host;
 
 /// A Rust type that crosses the boundary as a run of prim slots (the fast, raw mode).

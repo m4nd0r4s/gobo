@@ -666,7 +666,17 @@ pub fn desugar(module: Module, skip: usize) -> Desugared {
             continue;
         }
         match it {
-            Item::Ecs(d) => out.push(Item::Struct(d.decl)),
+            Item::Ecs(d) => {
+                let mut decl = d.decl;
+                // components and resources are stored in scenes: their fields are exports
+                if matches!(d.kind, EcsKind::Component | EcsKind::Resource) {
+                    decl.data = true;
+                    for f in &mut decl.fields {
+                        f.export = true;
+                    }
+                }
+                out.push(Item::Struct(decl));
+            }
             Item::Struct(mut st) => {
                 st.attrs
                     .retain(|a| !ROLE_ATTRS.contains(&a.name.name.as_str()));

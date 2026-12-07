@@ -90,8 +90,6 @@ pub(crate) struct QState {
     pub elapsed: f64,
     pub last_run: Tick,
     pub this_run: Tick,
-    /// The first error a row function met (reported with the trap).
-    pub error: Option<String>,
 }
 
 // ---- host modules --------------------------------------------------------------------------
@@ -127,9 +125,6 @@ impl LogApi {
         ctx.q().log.push(message);
     }
 }
-
-/// The base interface every script is compiled against.
-pub const BASE_INTERFACE: &str = "";
 
 // ---- row functions -------------------------------------------------------------------------
 
