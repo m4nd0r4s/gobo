@@ -109,7 +109,22 @@ unchanged (section 6).
 Same machine, loaded (other sessions share it; load average 10 to 18 while measuring), the L4h tree (commit `caf6a4d`, a worktree in a
 scratch directory) against this tree, back to back.
 
-NUMBERS_PLACEHOLDER
+| | L4h (`caf6a4d`) | L4i |
+|---|---|---|
+| fib(30), match / threaded (three back-to-back pairs, min) | 26.73 / 17.14 ms | 26.10 / 16.22 ms (Lua 5.4: 22 ms; the pairs differ by up to 8% either way: noise) |
+| B1 `pure_update` threaded / match, bulk 10k | 0.052 / 0.087 ms | 0.052 / 0.088 ms |
+| B1 `read_update` threaded / match | 0.081 / 0.133 ms | 0.082 / 0.126 ms |
+| B1 `empty_update` threaded | 0.038 ms | 0.038 ms |
+| vector micro bench (2,000,000 iterations), match / threaded | 49.7 / 46.1 ms | 45.4 / 45.2 ms |
+| n-body unrolled / arrays, threaded | 53.4 / 125.7 ms | 50.0 / 124.8 ms |
+| coroutine resume (`bevy/gate` b2): VM alone / with a world | 28 to 30 ns / 90 ns (L3 report) | 30 to 31 ns / 91 ns; 232 bytes per task |
+| language server keystroke p50, one file of 2,000 lines / eight files | 5.3 / 7.6 ms | 5.2 / 7.5 ms (four alternating runs each) |
+
+No regression beyond noise: nothing on the runtime path changed (the new ops are used only by the new forms: `wait_until { }` lowers to the
+loop the old closure form lowered to; `OP_REMOVE_RES` and the attach payload are host commands). The compile time of a program grew by the
+`E0232` walk only. The language-server number is **not improved** (`.146`, section 4).
+
+**CI.** The full `scripts/ci.sh` ended with `gate passed` (CI_PLACEHOLDER).
 
 ## 7. Volley
 

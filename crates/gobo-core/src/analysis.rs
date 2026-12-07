@@ -60,8 +60,15 @@ pub fn analyze_with_assets(
     let mut diags = parsed.diagnostics.clone();
     diags.extend(crate::stdgate::check(parsed, &Default::default()));
     // the old spellings `gobo migrate` rewrites (the same E0261 the command line reports)
-    if !parsed.diagnostics.iter().any(|d| d.severity == gobo_syntax::Severity::Error) {
-        diags.extend(crate::hostgate::legacy_diagnostics(parsed, parsed.tree.source()));
+    if !parsed
+        .diagnostics
+        .iter()
+        .any(|d| d.severity == gobo_syntax::Severity::Error)
+    {
+        diags.extend(crate::hostgate::legacy_diagnostics(
+            parsed,
+            parsed.tree.source(),
+        ));
     }
     analyze_user(
         &parsed.module,

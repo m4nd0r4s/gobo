@@ -472,7 +472,8 @@ fn wait_until_is_a_block_that_reads_live_state_and_the_old_forms_migrate() {
         compile_source(ok, &[sig()]).err()
     );
     // the call form is E0261 with the whole migration as the fix
-    let old = "use time::{wait, wait_until}\n\ncoro fn r(ok: bool) { wait_until(|| ok)\n wait(1.0) }";
+    let old =
+        "use time::{wait, wait_until}\n\ncoro fn r(ok: bool) { wait_until(|| ok)\n wait(1.0) }";
     let d = compile_source(old, &[sig()]).err().expect("E0261");
     assert!(
         d.iter()
@@ -480,7 +481,10 @@ fn wait_until_is_a_block_that_reads_live_state_and_the_old_forms_migrate() {
         "{d:?}"
     );
     let fixed = gobo_core::migrate::migrate(old);
-    assert!(fixed.contains("wait_until { ok }") && fixed.contains("use time::wait\n"), "{fixed}");
+    assert!(
+        fixed.contains("wait_until { ok }") && fixed.contains("use time::wait\n"),
+        "{fixed}"
+    );
     assert!(compile_source(&fixed, &[sig()]).is_ok());
 }
 
