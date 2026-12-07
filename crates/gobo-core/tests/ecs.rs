@@ -339,3 +339,47 @@ fn the_type_table_lists_behaviours_and_writes_their_exports_sparsely() {
     assert!(table.to_ron().contains("Behaviour("));
     assert!(table.to_json().contains("\"kind\":\"behaviour\""));
 }
+
+#[test]
+fn timer_follows_bevys_semantics() {
+    let src = r#"
+behaviour Pulse {
+    var cooldown: Timer = Timer { duration: 0.5, repeating: true }
+    var once: Timer = Timer { duration: 1.0 }
+    var laps: int = 0
+    var once_done: int = 0
+    on update(dt: float) {
+        cooldown.tick(dt)
+        once.tick(dt)
+        if cooldown.just_finished() { laps += cooldown.times_finished_this_tick }
+        if once.just_finished() { once_done += 1 }
+    }
+}
+"#;
+    let prog = compile(src).unwrap_or_else(|e| panic!("{e:?}"));
+    let info = prog.structs[prog.structs.iter().position(|s| s.name == "Pulse").unwrap()].clone();
+    let off = |n: &str| info.fields.iter().find(|f| f.name == n).unwrap().offset as usize;
+    let stride = info.width as usize;
+    let f = prog.func_index("Pulse::on_update").unwrap();
+    let mut vm = Vm::new(Arc::new(prog), vec![], Limits::default()).unwrap();
+    let mut data = vec![0u64; stride];
+    // durations are defaults the host writes at instantiation: do it by hand here
+    data[off("cooldown")] = 0.5f64.to_bits();
+    data[off("cooldown") + 2] = 1; // repeating
+    data[off("once")] = 1.0f64.to_bits();
+    for _ in 0..30 {
+        unsafe {
+            vm.call_batch(
+                std::ptr::null_mut(),
+                f,
+                &mut data,
+                stride,
+                &[0.1f64.to_bits()],
+            )
+            .unwrap();
+        }
+    }
+    // 3.0 s: the repeating 0.5 s timer lapped 6 times, the one-shot finished exactly once
+    assert_eq!(data[off("laps")] as i64, 6);
+    assert_eq!(data[off("once_done")] as i64, 1);
+}

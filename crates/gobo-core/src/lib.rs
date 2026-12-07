@@ -39,6 +39,54 @@ struct Curve { keys: [CurveKey] }
 struct GradientStop { t: float, color: Color }
 /// A colour gradient of stops sorted by `t`.
 struct Gradient { stops: [GradientStop] }
+/// A stopwatch with Bevy's `Timer` semantics (`tick`, `finished`, `just_finished`): `Timer::once(2.0)`
+/// finishes once and stays finished; `Timer::repeating(0.5)` wraps and reports each lap in
+/// `times_finished_this_tick`. Fields have defaults, so `Timer { duration: 2.0 }` is a valid
+/// constant default of an `export` or a `var`.
+struct Timer {
+    duration: float,
+    elapsed: float = 0.0,
+    repeating: bool = false,
+    finished: bool = false,
+    times_finished_this_tick: int = 0,
+}
+impl Timer {
+    fn once(duration: float) -> Timer { Timer { duration: duration } }
+    fn repeating(duration: float) -> Timer { Timer { duration: duration, repeating: true } }
+    /// Advance by `dt` seconds.
+    fn tick(var self, dt: float) {
+        if self.finished and not self.repeating {
+            self.times_finished_this_tick = 0
+            return
+        }
+        self.elapsed += dt
+        if self.elapsed >= self.duration {
+            self.finished = true
+            if self.repeating and self.duration > 0.0 {
+                let laps = (self.elapsed / self.duration) as int
+                self.times_finished_this_tick = laps
+                self.elapsed -= self.duration * (laps as float)
+            } else {
+                self.times_finished_this_tick = 1
+                if not self.repeating { self.elapsed = self.duration }
+            }
+        } else {
+            self.finished = false
+            self.times_finished_this_tick = 0
+        }
+    }
+    /// Reached the duration (a repeating timer: during the last `tick`).
+    fn finished(self) -> bool { self.finished }
+    /// Reached the duration during the last `tick`.
+    fn just_finished(self) -> bool { self.times_finished_this_tick > 0 }
+    fn reset(var self) {
+        self.elapsed = 0.0
+        self.finished = false
+        self.times_finished_this_tick = 0
+    }
+    fn fraction(self) -> float { if self.duration <= 0.0 { 1.0 } else { self.elapsed / self.duration } }
+    fn remaining(self) -> float { max(self.duration - self.elapsed, 0.0) }
+}
 fn warn(message: string, at: string) -> Problem { Problem { severity: 0, message: message, at: at } }
 fn error(message: string, at: string) -> Problem { Problem { severity: 1, message: message, at: at } }
 fn clamp(x: float, lo: float, hi: float) -> float { min(max(x, lo), hi) }
