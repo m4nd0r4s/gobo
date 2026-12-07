@@ -12,6 +12,8 @@
 //!     );
 //! ```
 //!
+//! Scripts load in `PreStartup`, before any `Startup` system of the game.
+//!
 //! The reload goes through the same machinery as [`GoboRuntime::queue_reload`]: the whole program is
 //! checked again, a program that does not compile is rejected with the old one still running,
 //! and behaviour state is kept (a type that moves between files keeps its state through
@@ -81,7 +83,8 @@ impl Plugin for GoboScriptsPlugin {
             dir: self.dir.clone(),
             interface: self.interface.clone(),
         });
-        app.add_systems(Startup, load_scripts);
+        // before every `Startup` system, so a system that spawns behaviours finds them loaded
+        app.add_systems(PreStartup, load_scripts);
         if let Some(every) = self.watch {
             app.insert_resource(ScriptsWatch {
                 dir: self.dir.clone(),
