@@ -630,3 +630,49 @@ fn list_len_of(app: &App, e: Entity, f: &str) -> usize {
         v => panic!("{v:?}"),
     }
 }
+
+#[test]
+fn queries_run_in_hooks_and_coroutines_without_a_system() {
+    let src = r#"
+use ecs::{query, @component, @behaviour, @on}
+use time::wait
+
+@component struct Mark { v: int = 1 }
+
+@behaviour
+struct Counter {
+    var in_hook: int = 0
+    var in_coro: int = 0
+}
+
+impl Counter {
+    @on(update) fn update(var self, dt: float) {
+        var n = 0
+        for m in query<Mark>() { n += m.v }
+        self.in_hook = n
+    }
+    @on(run) coro run(var self) {
+        wait(0.5)
+        for m in query<mut Mark>() { m.v += 10 }
+        var n = 0
+        for m in query<Mark>() { n += m.v }
+        self.in_coro = n
+    }
+}
+"#;
+    let mut app = app();
+    load(&mut app, src);
+    let e = spawn(&mut app, "Counter");
+    for _ in 0..3 {
+        let m = app.world_mut().spawn_empty().id();
+        app.world_mut()
+            .insert_script_component(m, "Mark", "(v: 1)")
+            .unwrap();
+    }
+    frames(&mut app, 2);
+    assert_eq!(int(&app, e, "Counter", "in_hook"), 3, "a hook queries the world");
+    frames(&mut app, 40);
+    // the coroutine added 10 to each of the three, then summed them
+    assert_eq!(int(&app, e, "Counter", "in_coro"), 33);
+    assert_eq!(int(&app, e, "Counter", "in_hook"), 33);
+}
