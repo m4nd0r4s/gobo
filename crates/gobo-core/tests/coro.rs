@@ -349,7 +349,9 @@ fn what_cannot_wait_is_a_compile_error_with_the_chain() {
     assert!(e.contains("E0231"), "{e}");
     // a plain function that waits must say `coro` (L4i: no inference), with a fix that writes it
     let src = "use time::wait\n\nfn pause() { wait(1.0) }\ncoro fn r() { pause()\n mark(1) }";
-    let d = compile_source(src, &[sig()]).err().expect("E0232");
+    let Err(d) = compile_source(src, &[sig()]) else {
+        panic!("E0232")
+    };
     let d = d.iter().find(|d| d.code == "E0232").expect("E0232");
     assert!(d.message.contains("`pause` can suspend"), "{}", d.message);
     let fix = &d.fixes[0].edits[0];
@@ -474,7 +476,9 @@ fn wait_until_is_a_block_that_reads_live_state_and_the_old_forms_migrate() {
     // the call form is E0261 with the whole migration as the fix
     let old =
         "use time::{wait, wait_until}\n\ncoro fn r(ok: bool) { wait_until(|| ok)\n wait(1.0) }";
-    let d = compile_source(old, &[sig()]).err().expect("E0261");
+    let Err(d) = compile_source(old, &[sig()]) else {
+        panic!("E0261")
+    };
     assert!(
         d.iter()
             .any(|d| d.code == "E0261" && d.message.contains("wait_until { condition }")),
@@ -491,7 +495,9 @@ fn wait_until_is_a_block_that_reads_live_state_and_the_old_forms_migrate() {
 #[test]
 fn tween_marks_the_place_it_changes_with_var() {
     let old = "use time::tween\nuse math::Ease\n\ncoro fn r() { var x = 0.0\n tween(x, 1.0, 1.0, Ease::Linear) }";
-    let d = compile_source(old, &[sig()]).err().expect("E0261");
+    let Err(d) = compile_source(old, &[sig()]) else {
+        panic!("E0261")
+    };
     assert!(
         d.iter()
             .any(|d| d.code == "E0261" && d.message.contains("write `var`")),
