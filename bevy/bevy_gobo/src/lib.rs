@@ -20,6 +20,7 @@ mod debug;
 mod host;
 mod log;
 mod runtime;
+mod scripts;
 pub mod testing;
 
 pub use codec::*;
@@ -27,6 +28,7 @@ pub use debug::{GoboDebugPlugin, GoboDebugServer};
 pub use host::HostCtx;
 pub use log::LogRouter;
 pub use runtime::*;
+pub use scripts::GoboScriptsPlugin;
 
 use bevy::ecs::component::Mutable;
 use bevy::prelude::*;
@@ -203,6 +205,15 @@ pub fn goboi_from_registry(world: &World) -> GoboiReport {
 pub trait GoboWorld {
     /// Compile and swap in a script version, keeping state (the first call is the first load).
     fn gobo_load(&mut self, src: &str) -> ReloadReport;
+    /// As [`GoboWorld::gobo_load`] for the files of a script root: each `.gobo` file under `dir` is
+    /// a module (`bullets.gobo` is `bullets`, `enemies/formation.gobo` is `enemies::formation`).
+    /// A directory that cannot be read is a rejected report.
+    fn gobo_load_dir(&mut self, dir: &std::path::Path) -> ReloadReport;
+    /// As [`GoboWorld::gobo_load_dir`] for sources already in memory (tests, an editor's buffers).
+    fn gobo_load_project(&mut self, sources: &[gobo_core::project::ProjectSource]) -> ReloadReport;
+    /// Write the `.goboi` of everything scripts can use (host components, events, modules) to
+    /// `path`, if its text changed; returns whether it wrote.
+    fn gobo_write_interface(&self, path: &std::path::Path) -> std::io::Result<bool>;
     /// Attach the behaviour `name` to `e`, with the sparse RON blob of a scene's exports
     /// (`(open_angle: 110.0)`); fields not in the blob keep their defaults. `Ref("path")`
     /// entity references resolve through [`GoboRuntime::set_scene_ids`].
@@ -278,6 +289,38 @@ impl GoboWorld for World {
         self.resource_scope(|world, mut rt: Mut<GoboRuntime>| {
             rt.bypass_change_detection().load(world, src)
         })
+    }
+
+    fn gobo_load_dir(&mut self, dir: &std::path::Path) -> ReloadReport {
+        // absolute paths: a debugger shows a file by its path
+        let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        match gobo_core::project::discover(&dir) {
+            Ok(sources) => self.gobo_load_project(&sources),
+            Err(e) => ReloadReport {
+                rejected: Some(e),
+                ..ReloadReport::default()
+            },
+        }
+    }
+
+    fn gobo_load_project(&mut self, sources: &[gobo_core::project::ProjectSource]) -> ReloadReport {
+        self.resource_scope(|world, mut rt: Mut<GoboRuntime>| {
+            rt.bypass_change_detection().load_project(world, sources)
+        })
+    }
+
+    fn gobo_write_interface(&self, path: &std::path::Path) -> std::io::Result<bool> {
+        let text = scripts::interface_file(self.resource::<GoboRuntime>());
+        if std::fs::read_to_string(path).is_ok_and(|old| old == text) {
+            return Ok(false);
+        }
+        if let Some(dir) = path.parent()
+            && !dir.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(path, text)?;
+        Ok(true)
     }
 
     fn add_behaviour(

@@ -11,7 +11,9 @@ use bevy::prelude::*;
 use gobo::{Dispatch, Engine, Limits, Runtime};
 use gobo_core::bytecode::Program;
 use gobo_core::ecs::{BehaviourInfo, HookKind, ReloadPolicy};
+use gobo_core::project::ProjectSource;
 use gobo_core::schema::{FieldDesc, TypeRef, TypeTable, Value};
+use gobo_core::syntax::SourceMap;
 use gobo_core::ty::Ty;
 use gobo_core::vm::{ScriptError, TaskHost, Wait};
 use std::collections::HashMap;
@@ -275,8 +277,14 @@ const SCHEDULES: [&str; 6] = [
     "Last",
 ];
 
+/// The path a lone script's diagnostics and traps name.
+const SINGLE_PATH: &str = "scripts.gobo";
+
 struct Loaded {
-    src: String,
+    /// The files again, as given (a project's evaluations compile against them).
+    sources: Vec<ProjectSource>,
+    /// The script's files (one file for a lone script): what a trap or a stack names.
+    src: Arc<SourceMap>,
     rt: Runtime<HostCtx>,
     prog: Arc<Program>,
     table: TypeTable,
@@ -436,7 +444,7 @@ pub struct GoboRuntime {
     /// Earlier versions of the script that still have tasks finishing on their old code.
     retired: Vec<Loaded>,
     script_comps: HashMap<String, (ComponentId, Vec<String>)>,
-    pending_reloads: Vec<String>,
+    pending_reloads: Vec<Vec<ProjectSource>>,
     pending_blobs: HashMap<(Entity, String), Vec<u64>>,
     /// The values of the reference-counted fields a scene blob set, until the instance is added.
     pending_rc: HashMap<(Entity, String), Vec<Value>>,
@@ -574,7 +582,15 @@ impl GoboRuntime {
 
     /// Queue a script version; the next script stage applies it first.
     pub fn queue_reload(&mut self, src: impl Into<String>) {
-        self.pending_reloads.push(src.into());
+        self.pending_reloads
+            .push(vec![ProjectSource::single(SINGLE_PATH, &src.into())]);
+    }
+
+    /// As [`GoboRuntime::queue_reload`] for a project: the files of a script root (one module
+    /// each, see `gobo_core::project`). The whole program is checked again; state is kept as for
+    /// any reload, and a project that does not compile is rejected with the old one still running.
+    pub fn queue_reload_project(&mut self, sources: Vec<ProjectSource>) {
+        self.pending_reloads.push(sources);
     }
 
     /// The names a scene's `Ref("path")` entity references resolve through.
@@ -692,6 +708,13 @@ impl GoboRuntime {
         }
     }
 
+    /// The `.goboi` text scripts are compiled against: `Transform` and the other host components,
+    /// host events, the host modules (`math`, `entity`, `time`, ...). What the editor needs to know
+    /// them; see `GoboScriptsPlugin::write_interface`.
+    pub fn goboi(&self) -> String {
+        self.engine().goboi()
+    }
+
     fn interface(&self) -> String {
         let mut s = String::new();
         for n in &self.host_codecs {
@@ -708,7 +731,8 @@ impl GoboRuntime {
     pub(crate) fn eval_env(&self) -> Option<crate::debug::EvalEnv> {
         let l = self.loaded.as_ref()?;
         Some(crate::debug::EvalEnv {
-            src: l.src.clone(),
+            src: l.src.text().to_string(),
+            sources: l.sources.clone(),
             interface: self.interface(),
             extra_modules: self.extra_modules.clone(),
             limits: self.limits,
@@ -725,9 +749,9 @@ impl GoboRuntime {
     /// and the source text.
     pub(crate) fn debug_parts(
         &mut self,
-    ) -> Option<(&mut gobo::Runtime<HostCtx>, &mut QState, &str)> {
+    ) -> Option<(&mut gobo::Runtime<HostCtx>, &mut QState, &SourceMap)> {
         let l = self.loaded.as_mut()?;
-        Some((&mut l.rt, &mut *l.q, l.src.as_str()))
+        Some((&mut l.rt, &mut *l.q, &*l.src))
     }
 
     fn engine(&self) -> Engine<HostCtx> {
@@ -789,16 +813,22 @@ impl GoboRuntime {
 
     /// Compile `src` and, if it is sound, swap it in keeping every behaviour's state.
     pub fn load(&mut self, world: &mut World, src: &str) -> ReloadReport {
+        self.load_project(world, &[ProjectSource::single(SINGLE_PATH, src)])
+    }
+
+    /// As [`GoboRuntime::load`] for the files of a script root: each is a module, named by its
+    /// path (`bullets.gobo` is `bullets`), and the components, resources, events and behaviours
+    /// it declares are registered as `bullets::Name`. A single source with no module is a lone
+    /// script whose names are bare.
+    pub fn load_project(&mut self, world: &mut World, sources: &[ProjectSource]) -> ReloadReport {
         let t0 = Instant::now();
         let mut rep = ReloadReport::default();
         let engine = self.engine();
-        let (hir, prog) = match engine.compile(src) {
+        let (hir, prog, map) = match engine.compile_project(sources) {
             Ok(x) => x,
-            Err(d) => {
-                let msg = gobo_core::render_diagnostics("scripts.gobo", src, &d);
-                return self.reject(rep, msg, t0);
-            }
+            Err(e) => return self.reject(rep, e.render(), t0),
         };
+        let map = Arc::new(map);
         let table = TypeTable::from_hir("gobo", &hir);
         let tests: Vec<(String, String)> = hir
             .fns
@@ -873,7 +903,12 @@ impl GoboRuntime {
         };
         let prog = rt.vm().program().clone();
         rt.vm_mut().set_dispatch(self.dispatch);
-        rt.vm_mut().set_source(&self.script_name, src);
+        if map.is_single() {
+            // a lone script: records carry the configured name
+            rt.vm_mut().set_source(&self.script_name, map.text());
+        } else {
+            rt.vm_mut().set_source_map(map.clone());
+        }
 
         // 2. script components: dynamic Bevy components of the layout's width
         for c in ecs.components.iter().filter(|c| !c.host) {
@@ -1326,7 +1361,12 @@ impl GoboRuntime {
         }
         self.generation += 1;
         self.loaded = Some(Loaded {
-            src: src.to_string(),
+            src: map.clone(),
+            sources: if map.is_single() {
+                Vec::new()
+            } else {
+                sources.to_vec()
+            },
             rt,
             prog,
             table,
@@ -1531,7 +1571,7 @@ struct Tasks<'a> {
     names: &'a HashMap<u16, String>,
     problems: &'a mut Vec<Problem>,
     root_traps: &'a mut Vec<(String, Option<(u32, u32)>)>,
-    src: &'a str,
+    src: &'a SourceMap,
 }
 
 impl Tasks<'_> {
@@ -1585,8 +1625,8 @@ impl TaskHost for Tasks<'_> {
     fn trapped(&mut self, owner: u64, err: ScriptError) {
         let src = self.src;
         if owner == 0 {
-            self.root_traps
-                .push(gobo_core::testing::failure_of(src, &err));
+            let (message, at, _) = gobo_core::testing::failure_in(src, &err);
+            self.root_traps.push((message, at));
             return;
         }
         let (tid, ..) = decode_owner(owner);
@@ -1601,7 +1641,7 @@ impl TaskHost for Tasks<'_> {
             subject: name,
             entity: Some(entity),
             hook: "coro".to_string(),
-            message: err.render("scripts.gobo", src).trim_end().to_string(),
+            message: err.render_map(src).trim_end().to_string(),
         });
     }
 }
@@ -1710,13 +1750,13 @@ impl GoboRuntime {
         } = ld;
         q.this_run = this_run;
         q.dt = dt;
-        let mut passes: Vec<(&mut Runtime<HostCtx>, &mut QState, &str)> =
-            vec![(rt, &mut **q, src.as_str())];
+        let mut passes: Vec<(&mut Runtime<HostCtx>, &mut QState, &SourceMap)> =
+            vec![(rt, &mut **q, &**src)];
         for r in retired.iter_mut() {
             let Loaded { rt, q, src, .. } = r;
             q.this_run = this_run;
             q.dt = dt;
-            passes.push((rt, &mut **q, src.as_str()));
+            passes.push((rt, &mut **q, &**src));
         }
         for (rt, q, src) in passes {
             let mut host = Tasks {
@@ -1851,7 +1891,7 @@ impl GoboRuntime {
                 let stack: Vec<(String, u32)> = t
                     .stack
                     .iter()
-                    .map(|(f, off)| (f.clone(), gobo_syntax_line(&ld.src, *off)))
+                    .map(|(f, off)| (f.clone(), ld.src.line_col(*off).1 as u32))
                     .collect();
                 let root = stack.last().map(|(f, _)| f.clone()).unwrap_or_default();
                 out.push(TaskView {
@@ -1899,12 +1939,6 @@ impl GoboRuntime {
             r.rt.vm_mut().pause_owner(owner, paused);
         }
     }
-}
-
-/// The 1-based line of a byte offset.
-fn gobo_syntax_line(src: &str, off: u32) -> u32 {
-    let end = (off as usize).min(src.len());
-    src[..end].matches('\n').count() as u32 + 1
 }
 
 // ---- the behaviour component's hooks ------------------------------------------------------------
@@ -2158,7 +2192,7 @@ fn fault(
     i: usize,
     hook: &str,
     err: &gobo_core::vm::ScriptError,
-    src: &str,
+    src: &SourceMap,
 ) {
     arena.set_state(i, State::Faulted);
     problems.push(Problem {
@@ -2166,7 +2200,7 @@ fn fault(
         subject: bt.name.clone(),
         entity: Some(arena.entities[i]),
         hook: hook.to_string(),
-        message: err.render("scripts.gobo", src).trim_end().to_string(),
+        message: err.render_map(src).trim_end().to_string(),
     });
 }
 
@@ -2181,7 +2215,7 @@ fn exec_all(
     func: u32,
     extra: &[u64],
     problems: &mut Vec<Problem>,
-    src: &str,
+    src: &SourceMap,
     hook: &str,
 ) -> usize {
     if arena.len() == 0 {
@@ -2228,7 +2262,7 @@ fn exec_subset(
     idxs: &[usize],
     extra: &[u64],
     problems: &mut Vec<Problem>,
-    src: &str,
+    src: &SourceMap,
     hook: &str,
 ) {
     if idxs.is_empty() {
@@ -2335,7 +2369,7 @@ impl GoboRuntime {
                     subject: s.name.clone(),
                     entity: None,
                     hook: "system".into(),
-                    message: e.render("scripts.gobo", src).trim_end().to_string(),
+                    message: e.render_map(src).trim_end().to_string(),
                 });
             }
         }
@@ -2647,8 +2681,8 @@ impl GoboRuntime {
     /// systems, `on change`, `on update` in bulk, events and messages. (Due tasks come with
     /// coroutines in L3; `on destroy` runs after the stage's despawns, in [`Self::run_destroy`].)
     pub(crate) fn run_main(&mut self, world: &mut World) {
-        for src in std::mem::take(&mut self.pending_reloads) {
-            let _ = self.load(world, &src);
+        for sources in std::mem::take(&mut self.pending_reloads) {
+            let _ = self.load_project(world, &sources);
         }
         if self.loaded.is_none() {
             return;
@@ -2743,7 +2777,7 @@ impl GoboRuntime {
                     subject: bt.name.clone(),
                     entity: None,
                     hook: "destroy".into(),
-                    message: e.render("scripts.gobo", src).trim_end().to_string(),
+                    message: e.render_map(src).trim_end().to_string(),
                 });
             }
         }

@@ -434,11 +434,12 @@ behaviour Watcher {
         .unwrap();
     frames(&mut app, 1);
     assert_eq!(int(&app, watcher, "Watcher", "pts"), 100);
-    // asking for something that is not a component is a compile error
+    // asking for something that is not a component is a compile error (an unknown name is said to
+    // be an unknown type, L4d)
     let r = app.world_mut().gobo_load(
         "behaviour B { var e: Entity\n var ok: bool = false\n on update(dt: float) { ok = e.has<Nope>() } }",
     );
-    assert!(r.rejected.unwrap().contains("`Nope` is not a component"));
+    assert!(r.rejected.unwrap().contains("cannot find type `Nope`"));
 }
 
 #[test]

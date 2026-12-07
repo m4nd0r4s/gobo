@@ -24,8 +24,8 @@ use gobo_core::bytecode::Program;
 use gobo_core::schema::Value;
 use gobo_core::vm::{Dispatch, Limits};
 use gobo_dap::eval::{
-    Ctx, EvalScope, Evaluator, Tier, eval_source, first_error, forbidden_host_calls, probe_source,
-    ret_of_probe,
+    Ctx, EvalScope, Evaluator, Tier, eval_fn, first_error, forbidden_host_calls, probe_fn,
+    ret_of_probe, with_eval_fn,
 };
 use gobo_dap::{Bridge, Shared, poll};
 use std::net::SocketAddr;
@@ -123,11 +123,17 @@ fn debug_poll(world: &mut World) {
             if server.generation != rt.generation {
                 *server.env.lock().unwrap() = rt.eval_env();
                 server.generation = rt.generation;
+                // a project is several files: the session names each (after a reload, the new ones)
+                let map = rt
+                    .debug_parts()
+                    .map(|(_, _, m)| m.clone())
+                    .filter(|m| !m.is_single());
+                server.shared.lock().unwrap().session.map = map;
             }
             let Some((runtime, q, src)) = rt.debug_parts() else {
                 return;
             };
-            let src = src.to_string();
+            let src = src.text().to_string();
             let mut ctx = HostCtx {
                 world: world as *mut World,
                 q: q as *mut QState,
@@ -149,6 +155,8 @@ fn debug_poll(world: &mut World) {
 #[derive(Clone)]
 pub(crate) struct EvalEnv {
     pub src: String,
+    /// The files of a project (empty for a lone script, whose text is `src`).
+    pub sources: Vec<gobo_core::project::ProjectSource>,
     pub interface: String,
     pub extra_modules: Vec<(&'static str, Vec<gobo::HostFnDesc>)>,
     pub limits: Limits,
@@ -235,12 +243,22 @@ impl Evaluator for WorldEvaluator {
             .ok_or("no script is loaded")?;
         let live = hostctx(ctx).ok_or("the game is not in a state to evaluate (no world)")?;
         let engine = env.engine(fuel, self.out.clone());
-        let probe = probe_source(&env.src, scope, input);
-        let checked = engine.compile(&probe);
-        let ret = ret_of_probe(checked.as_ref().map(|(h, _)| h).map_err(|d| d.as_slice()))?;
-        let src = eval_source(&env.src, scope, input, &ret);
-        let (_, prog) = engine.compile(&src).map_err(|d| first_error(&d))?;
-        let id = prog.func_index("__eval").ok_or("internal: no entry")?;
+        let probe = with_eval_fn(&env.sources, &env.src, scope, &probe_fn(scope, input));
+        let checked = engine.compile_project(&probe);
+        let ret = ret_of_probe(
+            checked
+                .as_ref()
+                .map(|(h, _, _)| h)
+                .map_err(|e| e.diagnostics.as_slice()),
+        )?;
+        let files = with_eval_fn(&env.sources, &env.src, scope, &eval_fn(scope, input, &ret));
+        let (_, prog, _) = engine
+            .compile_project(&files)
+            .map_err(|e| first_error(&e.diagnostics))?;
+        let id = prog
+            .func_index("__eval")
+            .or_else(|| prog.func_index("__eval::__eval"))
+            .ok_or("internal: no entry")?;
         let bad = forbidden_host_calls(&prog, id, &|n| allowed(tier, n));
         if let Some(n) = bad.first() {
             return Err(match tier {

@@ -136,26 +136,37 @@ impl ProgramEvaluator {
 
     /// The program source(s) with `func` (the text of the evaluation function) added.
     fn with_fn(&self, scope: &EvalScope, func: &str) -> Vec<gobo_core::project::ProjectSource> {
-        let mut v = self.sources.clone();
-        if v.is_empty() {
-            v.push(gobo_core::project::ProjectSource::single(
-                "",
-                &format!("{}\n{func}", self.source),
-            ));
-        } else {
-            let uses = if scope.module.is_empty() {
-                String::new()
-            } else {
-                format!("use {}::*\n", scope.module)
-            };
-            v.push(gobo_core::project::ProjectSource {
-                path: "<eval>".into(),
-                module: "__eval".into(),
-                text: format!("{uses}{func}"),
-            });
-        }
-        v
+        with_eval_fn(&self.sources, &self.source, scope, func)
     }
+}
+
+/// The sources of a program with an evaluation function added: a lone script gets the function
+/// appended to its text; a project gets a module of its own (`__eval`) with `use frame_module::*`.
+pub fn with_eval_fn(
+    sources: &[gobo_core::project::ProjectSource],
+    single: &str,
+    scope: &EvalScope,
+    func: &str,
+) -> Vec<gobo_core::project::ProjectSource> {
+    let mut v = sources.to_vec();
+    if v.is_empty() {
+        v.push(gobo_core::project::ProjectSource::single(
+            "",
+            &format!("{single}\n{func}"),
+        ));
+    } else {
+        let uses = if scope.module.is_empty() {
+            String::new()
+        } else {
+            format!("use {}::*\n", scope.module)
+        };
+        v.push(gobo_core::project::ProjectSource {
+            path: "<eval>".into(),
+            module: "__eval".into(),
+            text: format!("{uses}{func}"),
+        });
+    }
+    v
 }
 
 fn params_of(scope: &EvalScope) -> String {
@@ -176,7 +187,7 @@ pub fn probe_source(src: &str, scope: &EvalScope, input: &str) -> String {
 }
 
 /// `fn __probe(..)` alone (see [`probe_source`]).
-fn probe_fn(scope: &EvalScope, input: &str) -> String {
+pub fn probe_fn(scope: &EvalScope, input: &str) -> String {
     format!(
         "fn __probe({}) {{ let __v = {{ {input}\n}} }}\n",
         params_of(scope)
@@ -184,7 +195,7 @@ fn probe_fn(scope: &EvalScope, input: &str) -> String {
 }
 
 /// `fn __eval(..)` alone (see [`eval_source`]).
-fn eval_fn(scope: &EvalScope, input: &str, ret: &str) -> String {
+pub fn eval_fn(scope: &EvalScope, input: &str, ret: &str) -> String {
     let ret = if ret.is_empty() {
         String::new()
     } else {

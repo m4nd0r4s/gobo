@@ -117,8 +117,9 @@ pub fn log_event(rec: &gobo_core::log::LogRecord, path: &str) -> Json {
         ("category", category.into()),
         ("output", format!("{text}\n").into()),
     ]);
-    // a project's record names its own file
-    let path = if path.is_empty() || rec.file.is_empty() {
+    // a project's record names its own file (an absolute path: the file of a lone script is the
+    // one the editor gave)
+    let path = if path.is_empty() || !std::path::Path::new(&*rec.file).is_absolute() {
         path
     } else {
         &rec.file
