@@ -366,7 +366,7 @@ fn compute() {
         "Compute (one run, ms; lower is better)",
         "Gobo | Luau | Rhai | Gobo/Luau | Gobo/Rhai",
     );
-    let mut line = |name: &str, g: Duration, l: Duration, r: Duration| {
+    let line = |name: &str, g: Duration, l: Duration, r: Duration| {
         println!(
             "| {name} | {:.1} | {:.1} | {:.1} | {:.2}x | {:.2}x |",
             ms(g),
@@ -495,9 +495,8 @@ fn frames() {
         N,
     );
 
-    let es: Vec<i64>;
     let mut app = base_app();
-    es = spawn_world(&mut app)
+    let es: Vec<i64> = spawn_world(&mut app)
         .iter()
         .map(|e| e.to_bits() as i64)
         .collect();
