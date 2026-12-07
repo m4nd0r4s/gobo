@@ -25,7 +25,9 @@
 #    over channels, TCP and the pipes of `gobo dap`), the VM's hooks (`gobo-core` tests `debug`), the
 #    REPL and the debugger in a real Bevy app (bevy_gobo `debug`, `world_tests`: step 5), `use asset`
 #    (core, LSP and the `asset` fuzz target), and a smoke run of `gobo test --json` on the debug
-#    example; the cost of the hooks with no debugger attached is measured by
+#    example; logging (L4c: `print`/`log::*`, the sink, `gobo run` and `gobo test` output, the level gate,
+#    the DAP output events, `bevy_gobo` through tracing) is covered by the tests of steps 3 and 5 and by
+#    two smoke runs of the debug example here; the cost of the hooks with no debugger attached is measured by
 #    `cargo bench -p gobo-bench --bench debugger` (see docs/language-l4b.md section 3);
 # 7. a short libFuzzer run of every target (parse, pipeline, verify, ron, fmt, interface,
 #    reparse, lsp, asset) when
@@ -92,8 +94,11 @@ fi
 
 step "debugger: gobo-dap tests, gobo test --json smoke"
 cargo test -p gobo-dap --release
-cargo test -p gobo-core --release --test debug --test assets --test testrunner
+cargo test -p gobo-core --release --test debug --test assets --test testrunner --test logging
 ./target/editor/gobo test editors/vscode/examples/debug/brain.gobo --json | grep -q '"event":"suite_end"'
+# L4c: `print` goes to stdout, `log::*` to stderr; a test's output is captured and shown on request
+./target/editor/gobo run editors/vscode/examples/debug/brain.gobo main 2>/dev/null | grep -q 'main: total = 7.5'
+./target/editor/gobo test editors/vscode/examples/debug/brain.gobo --show-output | grep -q 'chase starts 10.0 m away'
 
 step "swap seam: rowan differential test"
 if (cd spikes/lossless-tree && cargo test --release --offline >/dev/null 2>&1); then

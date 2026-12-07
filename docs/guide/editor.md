@@ -156,6 +156,10 @@ The debugger is the Debug Adapter Protocol, so VS Code and the Studio are both c
   `entity::named("door_hall").get<Door>()`. Read-only in watches, the project tier in the console, both under
   fuel. Custom request: `gobo/eval {expression, frameId?}`.
 
+* **`print` and `log::*`** show in the Debug Console with their file and line (click to jump); `warn` and `error`
+  are red; `"logLevel": "debug"` in the launch configuration lets the finer levels through
+  ([logging.md](logging.md)).
+
 Exact steps with the example are in `editors/vscode/README.md` (`editors/vscode/examples/debug/brain.gobo`).
 Transport and protocol notes for the Studio: [language-l4b.md](../language-l4b.md) section 7.
 
@@ -163,7 +167,9 @@ Transport and protocol notes for the Studio: [language-l4b.md](../language-l4b.m
 
 * `gobo test FILE [FILTER] [--junit F] [--json]`: text report, JUnit and, with `--json`, **one JSON object per
   line** on stdout (`suite_start`, `test_start`, `test_result` with `status`, `message`, `line`, `column`,
-  `duration_ms`, `suite_end`, `compile_error`): what the Studio's Tests panel reads.
+  `duration_ms`, `output`, `suite_end`, `compile_error`): what the Studio's Tests panel reads. What a test prints
+  is captured: shown under a failing test, and for all with `--show-output` (`--nocapture` streams it,
+  `--log debug` lets finer levels in); see [logging.md](logging.md).
 * `@test coro fn` runs in **simulated time** (1/64 s a frame): `wait(1.0)` costs nothing.
 * **World tests** (headless `bevy_gobo`): `WorldTests::new(SCRIPT).populate(|app| { .. }).run(None)` runs every
   `@test coro fn` in a fresh app at a fixed `dt`, asserting on components with `get<C>()`, `res<R>()`,
