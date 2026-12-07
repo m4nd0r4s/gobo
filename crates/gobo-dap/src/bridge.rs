@@ -119,13 +119,16 @@ impl gobo_core::log::LogSink for DapLogSink {
 /// Attach the debugger to `vm` (whose program was compiled from `source`) and put the
 /// session's breakpoints on it. Call again after a hot reload: the VM is a new one.
 pub fn attach(shared: &Shared, vm: &mut Vm, source: &str) {
-    vm.attach_debugger(
-        Box::new(DapHook {
-            shared: shared.clone(),
-        }),
-        source,
-    );
+    let hook = Box::new(DapHook {
+        shared: shared.clone(),
+    });
     let mut b = shared.lock().unwrap();
+    // a project program is several files: the session's map says which
+    let map = match &b.session.map {
+        Some(m) => m.clone(),
+        None => gobo_syntax::SourceMap::single(&b.session.path, source),
+    };
+    vm.attach_debugger_map(hook, &map);
     b.session.reapply(vm);
 }
 

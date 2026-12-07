@@ -31,6 +31,8 @@ pub struct Handled {
 
 #[derive(Clone, Debug, Default)]
 struct Bp {
+    /// The file (index in the session's source map; 0 for a lone script).
+    file: usize,
     /// The line the breakpoint landed on (the VM moves a request to the next line with code).
     line: u32,
     condition: Option<String>,
@@ -49,6 +51,8 @@ struct Var {
 pub struct Session {
     eval: Box<dyn Evaluator>,
     pub path: String,
+    /// The files of a project program (a lone script has none: `path` is its file).
+    pub map: Option<gobo_syntax::SourceMap>,
     bps: Vec<Bp>,
     break_on_trap: bool,
     /// `(thread id, task)` as of the last refresh (`None`: the code hooks run).
@@ -113,6 +117,12 @@ pub fn log_event(rec: &gobo_core::log::LogRecord, path: &str) -> Json {
         ("category", category.into()),
         ("output", format!("{text}\n").into()),
     ]);
+    // a project's record names its own file
+    let path = if path.is_empty() || rec.file.is_empty() {
+        path
+    } else {
+        &rec.file
+    };
     if !path.is_empty() && rec.line > 0 {
         let name = std::path::Path::new(path)
             .file_name()
@@ -191,6 +201,7 @@ fn scope_of(locals: &[(Var, Ty)]) -> EvalScope {
             .filter(|(v, _)| !v.ty.contains("fn(") && v.ty != "none")
             .map(|(v, _)| (v.name.clone(), v.ty.clone(), v.value.clone()))
             .collect(),
+        module: String::new(),
     }
 }
 
@@ -214,6 +225,7 @@ impl Session {
         Session {
             eval,
             path: path.to_string(),
+            map: None,
             bps: Vec::new(),
             break_on_trap: false,
             threads: Vec::new(),
@@ -224,14 +236,64 @@ impl Session {
         }
     }
 
+    /// Tell the session the program is several files: breakpoints and frames name their file.
+    pub fn set_map(&mut self, map: gobo_syntax::SourceMap) {
+        self.map = Some(map);
+    }
+
+    /// The path of file `i` of the program.
+    fn file_path(&self, i: usize) -> String {
+        match &self.map {
+            Some(m) if !m.is_single() => m
+                .files()
+                .get(i)
+                .map_or_else(|| self.path.clone(), |f| f.path.clone()),
+            _ => self.path.clone(),
+        }
+    }
+
+    /// The file a path from the editor names (0 when it is not one of the program's).
+    fn file_index(&self, path: &str) -> usize {
+        let Some(m) = self.map.as_ref().filter(|m| !m.is_single()) else {
+            return 0;
+        };
+        let canon = |p: &str| std::fs::canonicalize(p).ok();
+        let want = canon(path);
+        m.files()
+            .iter()
+            .position(|f| f.path == path || (want.is_some() && canon(&f.path) == want))
+            .unwrap_or(0)
+    }
+
+    /// The module a frame at `offset` is in (`""` for a lone script): evaluations see its items.
+    fn module_at(&self, vm: &Vm, offset: u32) -> String {
+        match &self.map {
+            Some(m) if !m.is_single() => m
+                .files()
+                .get(vm.file_of(offset))
+                .map_or(String::new(), |f| f.module.clone()),
+            _ => String::new(),
+        }
+    }
+
     pub fn evaluator(&mut self) -> &mut dyn Evaluator {
         &mut *self.eval
     }
 
     /// Put the session's breakpoints on a (new) VM: after a hot reload the VM is another one.
     pub fn reapply(&mut self, vm: &mut Vm) {
-        let lines: Vec<u32> = self.bps.iter().map(|b| b.line).collect();
-        vm.set_breakpoints(&lines);
+        let mut files: Vec<usize> = self.bps.iter().map(|b| b.file).collect();
+        files.sort_unstable();
+        files.dedup();
+        for file in files {
+            let lines: Vec<u32> = self
+                .bps
+                .iter()
+                .filter(|b| b.file == file)
+                .map(|b| b.line)
+                .collect();
+            vm.set_breakpoints_in(file, &lines);
+        }
         vm.set_break_on_trap(self.break_on_trap);
     }
 
@@ -374,11 +436,17 @@ impl Session {
         let Some((f0, locals)) = frames.first() else {
             return true;
         };
-        let line = vm.line_of(vm.frame_offset(f0));
-        let Some(i) = self.bps.iter().position(|b| b.line == line) else {
+        let off = vm.frame_offset(f0);
+        let (line, file) = (vm.line_of(off), vm.file_of(off));
+        let Some(i) = self
+            .bps
+            .iter()
+            .position(|b| b.line == line && b.file == file)
+        else {
             return true;
         };
-        let scope = scope_of(locals);
+        let mut scope = scope_of(locals);
+        scope.module = self.module_at(vm, off);
         self.bps[i].hits += 1;
         let hits = self.bps[i].hits;
         if let Some(h) = self.bps[i].hit.clone()
@@ -550,8 +618,13 @@ impl Session {
                     .iter()
                     .filter_map(|b| b.get("line").and_then(Json::as_u32))
                     .collect();
-                let landed = vm.set_breakpoints(&wanted);
-                self.bps.clear();
+                let file = args
+                    .get("source")
+                    .and_then(|s| s.get("path"))
+                    .and_then(Json::as_str)
+                    .map_or(0, |p| self.file_index(p));
+                let landed = vm.set_breakpoints_in(file, &wanted);
+                self.bps.retain(|b| b.file != file);
                 let mut out = Vec::new();
                 for (b, at) in items.iter().zip(landed) {
                     let s = |k: &str| {
@@ -563,6 +636,7 @@ impl Session {
                     match at {
                         Some(line) => {
                             self.bps.push(Bp {
+                                file,
                                 line,
                                 condition: s("condition"),
                                 log: s("logMessage"),
@@ -607,23 +681,21 @@ impl Session {
                 self.refresh_threads(vm);
                 let frames = self.frames_of(vm, tid);
                 let prog = vm.program().clone();
-                let file = std::path::Path::new(&self.path)
-                    .file_name()
-                    .map_or(String::new(), |n| n.to_string_lossy().into_owned());
                 let list: Vec<Json> = frames
                     .iter()
                     .enumerate()
                     .map(|(depth, (f, _))| {
                         let off = vm.frame_offset(f);
+                        let path = self.file_path(vm.file_of(off));
+                        let file = std::path::Path::new(&path)
+                            .file_name()
+                            .map_or(String::new(), |n| n.to_string_lossy().into_owned());
                         obj([
                             ("id", (tid * 1000 + depth as i64).into()),
                             ("name", prog.funcs[f.func as usize].name.clone().into()),
                             (
                                 "source",
-                                obj([
-                                    ("name", file.clone().into()),
-                                    ("path", self.path.clone().into()),
-                                ]),
+                                obj([("name", file.into()), ("path", path.into())]),
                             ),
                             ("line", vm.line_of(off).into()),
                             ("column", 1u32.into()),
@@ -684,8 +756,9 @@ impl Session {
                 if let Some(id) = args.get("frameId").and_then(Json::as_i64) {
                     let (tid, depth) = (id / 1000, (id % 1000) as usize);
                     self.refresh_threads(vm);
-                    if let Some((_, locals)) = self.frames_of(vm, tid).get(depth) {
+                    if let Some((f, locals)) = self.frames_of(vm, tid).get(depth) {
                         scope = scope_of(locals);
+                        scope.module = self.module_at(vm, vm.frame_offset(f));
                     }
                 }
                 let result = self.eval.eval(ctx, expr, &scope, tier, fuel);

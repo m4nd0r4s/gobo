@@ -96,6 +96,10 @@ fn launch(launch_args: Json) -> (Editor, std::thread::JoinHandle<i32>) {
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("s.gobo");
     std::fs::write(&file, SRC).unwrap();
+    launch_at(&file, launch_args)
+}
+
+fn launch_at(file: &std::path::Path, launch_args: Json) -> (Editor, std::thread::JoinHandle<i32>) {
     let (adapter_in, client_w) = std::io::pipe().unwrap();
     let (client_r, adapter_out) = std::io::pipe().unwrap();
     let t = std::thread::spawn(move || standalone::run(adapter_in, adapter_out));
@@ -244,6 +248,103 @@ fn log_level_comes_from_the_launch_configuration() {
         .filter(|e| e.get("event").and_then(Json::as_str) == Some("output"))
         .count();
     assert_eq!(n, 4);
+    ed.req("disconnect", obj([]));
+    assert_eq!(t.join().unwrap(), 0);
+}
+
+#[test]
+fn a_project_stops_in_any_of_its_files_and_the_stack_names_each() {
+    let dir = std::env::temp_dir().join(format!("gobo-dap-proj-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("lib")).unwrap();
+    std::fs::write(dir.join("gobo.toml"), "").unwrap();
+    std::fs::write(
+        dir.join("lib/math.gobo"),
+        "fn twice(x: int) -> int {\n    let y = x * 2\n    y + 1\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("main.gobo"),
+        "use lib::math::twice\nfn main() {\n    let a = twice(20)\n    let b = a + 1\n}\n",
+    )
+    .unwrap();
+    let (mut ed, t) = launch_at(&dir, obj([("entry", "main".into())]));
+    let lib = std::fs::canonicalize(dir.join("lib/math.gobo")).unwrap();
+    let main = std::fs::canonicalize(dir.join("main.gobo")).unwrap();
+    // a breakpoint in each file: lines are the file's own
+    ed.req(
+        "setBreakpoints",
+        obj([
+            (
+                "source",
+                obj([("path", lib.to_string_lossy().to_string().into())]),
+            ),
+            ("breakpoints", Json::Arr(vec![obj([("line", 3u32.into())])])),
+        ]),
+    );
+    ed.req(
+        "setBreakpoints",
+        obj([
+            (
+                "source",
+                obj([("path", main.to_string_lossy().to_string().into())]),
+            ),
+            ("breakpoints", Json::Arr(vec![obj([("line", 4u32.into())])])),
+        ]),
+    );
+    ed.req("configurationDone", obj([]));
+    let s = ed.event("stopped");
+    let tid = s.path("body.threadId").and_then(Json::as_i64).unwrap();
+    let st = ed.req("stackTrace", obj([("threadId", tid.into())]));
+    let frames = st
+        .path("body.stackFrames")
+        .and_then(Json::as_array)
+        .unwrap();
+    assert_eq!(frames.len(), 2);
+    assert_eq!(frames[0].get("line").and_then(Json::as_i64), Some(3));
+    assert_eq!(
+        frames[0].path("source.path").and_then(Json::as_str),
+        Some(lib.to_string_lossy().as_ref())
+    );
+    assert_eq!(
+        frames[0].get("name").and_then(Json::as_str),
+        Some("lib::math::twice")
+    );
+    assert_eq!(
+        frames[1].path("source.path").and_then(Json::as_str),
+        Some(main.to_string_lossy().as_ref())
+    );
+    assert_eq!(frames[1].get("line").and_then(Json::as_i64), Some(3));
+    // a watch in the frame sees the frame's locals and its module's items
+    let fid = frames[0].get("id").and_then(Json::as_i64).unwrap();
+    let w = ed.req(
+        "evaluate",
+        obj([
+            ("expression", "y + twice(1)".into()),
+            ("frameId", fid.into()),
+            ("context", "watch".into()),
+        ]),
+    );
+    assert_eq!(
+        w.path("body.result").and_then(Json::as_str),
+        Some("43"),
+        "{w}"
+    );
+    // continue: the second breakpoint is in main.gobo
+    ed.req("continue", obj([("threadId", tid.into())]));
+    let s2 = ed.event("stopped");
+    let tid2 = s2.path("body.threadId").and_then(Json::as_i64).unwrap();
+    let st = ed.req("stackTrace", obj([("threadId", tid2.into())]));
+    let top = &st
+        .path("body.stackFrames")
+        .and_then(Json::as_array)
+        .unwrap()[0];
+    assert_eq!(
+        top.path("source.path").and_then(Json::as_str),
+        Some(main.to_string_lossy().as_ref())
+    );
+    assert_eq!(top.get("line").and_then(Json::as_i64), Some(4));
+    ed.req("continue", obj([("threadId", tid2.into())]));
+    ed.event("terminated");
     ed.req("disconnect", obj([]));
     assert_eq!(t.join().unwrap(), 0);
 }

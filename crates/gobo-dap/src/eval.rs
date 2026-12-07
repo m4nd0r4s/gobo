@@ -25,6 +25,9 @@ pub enum Tier {
 #[derive(Clone, Debug, Default)]
 pub struct EvalScope {
     pub vars: Vec<(String, String, Value)>,
+    /// The module of the frame (`""`: a lone script). In a project the evaluation sees that
+    /// module's items, as if it were written in a file of its own that has `use module::*`.
+    pub module: String,
 }
 
 /// A context pointer the host's functions take (the `HostCtx` of the stopped run); the adapter
@@ -104,6 +107,8 @@ pub fn forbidden_host_calls(
 /// function with the plain front end. Used by the in-process tests and by tools without a game.
 pub struct ProgramEvaluator {
     source: String,
+    /// The files of a project program (`source` is empty then).
+    sources: Vec<gobo_core::project::ProjectSource>,
     cache: HashMap<String, (std::sync::Arc<Program>, u32)>,
     out: gobo_core::log::LogBuffer,
 }
@@ -112,9 +117,44 @@ impl ProgramEvaluator {
     pub fn new(source: &str) -> ProgramEvaluator {
         ProgramEvaluator {
             source: source.to_string(),
+            sources: Vec::new(),
             cache: HashMap::new(),
             out: gobo_core::log::LogBuffer::new(),
         }
+    }
+
+    /// An evaluator for a project: the evaluation function lives in a module of its own that
+    /// imports everything of the frame's module.
+    pub fn project(sources: &[gobo_core::project::ProjectSource]) -> ProgramEvaluator {
+        ProgramEvaluator {
+            source: String::new(),
+            sources: sources.to_vec(),
+            cache: HashMap::new(),
+            out: gobo_core::log::LogBuffer::new(),
+        }
+    }
+
+    /// The program source(s) with `func` (the text of the evaluation function) added.
+    fn with_fn(&self, scope: &EvalScope, func: &str) -> Vec<gobo_core::project::ProjectSource> {
+        let mut v = self.sources.clone();
+        if v.is_empty() {
+            v.push(gobo_core::project::ProjectSource::single(
+                "",
+                &format!("{}\n{func}", self.source),
+            ));
+        } else {
+            let uses = if scope.module.is_empty() {
+                String::new()
+            } else {
+                format!("use {}::*\n", scope.module)
+            };
+            v.push(gobo_core::project::ProjectSource {
+                path: "<eval>".into(),
+                module: "__eval".into(),
+                text: format!("{uses}{func}"),
+            });
+        }
+        v
     }
 }
 
@@ -133,6 +173,24 @@ pub fn probe_source(src: &str, scope: &EvalScope, input: &str) -> String {
         "{src}\nfn __probe({}) {{ let __v = {{ {input}\n}} }}\n",
         params_of(scope)
     )
+}
+
+/// `fn __probe(..)` alone (see [`probe_source`]).
+fn probe_fn(scope: &EvalScope, input: &str) -> String {
+    format!(
+        "fn __probe({}) {{ let __v = {{ {input}\n}} }}\n",
+        params_of(scope)
+    )
+}
+
+/// `fn __eval(..)` alone (see [`eval_source`]).
+fn eval_fn(scope: &EvalScope, input: &str, ret: &str) -> String {
+    let ret = if ret.is_empty() {
+        String::new()
+    } else {
+        format!(" -> {ret}")
+    };
+    format!("fn __eval({}){ret} {{ {input}\n}}\n", params_of(scope))
 }
 
 /// The function that evaluates `input`, with `ret` as its result type text (`""`: unit).
@@ -167,7 +225,7 @@ pub fn probe_type(hir: &gobo_core::hir::Hir) -> Result<String, String> {
     let f = hir
         .fns
         .iter()
-        .find(|f| f.name == "__probe")
+        .find(|f| f.name == "__probe" || f.name == "__eval::__probe")
         .ok_or("internal: no probe")?;
     let ty = f
         .locals
@@ -208,15 +266,27 @@ impl Evaluator for ProgramEvaluator {
         _tier: Tier,
         fuel: i64,
     ) -> Result<Value, String> {
-        let probe = probe_source(&self.source, scope, input);
-        let checked = gobo_core::check_source(&probe, &[], true);
-        let ret = ret_of_probe(checked.as_ref().map_err(|d| d.as_slice()))?;
-        let src = eval_source(&self.source, scope, input, &ret);
+        let probe = self.with_fn(scope, &probe_fn(scope, input));
+        let checked = gobo_core::check_project(&probe, None, &[], true, None);
+        let ret = match &checked {
+            Ok((h, _)) => ret_of_probe(Ok(h)),
+            Err(e) => ret_of_probe(Err(&e.diagnostics)),
+        }?;
+        let files = self.with_fn(scope, &eval_fn(scope, input, &ret));
+        let src = files
+            .iter()
+            .map(|f| format!("{}\u{1}{}", f.module, f.text))
+            .collect::<Vec<_>>()
+            .join("\u{2}");
         let (prog, id) = match self.cache.get(&src) {
             Some(c) => c.clone(),
             None => {
-                let p = gobo_core::compile_source(&src, &[]).map_err(|d| first_error(&d))?;
-                let id = p.func_index("__eval").ok_or("internal: no entry")?;
+                let (p, _) = gobo_core::compile_project(&files, None, &[], None)
+                    .map_err(|e| first_error(&e.diagnostics))?;
+                let id = p
+                    .func_index("__eval")
+                    .or_else(|| p.func_index("__eval::__eval"))
+                    .ok_or("internal: no entry")?;
                 let p = std::sync::Arc::new(p);
                 if self.cache.len() > 64 {
                     self.cache.clear();

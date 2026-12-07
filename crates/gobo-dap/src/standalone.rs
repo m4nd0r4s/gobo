@@ -107,18 +107,29 @@ pub fn run<R: Read + Send + 'static, W: Write + Send + 'static>(input: R, mut ou
         send(event("terminated", obj([])));
         1
     };
-    let src = match std::fs::read_to_string(program) {
+    // `program` is a script, or a directory (or a file of a directory) with a `gobo.toml`: a project
+    let sources = match gobo_core::project::open_absolute(std::path::Path::new(program)) {
         Ok(s) => s,
-        Err(e) => return fail(format!("cannot read `{program}`: {e}")),
+        Err(e) => return fail(e),
     };
-    let hir = match gobo_core::check_source(&src, &[], true) {
+    let (hir, map) = match gobo_core::check_project(&sources, None, &[], true, None) {
         Ok(h) => h,
-        Err(d) => return fail(gobo_core::render_diagnostics(program, &src, &d)),
+        Err(e) => return fail(e.render()),
     };
     let prog = match gobo_core::compile::compile(&hir) {
         Ok(p) => Arc::new(p),
-        Err(d) => return fail(gobo_core::render_diagnostics(program, &src, &d)),
+        Err(d) => {
+            return fail(
+                gobo_core::ProjectError {
+                    map,
+                    diagnostics: d,
+                }
+                .render(),
+            );
+        }
     };
+    let src = map.text().to_string();
+    let project = !map.is_single();
     // the function to run: a named test, or `entry` (default `main`)
     let test = args.get("test").and_then(Json::as_str);
     let entry = args.get("entry").and_then(Json::as_str).unwrap_or("main");
@@ -130,7 +141,7 @@ pub fn run<R: Read + Send + 'static, W: Write + Send + 'static>(input: R, mut ou
             .map(|f| f.name.clone()),
         None => Some(entry.to_string()),
     };
-    let Some(id) = name.as_deref().and_then(|n| prog.func_index(n)) else {
+    let Some(id) = name.as_deref().and_then(|n| prog.resolve_fn(n)) else {
         return fail(match test {
             Some(t) => format!("no test named \"{t}\""),
             None => format!(
@@ -142,21 +153,24 @@ pub fn run<R: Read + Send + 'static, W: Write + Send + 'static>(input: R, mut ou
         Ok(v) => v,
         Err(e) => return fail(e.to_string()),
     };
-    let shared = Bridge::new(
-        Box::new(ProgramEvaluator::new(&src)),
-        program,
-        req_rx,
-        out_tx,
-    );
+    let evaluator: Box<dyn crate::eval::Evaluator> = if project {
+        Box::new(ProgramEvaluator::project(&sources))
+    } else {
+        Box::new(ProgramEvaluator::new(&src))
+    };
+    let shared = Bridge::new(evaluator, program, req_rx, out_tx);
     {
         let mut b = shared.lock().unwrap();
         b.connected = true;
         b.session.path = program.to_string();
+        if project {
+            b.session.set_map(map.clone());
+        }
     }
     // `print` and `log::*` go to the Debug Console, each with its source and line; the level is
     // `logLevel` of the launch configuration (default `info`)
     vm.set_log_sink(Box::new(shared.lock().unwrap().log_sink(program)));
-    vm.set_source(program, &src);
+    vm.set_source_map(Arc::new(map.clone()));
     if let Some(l) = args.get("logLevel").and_then(Json::as_str) {
         match gobo_core::log::LogLevel::parse(l) {
             Some(level) => vm.set_log_level(level),
@@ -210,7 +224,7 @@ pub fn run<R: Read + Send + 'static, W: Write + Send + 'static>(input: R, mut ou
             shared
                 .lock()
                 .unwrap()
-                .emit(output_event("stderr", &e.render(program, &src)));
+                .emit(output_event("stderr", &e.render_map(&map)));
             1
         }
     };
