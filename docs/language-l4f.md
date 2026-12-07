@@ -82,7 +82,13 @@ All of these are beads labelled `l4f-followup`.
 ## 4. Numbers
 
 Nothing on the runtime path changed (the work is syntax, the gate and the lowering of attributes).
-PERF
+| | L4e (recorded at the end of L4e) | L4f (this session, same machine) |
+|---|---|---|
+| fib(30) threaded | 17.2 ms | 16.9 ms (match 25.3 ms, Lua 5.4 21.6 ms) |
+| B1 `pure_update`, threaded, bulk 10k | 0.052 ms | 0.055 ms |
+| B1 `read_update`, threaded, bulk 10k | not recorded | 0.087 ms |
+
+Equal within noise: the bytecode a script produces is the same as before.
 
 ## 5. Trying it in VS Code
 
