@@ -194,6 +194,7 @@ behaviour Guard requires Transform {
 * `wait(s)` counts the current frame's `dt` as elapsed when it does not follow another wait; a wait of less than one frame resumes at the next frame.
 * The task pass touches (gather and scatter) the required components of each resumed instance: a coroutine on a behaviour that `requires` components pays for them on every resume, as a hook does.
 * Messages and events a task sends are delivered after the pass, like those of a hook, never re-entrantly.
+* **A trap does not roll back a reference-counted field** that the failed hook or task already stored (the flat instance is rolled back, the host-owned values are written at once); and the value is copied on every access.
 * Timer arithmetic is `f64`: the tests use 1/64 s (exact in binary) so that a wait of half a second is exactly 32 frames; with 1/60 s a boundary can fall one frame either side, in the `Timer` version as in the coroutine.
 
 ## 9. Beads
