@@ -75,6 +75,23 @@ impl Diagnostic {
         self
     }
 
+    /// Move every span of the diagnostic (and its labels and fixes) `by` bytes on.
+    pub fn shift(&mut self, by: u32) {
+        let mv = |s: &mut Span| {
+            s.start += by;
+            s.end += by;
+        };
+        mv(&mut self.span);
+        for l in &mut self.labels {
+            mv(&mut l.span);
+        }
+        for f in &mut self.fixes {
+            for (s, _) in &mut f.edits {
+                mv(s);
+            }
+        }
+    }
+
     /// Render in a rustc-like format with the source line and a caret underline.
     pub fn render(&self, file: &str, src: &str) -> String {
         let mut out = String::new();

@@ -138,13 +138,16 @@ pub struct ImplDecl {
     pub span: Span,
 }
 
-/// `use game::play_sound`, `use game::{a, b}`.
+/// `use game::play_sound`, `use game::{a, b}`, `use bullets::*` (host functions, or the items of
+/// another script file: see `gobo_core::project`).
 #[derive(Clone, Debug)]
 pub struct UseDecl {
     /// The module path (`game`, or `a::b`).
     pub path: Vec<Ident>,
     /// The imported names; empty for `use a::b` (the last segment is then the imported name).
     pub names: Vec<Ident>,
+    /// `use a::b::*`: every item of the module `a::b` (then `path` is the whole module path).
+    pub glob: bool,
     pub span: Span,
 }
 

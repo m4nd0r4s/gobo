@@ -819,7 +819,7 @@ impl<'a> Parser<'a> {
         self.expect(K::RBrace, close);
     }
 
-    /// `use a::b`, `use a::b::{c, d}`
+    /// `use a::b`, `use a::b::{c, d}`, `use a::b::*`
     fn use_inner(&mut self) {
         self.bump();
         // `use asset "materials/crystal.mat.ron" as crystal`: the schema of a project asset as types
@@ -849,6 +849,10 @@ impl<'a> Parser<'a> {
         self.expect(K::Ident, "a module name");
         while self.at(K::ColonColon) {
             self.bump();
+            if self.at(K::Star) {
+                self.bump();
+                break;
+            }
             if self.at(K::LBrace) {
                 self.bump();
                 while !self.at(K::RBrace) && !self.at_eof() {

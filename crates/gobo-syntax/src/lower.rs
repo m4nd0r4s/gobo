@@ -99,9 +99,11 @@ pub fn lower(tree: &SyntaxTree, diags: &mut Vec<Diagnostic>) -> Module {
                 let mut path = Vec::new();
                 let mut names = Vec::new();
                 let mut in_braces = false;
+                let mut glob = false;
                 for t in &toks {
                     match t.kind() {
                         K::LBrace => in_braces = true,
+                        K::Star => glob = true,
                         K::Ident => {
                             let id = Ident {
                                 name: t.text().to_string(),
@@ -117,6 +119,7 @@ pub fn lower(tree: &SyntaxTree, diags: &mut Vec<Diagnostic>) -> Module {
                     }
                 }
                 if names.is_empty()
+                    && !glob
                     && path.len() > 1
                     && let Some(last) = path.pop()
                 {
@@ -125,6 +128,7 @@ pub fn lower(tree: &SyntaxTree, diags: &mut Vec<Diagnostic>) -> Module {
                 items.push(Item::Use(UseDecl {
                     path,
                     names,
+                    glob,
                     span: trimmed(n),
                 }));
             }

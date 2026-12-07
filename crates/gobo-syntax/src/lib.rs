@@ -15,12 +15,14 @@ pub mod kind;
 pub mod lexer;
 pub mod lower;
 pub mod parser;
+pub mod source;
 pub mod span;
 pub mod stack;
 pub mod typed;
 
 pub use diag::{Diagnostic, Fix, Label, Severity};
 pub use kind::SyntaxKind;
+pub use source::{SourceFile, SourceMap};
 pub use span::Span;
 
 /// The largest source file the front end accepts (also keeps tree indices within 24 bits).
