@@ -57,8 +57,50 @@ pub fn analyze_with_assets(
     bodies: bool,
     assets: Option<&dyn crate::assets::AssetSchemaProvider>,
 ) -> Analysis {
-    let mut diags = parsed.diagnostics.clone();
-    let (mut module, prelude_items) = crate::with_prelude(&parsed.module);
+    analyze_user(
+        &parsed.module,
+        parsed.diagnostics.clone(),
+        parsed.tree.source(),
+        interface,
+        host,
+        bodies,
+        assets,
+    )
+}
+
+/// The analysis of a linked project (see [`crate::link_parsed`]): every file's diagnostics, with
+/// spans in the project's source map (the first file's are its own). The "declared in `bullets`:
+/// add `use bullets::Bullet`" hints are attached.
+pub fn analyze_project(
+    lp: &crate::LinkedProject,
+    interface: Option<&Parsed>,
+    host: &[HostSig],
+    bodies: bool,
+    assets: Option<&dyn crate::assets::AssetSchemaProvider>,
+) -> Analysis {
+    let mut a = analyze_user(
+        &lp.module,
+        lp.diagnostics.clone(),
+        lp.map.text(),
+        interface,
+        host,
+        bodies,
+        assets,
+    );
+    crate::project::attach_hints(&mut a.diagnostics, &lp.hints);
+    a
+}
+
+fn analyze_user(
+    user_module: &gobo_syntax::ast::Module,
+    mut diags: Vec<Diagnostic>,
+    src: &str,
+    interface: Option<&Parsed>,
+    host: &[HostSig],
+    bodies: bool,
+    assets: Option<&dyn crate::assets::AssetSchemaProvider>,
+) -> Analysis {
+    let (mut module, prelude_items) = crate::with_prelude(user_module);
     let mut iface = crate::builtin_interface_items();
     if let Some(ip) = interface {
         iface.extend(ip.module.items.iter().cloned());
@@ -67,7 +109,7 @@ pub fn analyze_with_assets(
     let user: Vec<_> = module.items.split_off(prelude_items);
     module.items.extend(iface);
     module.items.extend(user);
-    let ex = crate::assets::expand(&mut module, parsed.tree.source().len() as u32, assets);
+    let ex = crate::assets::expand(&mut module, src.len() as u32, assets);
     diags.extend(ex.diags.iter().cloned());
     sugar::apply(&mut module, prelude_items);
     let ds = ecs::desugar(module, prelude_items);
@@ -88,7 +130,7 @@ pub fn analyze_with_assets(
             interface_items,
             bodies,
         },
-        parsed.tree.source(),
+        src,
     );
     let clean = checked.diags.is_empty();
     diags.extend(checked.diags);

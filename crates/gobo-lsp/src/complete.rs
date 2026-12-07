@@ -80,6 +80,26 @@ impl Items {
         }
         self.out.push(o);
     }
+    /// An item of another file of the project, with the edit that imports it (`use module::Name`).
+    fn add_import(&mut self, label: &str, k: u32, detail: &str, doc: &str, sort: &str, edit: Json) {
+        if !self.seen.insert(format!("{label}\u{0}{k}")) {
+            return;
+        }
+        let mut o = obj([
+            ("label", label.into()),
+            ("kind", k.into()),
+            ("sortText", format!("{sort}{label}").into()),
+            ("detail", detail.into()),
+            ("additionalTextEdits", Json::Arr(vec![edit])),
+        ]);
+        if !doc.is_empty() {
+            o.set(
+                "documentation",
+                obj([("kind", "markdown".into()), ("value", doc.into())]),
+            );
+        }
+        self.out.push(o);
+    }
     fn with_edit(&mut self, label: &str, k: u32, detail: &str, edit: Json) {
         let mut o = obj([
             ("label", label.into()),
@@ -438,7 +458,17 @@ fn components(cx: &Cx<'_>, it: &mut Items, comps: bool, res: bool) {
             _ => false,
         };
         if ok && d.parent.is_none() {
-            it.add(&d.name, kind::STRUCT, d.kind.tag(), &d.doc, "0");
+            match cx.import_edit(d) {
+                Some(edit) => it.add_import(
+                    &d.name,
+                    kind::STRUCT,
+                    &format!("use {}::{}", d.module, d.name),
+                    &d.doc,
+                    "1",
+                    edit,
+                ),
+                None => it.add(&d.name, kind::STRUCT, d.kind.tag(), &d.doc, "0"),
+            }
         }
     }
 }
@@ -449,7 +479,17 @@ fn types(cx: &Cx<'_>, it: &mut Items) {
     }
     for d in &cx.a.index.defs {
         if d.kind.is_type() && d.parent.is_none() && !matches!(d.kind, DefKind::TypeParam) {
-            it.add(&d.name, def_kind_to_item(d.kind), d.kind.tag(), &d.doc, "0");
+            match cx.import_edit(d) {
+                Some(edit) => it.add_import(
+                    &d.name,
+                    def_kind_to_item(d.kind),
+                    &format!("use {}::{}", d.module, d.name),
+                    &d.doc,
+                    "1",
+                    edit,
+                ),
+                None => it.add(&d.name, def_kind_to_item(d.kind), d.kind.tag(), &d.doc, "0"),
+            }
         }
     }
 }
@@ -483,6 +523,26 @@ fn paths(cx: &Cx<'_>, it: &mut Items, head: &str) {
             }
         }
     }
+    // `bullets::`: the items of a module of the project, and its submodules
+    for d in &ix.defs {
+        if matches!(d.origin, Origin::User | Origin::Project(_))
+            && d.parent.is_none()
+            && !d.module.is_empty()
+            && (d.module == head || d.module.rsplit("::").next() == Some(head))
+            && d.kind != DefKind::Module
+        {
+            it.add(&d.name, def_kind_to_item(d.kind), d.kind.tag(), &d.doc, "0");
+        }
+    }
+    if let Some(p) = &cx.a.project {
+        let sub = format!("{head}::");
+        for f in &p.files {
+            if let Some(rest) = f.module.strip_prefix(&sub) {
+                let seg = rest.split("::").next().unwrap_or(rest);
+                it.add(seg, kind::MODULE, "module", "", "1");
+            }
+        }
+    }
     let prefix = format!("{head}::");
     // `crystal::`: the types an asset's schema made
     for (q, id) in &ix.asset_types {
@@ -505,7 +565,7 @@ fn members(cx: &Cx<'_>, it: &mut Items, dot: u32) {
     let Some(ty) = ty else {
         return;
     };
-    let name = ty.trim_end_matches('?').to_string();
+    let name = cx.a.bare_type(ty.trim_end_matches('?'));
     let ix = &cx.a.index;
     for ((owner, f), id) in &ix.fields {
         if *owner == name {
@@ -530,7 +590,7 @@ fn members(cx: &Cx<'_>, it: &mut Items, dot: u32) {
         }
     }
     // a behaviour instance: `entity` and the required components
-    if let Some(b) = cx.a.core.hir.ecs.behaviour(&name) {
+    if let Some(b) = cx.a.core.hir.ecs.behaviour(&cx.a.qualified_type(&name)) {
         it.add(
             "entity",
             kind::FIELD,
@@ -615,14 +675,7 @@ fn placeholder_type(cx: &Cx<'_>, dot: u32) -> Option<String> {
     let mut patched = cx.doc.text.clone();
     patched.insert_str(cx.offset as usize, "__c");
     let (parsed, _) = gobo_syntax::incremental::reparse(&cx.doc.parsed, &patched, false);
-    let iface = cx.ws.interface();
-    let a = FileAnalysis::build(
-        &parsed,
-        &iface,
-        cx.ws.interface_version(),
-        true,
-        cx.ws.schemas.as_deref(),
-    );
+    let a = cx.ws.analysis_patched(cx.doc, &parsed, &patched);
     find(&a)
 }
 
@@ -730,6 +783,40 @@ fn struct_fields(cx: &Cx<'_>) -> Option<Items> {
     Some(it)
 }
 
+impl Cx<'_> {
+    /// The edit that imports `module::name` into this file, if the item is in another file of the
+    /// project and this file does not see it yet (no `use` of it, no glob of its module).
+    fn import_edit(&self, d: &crate::resolve::Def) -> Option<Json> {
+        if !matches!(d.origin, Origin::Project(_)) || d.module.is_empty() {
+            return None;
+        }
+        use gobo_syntax::ast::Item;
+        let mut last_use: Option<u32> = None;
+        for it in &self.doc.parsed.module.items {
+            let Item::Use(u) = it else { continue };
+            last_use = Some(u.span.end);
+            let path = u
+                .path
+                .iter()
+                .map(|p| p.name.as_str())
+                .collect::<Vec<_>>()
+                .join("::");
+            if path == d.module && (u.glob || u.names.iter().any(|n| n.name == d.name)) {
+                return None;
+            }
+        }
+        let line = format!("use {}::{}", d.module, d.name);
+        let (at, text) = match last_use {
+            Some(end) => (end, format!("\n{line}")),
+            None => (0, format!("{line}\n")),
+        };
+        Some(obj([
+            ("range", range_json(self.doc, Span::new(at, at))),
+            ("newText", text.into()),
+        ]))
+    }
+}
+
 fn scope(cx: &Cx<'_>, it: &mut Items) {
     let ix = &cx.a.index;
     let off = cx.offset;
@@ -770,7 +857,25 @@ fn scope(cx: &Cx<'_>, it: &mut Items) {
     for (name, id) in &ix.globals {
         let d = &ix.defs[*id];
         let sort = if d.origin == Origin::User { "2" } else { "3" };
-        it.add(name, def_kind_to_item(d.kind), &d.detail, &d.doc, sort);
+        match cx.import_edit(d) {
+            Some(edit) => it.add_import(
+                name,
+                def_kind_to_item(d.kind),
+                &format!("use {}::{}", d.module, d.name),
+                &d.doc,
+                "3",
+                edit,
+            ),
+            None => it.add(name, def_kind_to_item(d.kind), &d.detail, &d.doc, sort),
+        }
+    }
+    // the modules of the project (`bullets::`, `enemies::`)
+    if let Some(p) = &cx.a.project {
+        for f in &p.files {
+            if let Some(seg) = f.module.split("::").next().filter(|s| !s.is_empty()) {
+                it.add(seg, kind::MODULE, "module", "", "2");
+            }
+        }
     }
     for (q, id) in &ix.host_qualified {
         let d = &ix.defs[*id];

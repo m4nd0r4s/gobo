@@ -116,11 +116,16 @@ pub enum Origin {
     Builtin,
     /// A type a `use asset` made from an asset's schema (no place to go to).
     Asset,
+    /// Another file of the same project (L4d): the i-th file of the project, in path order.
+    Project(usize),
 }
 
 #[derive(Clone, Debug)]
 pub struct Def {
     pub name: String,
+    /// The module of the file the definition is in (`bullets`; empty for a lone script, the
+    /// prelude and the host): `module::name` is the name the program gives it.
+    pub module: String,
     pub kind: DefKind,
     pub origin: Origin,
     /// The span of the name at the definition.
@@ -141,6 +146,16 @@ pub struct Def {
     pub coro: bool,
     /// For a function: its parameters as `(name, written type, var)`, without `self`.
     pub params: Vec<(String, String, bool)>,
+}
+
+impl Def {
+    /// The name the program gives it: `bullets::Bullet` for an item of the module `bullets`.
+    pub fn qualified(&self) -> String {
+        match (self.module.is_empty(), self.origin) {
+            (false, Origin::User | Origin::Project(_)) => format!("{}::{}", self.module, self.name),
+            _ => self.name.clone(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -263,7 +278,20 @@ pub struct InterfaceFile<'a> {
     pub module: &'a Module,
 }
 
+/// Another file of the project, for the resolver: its items are declared (flat, by bare name)
+/// before the file's own, so the file's names win.
+pub struct ProjectDecl<'a> {
+    /// The file's place in the project (what [`Origin::Project`] holds).
+    pub index: usize,
+    pub module: &'a str,
+    pub ast: &'a Module,
+}
+
 struct Resolver<'a> {
+    /// The module of the items being declared (a project's files each have one).
+    cur_module: String,
+    /// The modules of the project: a type the checker calls `bullets::Bullet` is `Bullet` here.
+    modules: &'a std::collections::HashSet<String>,
     src: &'a str,
     an: &'a Analysis,
     ty_at: &'a HashMap<(u32, u32), gobo_core::ty::Ty>,
@@ -291,6 +319,7 @@ struct Resolver<'a> {
 
 /// Build the index of one file. `iface` are the interface files, in order; `user` the parsed
 /// module of the file; `prelude` its prelude items.
+#[allow(clippy::too_many_arguments)]
 pub fn index(
     src: &str,
     user: &Module,
@@ -299,8 +328,13 @@ pub fn index(
     an: &Analysis,
     ty_at: &HashMap<(u32, u32), gobo_core::ty::Ty>,
     assets: &[AssetInfo],
+    project: &[ProjectDecl<'_>],
+    module: &str,
+    modules: &std::collections::HashSet<String>,
 ) -> SymbolIndex {
     let mut r = Resolver {
+        cur_module: String::new(),
+        modules,
         src,
         an,
         ty_at,
@@ -326,6 +360,11 @@ pub fn index(
     for f in iface {
         r.declare_items(f.module, Origin::Interface(f.index));
     }
+    for p in project {
+        r.cur_module = p.module.to_string();
+        r.declare_items(p.ast, Origin::Project(p.index));
+    }
+    r.cur_module = module.to_string();
     r.declare_items(user, Origin::User);
     // 2. bodies and references
     for it in &user.items {
@@ -447,7 +486,10 @@ impl Resolver<'_> {
         !id.span.is_empty() && self.text(id.span) == id.name && is_ident_text(&id.name)
     }
 
-    fn add_def(&mut self, d: Def) -> DefId {
+    fn add_def(&mut self, mut d: Def) -> DefId {
+        if matches!(d.origin, Origin::User | Origin::Project(_)) {
+            d.module = self.cur_module.clone();
+        }
         self.defs.push(d);
         self.defs.len() - 1
     }
@@ -455,6 +497,7 @@ impl Resolver<'_> {
     fn base_def(name: &str, kind: DefKind, origin: Origin, span: Span, full: Span) -> Def {
         Def {
             name: name.to_string(),
+            module: String::new(),
             kind,
             origin,
             span,
@@ -872,8 +915,13 @@ impl Resolver<'_> {
     fn ty_name_at(&self, span: Span) -> Option<String> {
         let ty = *self.ty_at.get(&(span.start, span.end))?;
         let n = self.an.ty_name(ty);
-        let n = n.trim_end_matches('?').to_string();
-        is_ident_text(&n).then_some(n)
+        let n = n.trim_end_matches('?');
+        // the checker names a type of another file `module::Name`; the index keeps bare names
+        let n = match n.rsplit_once("::") {
+            Some((m, tail)) if self.modules.contains(m) => tail,
+            _ => n,
+        };
+        is_ident_text(n).then(|| n.to_string())
     }
 
     /// The receiver's type name: from the trace, else from the enclosing `impl`/behaviour for `self`.
@@ -914,6 +962,14 @@ impl Resolver<'_> {
         }
     }
 
+    /// Is `head` (as written before the last `::`) a module of the project, or its last segment
+    /// (`use enemies::formation` lets `formation::f` name it)?
+    fn is_module_path(&self, head: &str) -> bool {
+        self.modules
+            .iter()
+            .any(|m| m == head || m.rsplit("::").next() == Some(head))
+    }
+
     /// A path written as a value or a callee: `x`, `f`, `Mood::Idle`, `time::dt`, `Timer::once`.
     fn path_ref(&mut self, name: &str, span: Span, write: bool) {
         if self.text(span) != name {
@@ -943,6 +999,11 @@ impl Resolver<'_> {
                 self.add_ref(span, h, false);
             } else if let Some(&t) = self.globals.get(head_ty) {
                 self.add_ref(head_span, t, false);
+            } else if self.is_module_path(head)
+                && let Some(&g) = self.globals.get(tail)
+            {
+                // `bullets::spawn(..)`, `formation::volley(..)`: a function of another file
+                self.add_ref(tail_span, g, false);
             }
             return;
         }
@@ -1035,6 +1096,12 @@ impl Resolver<'_> {
                     if let Some(&id) = self.host_qualified.get(&q) {
                         self.add_ref(n.span, id, false);
                         self.imports.insert(n.name.clone(), id);
+                    } else if self.modules.contains(&module)
+                        && let Some(&id) = self.globals.get(&n.name)
+                        && matches!(self.defs[id].origin, Origin::Project(_))
+                    {
+                        // `use bullets::Bullet`: the name goes to the item in the other file
+                        self.add_ref(n.span, id, false);
                     }
                 }
             }

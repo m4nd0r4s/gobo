@@ -474,45 +474,76 @@ impl LinkedProject {
     }
 }
 
+/// One file of a project that is already parsed (an editor keeps the parse of every file).
+pub struct ParsedFile<'a> {
+    pub path: &'a str,
+    pub module: &'a str,
+    pub text: &'a str,
+    pub parsed: &'a gobo_syntax::Parsed,
+}
+
 /// Parse every file and link them (see [`project`]). `interface` is the host's items (without the
 /// builtins): their names are reserved.
 pub fn link_project(
     sources: &[project::ProjectSource],
     interface: &[gobo_syntax::ast::Item],
 ) -> LinkedProject {
+    let parsed: Vec<gobo_syntax::Parsed> = sources
+        .iter()
+        .map(|s| gobo_syntax::parse_module(&s.text))
+        .collect();
+    let files: Vec<ParsedFile<'_>> = sources
+        .iter()
+        .zip(&parsed)
+        .map(|(s, p)| ParsedFile {
+            path: &s.path,
+            module: &s.module,
+            text: &s.text,
+            parsed: p,
+        })
+        .collect();
+    link_parsed(&files, interface)
+}
+
+/// As [`link_project`] for files that are parsed already; the files are laid out in the given
+/// order (the first starts at offset 0, so its spans are its own: an editor puts the file it is
+/// looking at first).
+pub fn link_parsed(
+    files: &[ParsedFile<'_>],
+    interface: &[gobo_syntax::ast::Item],
+) -> LinkedProject {
     let mut map = gobo_syntax::SourceMap::default();
-    let mut parsed = Vec::new();
     let mut diagnostics = Vec::new();
-    let mut seen: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
-    for (i, s) in sources.iter().enumerate() {
+    let mut bases = Vec::new();
+    let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    for f in files {
         let base = map.text().len() as u32;
-        map.push(&s.path, &s.module, &s.text);
-        let p = gobo_syntax::parse_module(&s.text);
-        for mut d in p.diagnostics.iter().cloned() {
+        map.push(f.path, f.module, f.text);
+        bases.push(base);
+        for mut d in f.parsed.diagnostics.iter().cloned() {
             d.shift(base);
             diagnostics.push(d);
         }
-        if !s.module.is_empty() && seen.insert(&s.module, i).is_some() {
+        if !f.module.is_empty() && !seen.insert(f.module) {
             diagnostics.push(
                 Diagnostic::error(
                     "E0255",
-                    format!("two files define the module `{}`", s.module),
+                    format!("two files define the module `{}`", f.module),
                     Span::new(base, base),
                 )
                 .with_help("a module is named by its path under the script root"),
             );
         }
-        parsed.push((p, base));
     }
     let mut iface = builtin_interface_items();
     iface.extend(interface.iter().cloned());
     let reserved = project::reserved_names(prelude_module(), &iface);
-    let inputs: Vec<project::FileInput<'_>> = sources
+    let inputs: Vec<project::FileInput<'_>> = files
         .iter()
-        .zip(&parsed)
-        .map(|(s, (p, base))| project::FileInput {
-            module: &s.module,
-            ast: &p.module,
+        .zip(&bases)
+        .map(|(f, base)| project::FileInput {
+            module: f.module,
+            ast: &f.parsed.module,
             base: *base,
         })
         .collect();

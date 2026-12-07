@@ -71,7 +71,7 @@ async function start(context) {
       { scheme: 'file', language: 'goboi' },
     ],
     synchronize: {
-      fileEvents: vscode.workspace.createFileSystemWatcher('**/*.{gobo,goboi}'),
+      fileEvents: vscode.workspace.createFileSystemWatcher('**/{*.gobo,*.goboi,gobo.toml}'),
     },
     initializationOptions: settings(),
   };

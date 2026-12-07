@@ -28,6 +28,26 @@ To make an installable file: `npx vsce package` (creates `gobo-0.0.1.vsix`; inst
 `node check.js` validates the extension's files and that the grammar knows every keyword of the lexer; it
 needs no `npm install` and runs in `scripts/ci.sh`.
 
+## Projects: several files (L4d)
+
+A directory with a `gobo.toml` (it may be empty) is a **script root**: every `.gobo` file below it is a module,
+named by its path (`enemies/formation.gobo` is `enemies::formation`) and the files import each other with
+`use bullets::Bullet`, `use bullets::{Bullet, Kind}`, `use bullets::*`. The language server checks the whole
+project: errors name the right file, completion offers the other files' items and adds the `use` for you, go to
+definition, references and rename cross files, and an unknown name that another file declares gets the quick fix
+*Import `bullets::Bullet`*. A game writes its host interface (`Transform`, its components and modules) to a
+`.goboi` next to the scripts (`GoboScriptsPlugin::write_interface`), which the server reads.
+
+```sh
+cargo build --release -p gobo-cli && cargo build --profile editor -p gobo-lsp
+code --extensionDevelopmentPath="$PWD/editors/vscode" editors/vscode/examples/project
+```
+
+Open `main.gobo`: `farthest` calls `formation::volley` (a module imported by its path) and uses `advanced` from
+`use bullets::*`. Delete the `use bullets::*` line and the errors say where `advanced` is and offer the import.
+*Run and Debug* has **Gobo: run main (the project)** and **Gobo: debug a test of the project**; a breakpoint in
+`bullets.gobo` stops there while `main.gobo` runs. From a terminal: `gobo check|run|test editors/vscode/examples/project`.
+
 ## Debugging (L4b)
 
 The extension contributes a `gobo` debug type and a debug adapter. Two ways to use it:

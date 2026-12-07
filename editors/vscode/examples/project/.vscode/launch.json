@@ -1,0 +1,7 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    { "type": "gobo", "request": "launch", "name": "Gobo: run main (the project)", "program": "${workspaceFolder}", "entry": "main" },
+    { "type": "gobo", "request": "launch", "name": "Gobo: debug a test of the project", "program": "${workspaceFolder}", "test": "bullets::a fast bullet outruns a slow one" }
+  ]
+}

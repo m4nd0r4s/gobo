@@ -60,6 +60,15 @@ pub fn def_location(ws: &Workspace, doc: &Document, a: &FileAnalysis, def: DefId
             ("range", range_json(doc, d.span)),
         ])),
         Origin::Prelude | Origin::Asset | Origin::Builtin => None,
+        Origin::Project(i) => {
+            let uri = a.project.as_ref()?.files.get(i)?.uri.clone();
+            let text = text_of(ws, &uri)?;
+            let lines = LineIndex::new(&text, ws.enc);
+            Some(obj([
+                ("uri", uri.into()),
+                ("range", range_in(&text, &lines, d.span)),
+            ]))
+        }
         Origin::Interface(i) => {
             let uri = ws.interface_uri(i)?;
             let text = text_of(ws, &uri)?;
@@ -328,6 +337,85 @@ pub fn definition(ws: &Workspace, doc: &Document, a: &FileAnalysis, offset: u32)
         .unwrap_or(Json::Null)
 }
 
+/// The file a definition of this analysis is declared in, with its name and place there (the
+/// identity another file's analysis finds it by). `None` for the prelude, the host and the like.
+fn def_identity(doc: &Document, a: &FileAnalysis, def: DefId) -> Option<(String, String, Span)> {
+    let d = &a.index.defs[def];
+    match d.origin {
+        Origin::User => Some((doc.uri.clone(), d.name.clone(), d.span)),
+        Origin::Project(i) => Some((
+            a.project.as_ref()?.files.get(i)?.uri.clone(),
+            d.name.clone(),
+            d.span,
+        )),
+        _ => None,
+    }
+}
+
+/// Every use, in the other files of the project, of a definition declared in this file or in one
+/// of them: `(uri, ranges)`. Files that are not open are read from disk.
+fn project_uses(
+    ws: &Workspace,
+    doc: &Document,
+    a: &FileAnalysis,
+    def: DefId,
+    include_declaration: bool,
+) -> Vec<(String, Vec<Json>)> {
+    let (Some(ctx), Some((ident_uri, name, span))) =
+        (a.project.as_ref(), def_identity(doc, a, def))
+    else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for f in &ctx.files {
+        if f.uri == doc.uri {
+            continue;
+        }
+        let owned;
+        let od: &Document = match ws.doc(&f.uri) {
+            Some(d) => d,
+            None => match ws.disk_document(&f.uri) {
+                Some(d) => {
+                    owned = d;
+                    &owned
+                }
+                None => continue,
+            },
+        };
+        let Some(oa) = ws.analysis_for(od) else {
+            continue;
+        };
+        let Some(oid) = oa.index.defs.iter().position(|x| {
+            x.name == name
+                && x.span == span
+                && match x.origin {
+                    Origin::User => f.uri == ident_uri,
+                    Origin::Project(j) => oa
+                        .project
+                        .as_ref()
+                        .and_then(|c| c.files.get(j))
+                        .is_some_and(|pf| pf.uri == ident_uri),
+                    _ => false,
+                }
+        }) else {
+            continue;
+        };
+        let d = &oa.index.defs[oid];
+        let ranges: Vec<Json> = oa
+            .index
+            .uses_of(oid)
+            .into_iter()
+            .map(|(s, _)| s)
+            .filter(|s| include_declaration || !(d.origin == Origin::User && *s == d.span))
+            .map(|s| range_json(od, s))
+            .collect();
+        if !ranges.is_empty() {
+            out.push((f.uri.clone(), ranges));
+        }
+    }
+    out
+}
+
 pub fn references(
     ws: &Workspace,
     doc: &Document,
@@ -349,8 +437,14 @@ pub fn references(
             ("range", range_json(doc, span)),
         ]));
     }
+    // the other files of the project
+    for (uri, ranges) in project_uses(ws, doc, a, id, include_declaration) {
+        for r in ranges {
+            out.push(obj([("uri", uri.clone().into()), ("range", r)]));
+        }
+    }
     // other open scripts that use the same host or interface name
-    if d.origin != Origin::User {
+    if !matches!(d.origin, Origin::User | Origin::Project(_)) {
         for other in ws.docs() {
             if other.uri == doc.uri || other.kind != DocKind::Script {
                 continue;
@@ -450,7 +544,7 @@ pub fn prepare_rename(doc: &Document, a: &FileAnalysis, offset: u32) -> Result<J
         return Err("there is no name to rename here".into());
     };
     let d = &a.index.defs[id];
-    if d.origin != Origin::User {
+    if !matches!(d.origin, Origin::User | Origin::Project(_)) {
         return Err(format!(
             "`{}` is declared by the host or the prelude and cannot be renamed here",
             d.name
@@ -505,7 +599,11 @@ pub fn rename(
         || (d.kind == DefKind::Field
             && d.parent
                 .is_some_and(|p| a.index.defs[p].kind == DefKind::Data));
-    if ws.rename_adds_was && wants_was && !d.attrs.iter().any(|x| x.starts_with("@was")) {
+    if ws.rename_adds_was
+        && wants_was
+        && d.origin == Origin::User
+        && !d.attrs.iter().any(|x| x.starts_with("@was"))
+    {
         edits.push(obj([
             (
                 "range",
@@ -514,10 +612,16 @@ pub fn rename(
             ("newText", format!("@was(\"{}\") ", d.name).into()),
         ]));
     }
-    Ok(obj([(
-        "changes",
-        obj([(doc.uri.as_str(), Json::Arr(edits))]),
-    )]))
+    // a name of another file of the project is renamed there too
+    let mut changes: Vec<(String, Json)> = vec![(doc.uri.clone(), Json::Arr(edits))];
+    for (uri, ranges) in project_uses(ws, doc, a, id, true) {
+        let es = ranges
+            .into_iter()
+            .map(|r| obj([("range", r), ("newText", new_name.into())]))
+            .collect();
+        changes.push((uri, Json::Arr(es)));
+    }
+    Ok(obj([("changes", Json::Obj(changes))]))
 }
 
 // ---- symbols -------------------------------------------------------------------------------

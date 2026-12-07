@@ -26,6 +26,8 @@ pub struct Server {
     /// Set by `exit`: the process exit code (0 after `shutdown`).
     pub exit: Option<i32>,
     pending_diag: BTreeSet<String>,
+    /// Other open files of a project that changed: published when the editor is quiet.
+    pending_mates: BTreeSet<String>,
     tokens: HashMap<String, (String, Vec<u32>)>,
     next_id: u64,
     refresh_hints: bool,
@@ -108,6 +110,7 @@ impl Server {
             shutdown: false,
             exit: None,
             pending_diag: BTreeSet::new(),
+            pending_mates: BTreeSet::new(),
             tokens: HashMap::new(),
             next_id: 1,
             refresh_hints: false,
@@ -288,8 +291,24 @@ impl Server {
         self.pending_diag.extend(uris);
     }
 
+    /// Are there open files of a project whose diagnostics are waiting for a quiet moment?
+    pub fn has_deferred(&self) -> bool {
+        !self.pending_mates.is_empty()
+    }
+
+    /// Publish the diagnostics of the other open files of the projects a change touched: they are
+    /// checked again after the keystroke has been answered, when the editor is quiet.
+    pub fn flush_deferred(&mut self) -> Vec<Json> {
+        let mates = std::mem::take(&mut self.pending_mates);
+        self.pending_diag.extend(mates);
+        self.flush()
+    }
+
     /// Publish the diagnostics of the documents that changed since the last flush.
     pub fn flush(&mut self) -> Vec<Json> {
+        // a file asked for now needs no second round
+        self.pending_mates
+            .retain(|u| !self.pending_diag.contains(u));
         let uris: Vec<String> = std::mem::take(&mut self.pending_diag).into_iter().collect();
         let mut out = Vec::new();
         for uri in uris {
@@ -400,6 +419,8 @@ impl Server {
                     let lang = d.get("languageId").and_then(Json::as_str);
                     self.ws.open(uri, lang, text, version);
                     self.pending_diag.insert(uri.to_string());
+                    // the other open files of a project see this one
+                    self.pending_mates.extend(self.ws.project_mates(uri));
                     if uri.ends_with(".goboi") {
                         self.touch_all();
                     }
@@ -420,6 +441,7 @@ impl Server {
                 let was_iface = uri.ends_with(".goboi");
                 let uri = uri.to_string();
                 self.ws.change(&uri, version, text);
+                self.pending_mates.extend(self.ws.project_mates(&uri));
                 self.pending_diag.insert(uri);
                 if was_iface {
                     self.touch_all();
@@ -430,6 +452,7 @@ impl Server {
                     let uri = uri.to_string();
                     self.ws.close(&uri);
                     self.pending_diag.remove(&uri);
+                    self.pending_mates.extend(self.ws.project_mates(&uri));
                     self.tokens.remove(&uri);
                 }
             }
@@ -764,7 +787,27 @@ pub fn run_stdio() -> i32 {
     let stdout = std::io::stdout();
     let mut w = stdout.lock();
     let mut server = Server::new();
-    while let Ok(first) = rx.recv() {
+    loop {
+        // the other open files of a project are checked once the editor has been quiet a moment
+        let first = if server.has_deferred() {
+            match rx.recv_timeout(std::time::Duration::from_millis(120)) {
+                Ok(m) => m,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    for o in server.flush_deferred() {
+                        if write_message(&mut w, &o).is_err() {
+                            return 1;
+                        }
+                    }
+                    continue;
+                }
+                Err(_) => break,
+            }
+        } else {
+            match rx.recv() {
+                Ok(m) => m,
+                Err(_) => break,
+            }
+        };
         let mut batch = vec![first];
         while let Ok(m) = rx.try_recv() {
             batch.push(m);

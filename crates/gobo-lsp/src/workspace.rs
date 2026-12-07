@@ -7,7 +7,7 @@ use crate::text::{Encoding, LineIndex, Pos};
 use gobo_syntax::Parsed;
 use gobo_syntax::incremental::{ReparseInfo, reparse};
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -190,6 +190,16 @@ pub fn path_to_uri(p: &Path) -> String {
     s
 }
 
+/// One `.gobo` file of a project (a script root with a `gobo.toml`): open or on disk.
+#[derive(Clone, Debug)]
+pub struct ProjectFile {
+    pub uri: String,
+    /// The module the file defines (`bullets`, `enemies::formation`).
+    pub module: String,
+    /// The path as text, for messages.
+    pub path_text: String,
+}
+
 pub struct Workspace {
     pub enc: Encoding,
     docs: BTreeMap<String, Document>,
@@ -201,6 +211,12 @@ pub struct Workspace {
     merged: RefCell<Option<Rc<MergedInterface>>>,
     /// `.gobo` files of the workspace that are not open (for workspace symbols).
     disk_scripts: BTreeMap<String, Parsed>,
+    /// The text of `disk_scripts` (a project's other files are checked with the open one).
+    disk_texts: BTreeMap<String, String>,
+    /// The script roots: directories with a `gobo.toml` (see `gobo_core::project`).
+    project_roots: BTreeSet<PathBuf>,
+    /// Bumped on every change of a script: a project's analyses are redone.
+    epoch: u64,
     pub roots: Vec<PathBuf>,
     pub assets: Box<dyn AssetProvider>,
     /// What `use asset "path" as name` makes of an asset (its schema): the Studio plugs in the
@@ -230,6 +246,9 @@ impl Workspace {
             iface_version: 1,
             merged: RefCell::new(None),
             disk_scripts: BTreeMap::new(),
+            disk_texts: BTreeMap::new(),
+            project_roots: BTreeSet::new(),
+            epoch: 1,
             roots: Vec::new(),
             assets: Box::new(NoAssets),
             schemas: None,
@@ -249,6 +268,14 @@ impl Workspace {
         }
         self.docs.insert(uri.to_string(), d);
         self.disk_scripts.remove(uri);
+        self.disk_texts.remove(uri);
+        if kind == DocKind::Script {
+            self.epoch += 1;
+            // a script of a project that was not found by scanning the roots (outside them)
+            if let Some(root) = uri_to_path(uri).and_then(|p| gobo_core::project::find_root(&p)) {
+                self.project_roots.insert(root);
+            }
+        }
     }
 
     pub fn change(&mut self, uri: &str, version: i32, text: String) {
@@ -258,6 +285,7 @@ impl Workspace {
             was_iface = d.kind == DocKind::Interface;
             d.set_text(text, version, enc);
         }
+        self.epoch += 1;
         if was_iface {
             self.bump_interfaces();
         }
@@ -272,7 +300,9 @@ impl Workspace {
             {
                 self.disk_scripts
                     .insert(uri.to_string(), gobo_syntax::parse_module(&t));
+                self.disk_texts.insert(uri.to_string(), t);
             }
+            self.epoch += 1;
         }
     }
 
@@ -308,8 +338,15 @@ impl Workspace {
         self.roots.push(root.to_path_buf());
         let mut found: Vec<(String, String)> = Vec::new();
         let mut scripts: Vec<(String, String)> = Vec::new();
+        let mut markers: Vec<PathBuf> = Vec::new();
         walk(root, root, 0, &mut |rel, ext| {
             let p = root.join(rel);
+            if p.file_name()
+                .is_some_and(|n| n == gobo_core::project::MARKER)
+                && let Some(dir) = p.parent()
+            {
+                markers.push(dir.to_path_buf());
+            }
             match ext {
                 "goboi" => {
                     if let Ok(t) = std::fs::read_to_string(&p) {
@@ -329,9 +366,19 @@ impl Workspace {
         }
         for (uri, t) in scripts {
             if !self.docs.contains_key(&uri) {
-                self.disk_scripts.insert(uri, gobo_syntax::parse_module(&t));
+                self.disk_scripts
+                    .insert(uri.clone(), gobo_syntax::parse_module(&t));
+                self.disk_texts.insert(uri, t);
             }
         }
+        for m in markers {
+            self.project_roots.insert(m);
+        }
+        // a project's marker may be above the folder that was opened
+        if let Some(r) = gobo_core::project::find_root(&root.join("x.gobo")) {
+            self.project_roots.insert(r);
+        }
+        self.epoch += 1;
         self.bump_interfaces();
     }
 
@@ -339,6 +386,20 @@ impl Workspace {
     pub fn file_changed(&mut self, uri: &str, deleted: bool) {
         let Some(path) = uri_to_path(uri) else { return };
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+        if path
+            .file_name()
+            .is_some_and(|n| n == gobo_core::project::MARKER)
+            && let Some(dir) = path.parent()
+        {
+            if deleted {
+                self.project_roots.remove(dir);
+            } else {
+                self.project_roots.insert(dir.to_path_buf());
+            }
+            self.epoch += 1;
+            self.bump_interfaces();
+            return;
+        }
         let text = if deleted {
             None
         } else {
@@ -352,15 +413,20 @@ impl Workspace {
                 };
                 self.bump_interfaces();
             }
-            "gobo" if !self.docs.contains_key(uri) => match text {
-                Some(t) => {
-                    self.disk_scripts
-                        .insert(uri.to_string(), gobo_syntax::parse_module(&t));
+            "gobo" if !self.docs.contains_key(uri) => {
+                match text {
+                    Some(t) => {
+                        self.disk_scripts
+                            .insert(uri.to_string(), gobo_syntax::parse_module(&t));
+                        self.disk_texts.insert(uri.to_string(), t);
+                    }
+                    None => {
+                        self.disk_scripts.remove(uri);
+                        self.disk_texts.remove(uri);
+                    }
                 }
-                None => {
-                    self.disk_scripts.remove(uri);
-                }
-            },
+                self.epoch += 1;
+            }
             _ => {}
         }
     }
@@ -394,25 +460,143 @@ impl Workspace {
 
     /// The analysis of a script at its current text (cached until the next edit).
     pub fn analysis(&self, uri: &str) -> Option<Rc<FileAnalysis>> {
-        let d = self.docs.get(uri)?;
+        self.analysis_for(self.docs.get(uri)?)
+    }
+
+    /// A script of the workspace that is not open, as a document (its analysis is not kept
+    /// between calls): the files of a project the editor has not opened.
+    pub fn disk_document(&self, uri: &str) -> Option<Document> {
+        let text = self.disk_texts.get(uri)?;
+        Some(Document::new(
+            uri,
+            DocKind::Script,
+            text.clone(),
+            0,
+            self.enc,
+        ))
+    }
+
+    /// The analysis of a document of this workspace, or of a transient one made with
+    /// [`Workspace::disk_document`] (the project's other files are read from the workspace).
+    pub fn analysis_for(&self, d: &Document) -> Option<Rc<FileAnalysis>> {
         if d.kind != DocKind::Script {
             return None;
         }
         if let Some(a) = d.analysis.borrow().as_ref()
             && a.iface_version == self.iface_version
+            && (a.project.is_none() || a.epoch == self.epoch)
         {
             return Some(a.clone());
         }
+        let a = Rc::new(self.analyze(d, &d.parsed, &d.text));
+        *d.analysis.borrow_mut() = Some(a.clone());
+        Some(a)
+    }
+
+    /// The script root a file belongs to and the files of that project (open and on disk), in
+    /// path order. `None` for a lone script (no `gobo.toml` above it, or a file name that is not a
+    /// module name).
+    pub fn project_of(&self, uri: &str) -> Option<(PathBuf, Vec<ProjectFile>)> {
+        let path = uri_to_path(uri)?;
+        let deepest = |p: &Path| {
+            self.project_roots
+                .iter()
+                .filter(|r| p.starts_with(r))
+                .max_by_key(|r| r.components().count())
+        };
+        let root = deepest(&path)?.clone();
+        let mut files = Vec::new();
+        let mut uris: BTreeSet<&String> = self.disk_scripts.keys().collect();
+        uris.extend(
+            self.docs
+                .values()
+                .filter(|d| d.kind == DocKind::Script)
+                .map(|d| &d.uri),
+        );
+        for u in uris {
+            let Some(p) = uri_to_path(u) else { continue };
+            if deepest(&p) != Some(&root) {
+                continue;
+            }
+            let Ok(module) = gobo_core::project::module_name(&root, &p) else {
+                if u == uri {
+                    return None;
+                }
+                continue;
+            };
+            files.push((
+                p.clone(),
+                ProjectFile {
+                    uri: u.clone(),
+                    module,
+                    path_text: p.to_string_lossy().into_owned(),
+                },
+            ));
+        }
+        files.sort_by(|a, b| a.0.cmp(&b.0));
+        Some((root, files.into_iter().map(|(_, f)| f).collect()))
+    }
+
+    /// The open documents of the project `uri` is in (including `uri`): they are analysed
+    /// again when one of them changes.
+    pub fn project_mates(&self, uri: &str) -> Vec<String> {
+        match self.project_of(uri) {
+            Some((_, files)) => files
+                .into_iter()
+                .filter(|f| self.docs.contains_key(&f.uri))
+                .map(|f| f.uri)
+                .collect(),
+            None => Vec::new(),
+        }
+    }
+
+    /// The analysis of document `d` with `parsed` as its text `text` (which may differ from the
+    /// document's: completion analyses a patched copy). In a project the other files are read
+    /// from the workspace.
+    fn analyze(&self, d: &Document, parsed: &Parsed, text: &str) -> FileAnalysis {
+        let uri = d.uri.as_str();
         let iface = self.interface();
-        let a = Rc::new(FileAnalysis::build(
-            &d.parsed,
+        if let Some((_, files)) = self.project_of(uri)
+            && let Some(me) = files.iter().position(|f| f.uri == uri)
+        {
+            let mut others: Vec<(usize, &Parsed, &str)> = Vec::new();
+            for (i, f) in files.iter().enumerate() {
+                if i == me {
+                    continue;
+                }
+                if let Some(od) = self.docs.get(&f.uri) {
+                    others.push((i, &od.parsed, od.text.as_str()));
+                } else if let (Some(p), Some(t)) =
+                    (self.disk_scripts.get(&f.uri), self.disk_texts.get(&f.uri))
+                {
+                    others.push((i, p, t.as_str()));
+                }
+            }
+            return FileAnalysis::build_project(
+                parsed,
+                text,
+                &files[me],
+                &files,
+                me,
+                &others,
+                &iface,
+                self.iface_version,
+                self.epoch,
+                self.schemas.as_deref(),
+            );
+        }
+        FileAnalysis::build(
+            parsed,
             &iface,
             self.iface_version,
             true,
             self.schemas.as_deref(),
-        ));
-        *d.analysis.borrow_mut() = Some(a.clone());
-        Some(a)
+        )
+    }
+
+    /// An analysis of a patched copy of a document (not kept).
+    pub fn analysis_patched(&self, d: &Document, parsed: &Parsed, text: &str) -> FileAnalysis {
+        self.analyze(d, parsed, text)
     }
 
     /// Plug in the schemas of `use asset` (or remove them with `None`); every open script is

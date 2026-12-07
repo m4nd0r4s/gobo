@@ -163,7 +163,7 @@ pub fn inlay_hints(ws: &Workspace, doc: &Document, a: &FileAnalysis, range: Span
                 && inside(l.name.span.end)
                 && let Some(t) = a.core.trace.locals.iter().find(|t| t.span == l.name.span)
             {
-                let name = a.core.ty_name(t.ty);
+                let name = a.bare_type(&a.core.ty_name(t.ty));
                 if !name.contains("error") && name != "()" && name.len() < 60 {
                     out.push(hint(
                         doc,
@@ -346,7 +346,7 @@ pub fn signature_help(ws: &Workspace, doc: &Document, a: &FileAnalysis, offset: 
             .iter()
             .filter(|(s, _)| s.end == dot && !s.is_empty())
             .max_by_key(|(s, _)| s.len())
-            .map(|(_, t)| a.core.ty_name(*t));
+            .map(|(_, t)| a.bare_type(&a.core.ty_name(*t)));
         ty.and_then(|t| {
             ix.methods
                 .get(&(t.trim_end_matches('?').to_string(), name.to_string()))
@@ -413,7 +413,8 @@ pub fn code_lenses(ws: &Workspace, doc: &Document, a: &FileAnalysis) -> Json {
                 d.origin == Origin::User
                     && d.kind == DefKind::CoroMethod
                     && d.name == c.name
-                    && d.parent.is_some_and(|p| a.index.defs[p].name == b.name)
+                    && d.parent
+                        .is_some_and(|p| a.index.defs[p].qualified() == b.name)
             }) else {
                 continue;
             };
@@ -452,6 +453,12 @@ pub fn code_lenses(ws: &Workspace, doc: &Document, a: &FileAnalysis) -> Json {
     }
     // above every test: Run test | Debug test (the client runs `gobo test FILE NAME --json`, or
     // launches `gobo dap` with `test: NAME`)
+    // in a project a test is `module::name`
+    let module = a
+        .project
+        .as_ref()
+        .map(|p| p.files[p.me].module.clone())
+        .unwrap_or_default();
     for it in &doc.parsed.module.items {
         let (name, at) = match it {
             gobo_syntax::ast::Item::Test(t) => (t.name.clone(), t.span),
@@ -459,6 +466,11 @@ pub fn code_lenses(ws: &Workspace, doc: &Document, a: &FileAnalysis) -> Json {
                 (f.name.name.clone(), f.name.span)
             }
             _ => continue,
+        };
+        let name = if module.is_empty() {
+            name
+        } else {
+            format!("{module}::{name}")
         };
         let range = range_json(doc, Span::new(at.start, at.start));
         for (title, command) in [
