@@ -20,6 +20,7 @@ behaviour Chatty {
         log::error(\"bad\")
     }
 }
+use log
 ";
 
 fn app() -> App {

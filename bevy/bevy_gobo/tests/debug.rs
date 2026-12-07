@@ -32,6 +32,7 @@ behaviour Talker {
         }
     }
 }
+use log
 ";
 
 struct Game {

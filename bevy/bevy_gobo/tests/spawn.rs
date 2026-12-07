@@ -112,7 +112,7 @@ fn despawn_waits_for_the_end_of_the_stage() {
     let mut app = app();
     load(
         &mut app,
-        r#"
+        r#"use log
 component Mark { n: int = 0 }
 @schedule(Update)
 system a() {
@@ -139,7 +139,7 @@ fn insert_remove_and_optional_get() {
     let mut app = app_with_rust_types();
     load(
         &mut app,
-        r#"
+        r#"use log
 component Tag { }
 @schedule(Update)
 system t() {

@@ -93,6 +93,7 @@ impl Plugin for GoboScriptsPlugin {
                 stamps: stamps_of(&self.dir),
             });
             app.add_systems(Update, watch_scripts.before(ScriptSet::Update));
+            app.add_systems(Update, log_reloads.after(ScriptSet::Update));
         }
     }
 }
@@ -158,6 +159,23 @@ fn watch_scripts(mut watch: ResMut<ScriptsWatch>, mut rt: ResMut<GoboRuntime>) {
             rt.queue_reload_project(sources);
         }
         Err(e) => warn!("cannot read the scripts yet: {e}"),
+    }
+}
+
+/// Says what each reload did (or why it was refused) once, when the script stage applied it.
+fn log_reloads(rt: Res<GoboRuntime>, mut seen: Local<Option<u64>>) {
+    let Some(r) = &rt.last_report else { return };
+    if *seen == Some(r.ms.to_bits()) {
+        return;
+    }
+    let first = seen.is_none();
+    *seen = Some(r.ms.to_bits());
+    if first {
+        return; // the load at startup is reported by `load_scripts`
+    }
+    match &r.rejected {
+        Some(why) => error!("reload rejected, the old scripts keep running:\n{why}"),
+        None => info!("reloaded: {r}"),
     }
 }
 

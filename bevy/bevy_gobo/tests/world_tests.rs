@@ -5,7 +5,7 @@ use bevy::prelude::*;
 use bevy_gobo::testing::WorldTests;
 use bevy_gobo::*;
 
-const SCRIPT: &str = r#"
+const SCRIPT: &str = r#"use math
 event Interacted { by: Entity }
 
 behaviour Door requires Transform {
@@ -15,7 +15,7 @@ behaviour Door requires Transform {
     var target: float = 0.0
 
     on update(dt: float) {
-        openness = approach(openness, target, 2.0 * dt)
+        openness = math::approach(openness, target, 2.0 * dt)
         self.entity.rotation = Quat { x: 0.0, y: openness * open_angle, z: 0.0, w: 1.0 }
     }
 

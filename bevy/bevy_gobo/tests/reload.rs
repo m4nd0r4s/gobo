@@ -247,7 +247,7 @@ fn player_move_runs_in_fixed_update_and_flag_follows_the_wind() {
     assert!(
         app.world_mut()
             .gobo_load(
-                r#"
+                r#"use math
 component Input { x: float, y: float }
 component Wind { strength: float = 0.0 }
 
@@ -260,7 +260,7 @@ behaviour PlayerMove requires Transform, Input {
 
 @schedule(Update)
 system gusts(dt: float) {
-    for var w in query<mut Wind>() { w.strength = min(w.strength + dt, 1.0) }
+    for var w in query<mut Wind>() { w.strength = math::min(w.strength + dt, 1.0) }
 }
 
 behaviour Flag requires Transform {

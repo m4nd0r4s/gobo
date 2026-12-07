@@ -45,7 +45,7 @@ fn give(app: &mut App, e: Entity, name: &str, ron: &str) {
         .unwrap();
 }
 
-const HEALTH: &str = r#"
+const HEALTH: &str = r#"use math
 component Health { max: float = 100.0, current: float = 100.0 }
 component Regen { per_second: float = 2.0 }
 component Dead { }
@@ -53,7 +53,7 @@ component Dead { }
 @schedule(Update)
 system regenerate(dt: float) {
     for (var health, regen) in query<mut Health, Regen>(without: Dead) {
-        health.current = min(health.max, health.current + regen.per_second * dt)
+        health.current = math::min(health.max, health.current + regen.per_second * dt)
     }
 }
 
@@ -244,7 +244,7 @@ fn pickups_send_messages_and_despawn_with_a_destroy_hook() {
     let mut app = app();
     load(
         &mut app,
-        r#"
+        r#"use log
 event Touched { }
 message Collected { value: int }
 
@@ -368,7 +368,7 @@ fn lifecycle_order_enable_disable_and_removal() {
     let mut app = app();
     load(
         &mut app,
-        r#"
+        r#"use log
 behaviour Life {
     var ticks: int = 0
     on enable() { log::info("enable") }
@@ -469,10 +469,10 @@ fn rust_components_work_in_scripts_by_derive_and_by_reflection() {
     app.register_gobo_reflected::<Speed>();
     load(
         &mut app,
-        r#"
+        r#"use math
 system heal(dt: float) {
     for (var hp, var s) in query<mut Hp, mut Speed>() {
-        hp.cur = min(hp.max, hp.cur + 30.0 * dt)
+        hp.cur = math::min(hp.max, hp.cur + 30.0 * dt)
         if hp.cur >= hp.max { s.boost = true }
         s.value += 1.0
         s.at = s.at + Vec3(1.0, 0.0, 0.0)
