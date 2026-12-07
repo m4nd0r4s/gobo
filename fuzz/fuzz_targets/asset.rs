@@ -14,9 +14,12 @@ fuzz_target!(|data: &[u8]| {
     let a = gobo_core::analysis::analyze_with_assets(&parsed, None, &[], true, Some(&provider));
     // a script that declares `struct int` shadows a primitive in the prelude's own code, whose errors
     // carry prelude offsets (a known limit, exempt in the core's fuzz test as well)
-    let words: Vec<&str> = script.split_whitespace().collect();
+    let words: Vec<&str> = script
+        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .filter(|w| !w.is_empty())
+        .collect();
     let shadows_primitive = words.windows(2).any(|w| {
-        matches!(w[0], "struct" | "enum" | "data")
+        matches!(w[0], "struct" | "enum" | "data" | "trait")
             && matches!(w[1], "int" | "float" | "bool" | "string")
     });
     for d in a.diagnostics.iter().filter(|_| !shadows_primitive) {
