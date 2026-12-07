@@ -8,14 +8,14 @@
 | # | Item | Result |
 |---|---|---|
 | 1 | `.43` the cost of component bytes | **Done as far as it goes, and the target is missed**: archetype-wise column access in `bevy_gobo`, and the real cause of the slow row query found and fixed in the compiler. **B1 24 ns (was 25), row query 25 to 28 ns (was 42 to 43), native 1 ns.** Under 10 ns is not reachable with copy-in/copy-out hooks (§2) |
-| 2 | `.44` storage of reference-counted fields | **Decided, not implemented** (§6): the choice is written down; the L3 examples do without `string` and list state |
+| 2 | `.44` storage of reference-counted fields | **Done for behaviours** (§6): `string`, lists, maps, sets, `Curve`, `Gradient` as `export` and `var` of a behaviour, kept by the host per instance, in scenes, in the type table, kept across reloads. **Not for components, events and messages** (they are Bevy bytes) |
 | 3 | `res<R>()`, `entity.get<C>()`, `has<C>()` | **Done** (`.45` in part): `e.get<C>() -> C?`, `e.has<C>()`, `res<R>()`, `set_res(R { .. })`. `get_mut`/`set`/`edit`/`spawn` are **not** done (use `insert`) |
 | 4 | Coroutines | **Done**: `coro`, `coro run()` after `on start`, `wait`, `wait_frames`, `yield_frame`, `next_frame`, `wait_until`, `race`, `all`, ownership (remove cancels, disable pauses), the stage order, `E0230` for a `wait` in a hook, `@reload(restart \| finish \| abort)` and the report, the resume point of every task as a source line. **`spawn`, `defer` and `Task` handles are not in this session** (§7) |
 | 5 | Std | **Done**: `tween`, `tween_from`, `animate`, `wait_until`, `Ease` with ten curves and the `ease::name` spelling. `tween` is **place-based**, not `(entity, .field, ..)` (§4.3) |
 | 6 | Examples | **Done, five, each asserted headless**: Turret **both ways, identical frame by frame**, Guard (race, patrol, chase), Boss phases, MovingPlatform tween, wave Spawner |
 | 7 | B2 and the gate | **B2 met** in the interpreter: 28 to 30 ns per resume in the VM, 90 ns with the world, 224 to 256 bytes per suspended task including its frames, 0.18 ms for 2,000 resumes in a frame. The gate has Luau native and bulk columns (`.51`) (§3) |
 | 8 | Docs | this page, guide §6, *Deviations (L3)* |
-| – | Tests | core **182** (L2: 167); `bevy_gobo` **35** (L2: 17), plus the fuzz corpus and tokens for the coroutine syntax |
+| – | Tests | core **182** (L2: 167); `bevy_gobo` **36** (L2: 17), plus the fuzz corpus and tokens for the coroutine syntax |
 
 ## 1. What was built
 
@@ -49,7 +49,7 @@ A **task is the machine state of a suspended call, kept as data**: the live prim
 | Example | What the test asserts |
 |---|---|
 | **Turret, both ways** | `on update` + `Timer` and `coro` fire on **frames 32, 64, 96** and the recorder hears each shot in the frame it is fired: `fired` and the heard counts are equal **at every one of 140 frames**; also with `shots = 5` and a reload in the middle |
-| Guard | patrols (a leg is a `race` branch), chases the moment the player is in sight (the patrol task is cancelled: its leg counter stops), closes in, gives up after `memory` seconds and patrols again; one root task however many branches came and went |
+| Guard | patrols a **`route: [Vec3]` export** (a leg is a `race` branch; a scene can give a longer route), chases the moment the player is in sight (the patrol task is cancelled: its leg counter stops), closes in, gives up after `memory` seconds and patrols again; one root task however many branches came and went |
 | Boss | phase 1 by `while hp > 60`, phase 2 an attack loop `race`d against `wait_until(hp <= 20)`, phase 3 an `all` finale of three attacks, then nothing runs |
 | MovingPlatform | `tween` with an `Ease` export: monotonic, slow-fast-slow, 3.0 at half time, lands exactly on both ends, counts trips; another instance with a linear curve and one second |
 | Spawner | a table of `data` walked with `wait`: enemies at frames 1, 32, 128, 144, 160, 240, exactly (waits chain, no drift) |
@@ -141,23 +141,42 @@ The proposal (§3.8) says a behaviour's `run` is cancelled when the behaviour is
 
 ## 5. Tests
 
-`gobo-core/tests/coro.rs` (15): waits in creation order at the right frame, no drift over 200 frames, `race` and `all`, nesting and capture, locals of every kind across a suspension, **cancellation leaks nothing** (live-object counts, dispatchers agree), pause keeps the time, a trap ends the owner's tasks, the resume point as a line, `E0230` with the chain, `E0231`, `E0227`, the host cannot call a coroutine as a function, `next_frame` returns `dt`, the type table lists coroutines. `bevy_gobo/tests/coro.rs` (11): `run` after `on start`, the stage order, remove cancels and disable pauses, a `wait` in a hook does not compile, branches on the live instance, a trap faults only its behaviour, the debugger's lines, **the three reload policies and their report** (restart, finish, abort; shape change aborts a `finish`), `tween`, `get`/`has`/`res` through a reload. `coro_examples.rs` (6): the examples of §1.3. The deterministic fuzz of the core (`mutated_sources_never_panic`, 60,000 mutations) has a coroutine corpus file and tokens; `scripts/ci.sh` seeds libFuzzer with the syntax corpus and a dictionary.
+`gobo-core/tests/coro.rs` (15): waits in creation order at the right frame, no drift over 200 frames, `race` and `all`, nesting and capture, locals of every kind across a suspension, **cancellation leaks nothing** (live-object counts, dispatchers agree), pause keeps the time, a trap ends the owner's tasks, the resume point as a line, `E0230` with the chain, `E0231`, `E0227`, the host cannot call a coroutine as a function, `next_frame` returns `dt`, the type table lists coroutines. `bevy_gobo/tests/coro.rs` (12): `run` after `on start`, the stage order, remove cancels and disable pauses, a `wait` in a hook does not compile, branches on the live instance, a trap faults only its behaviour, the debugger's lines, **the three reload policies and their report** (restart, finish, abort; shape change aborts a `finish`), `tween`, `get`/`has`/`res` through a reload, **`string` and list fields** (hooks, coroutines, scenes, Details edits, reload, removal). `coro_examples.rs` (6): the examples of §1.3. The deterministic fuzz of the core (`mutated_sources_never_panic`, 60,000 mutations) has a coroutine corpus file and tokens; `scripts/ci.sh` seeds libFuzzer with the syntax corpus and a dictionary.
 
-## 6. `.44`: decided, not implemented
+## 6. `.44`: reference-counted fields of behaviours
 
-Fields of reference-counted types (`string`, lists, `Curve`, payload enums) are still `E0226` in behaviours and components. The decision, so the next session starts from it:
+A behaviour may now declare `string`, list, `Map`, `Set`, `Curve` and `Gradient` fields (and options of those), `export` or `var`:
 
-* **Not** rc slots in the VM's hook ABI (a hook would take rc `var` parameters with write-back, which L0 deliberately lacks and which would change `call_batch`, the arena, the codecs and the reload migration at once).
-* **Host-owned values** in the arena, one `Value` per rc field per instance, accessed in scripts with the same typed row functions as `get<C>()`: reading `patrol` is a host call that fills a list, an assignment or a `push` is a read-modify-write of that value, and a hook that touches no rc field pays nothing. Scenes and the type table already carry `Value`s for these types (`write_instance`), so the RON round trip and the Details panel follow without new formats. The cost is a copy per access of the field's size, which is right for editor data (a patrol of five points, a name) and wrong for a hot list.
+```gobo
+behaviour Guard requires Transform {
+    export title: string = "guard"
+    export route: [Vec3] = [Vec3(0.0, 0.0, 0.0), Vec3(10.0, 0.0, 0.0)]   // the proposal's patrol path
+    var log: [int] = []
+    on update(dt: float) {
+        log.push(1)               // read, push, store back
+        title = title + "!"       // one store
+        route[0] = Vec3(1.0, 2.0, 3.0)
+    }
+}
+```
 
-It was not done because the coroutine core, the accessors and the examples took the session, and the examples do not need it: the guard's route is a function returning a list, the spawner's waves are a `data` table in a function. Filed as a follow-up with this design.
+**Where they are stored.** Not in the arena and not as rc slots in the hook ABI (a hook would take rc `var` parameters with write-back, which L0 deliberately lacks, and `call_batch`, the arena, the codecs and the reload migration would all change at once). The instance stays a flat run of words; the fields that need a heap object are **host-owned `Value`s, one list per instance, in an `RcStore` keyed by behaviour and entity** (`bevy/bevy_gobo/src/host.rs`). Scripts reach them through two host functions per field (`ecs$q::rc_get_B_f`, `rc_set_B_f`, value-mode, the same machinery as `get<C>()`):
+
+* the ECS pass takes those fields out of the behaviour's struct (a hidden `B$rc` struct carries their types, defaults and attributes to the checker and the type table), and rewrites **a read** (`route`, `self.route`) to a host call that returns the value, **`route = x`** to one store, and **anything that changes part of it** (`route[i] = x`, `log.push(x)`, `title += "!"`, `names.remove(k)`) to *read into a temporary, change it, store it back*;
+* it works the same in hooks, in coroutines and in `race` branches (it goes through `self.entity`, not through the instance copy a task holds);
+* a read **copies the value** into the VM and a write copies it out: the cost is proportional to the size of the field per access, which is right for editor data (a name, a path of five points) and wrong for a hot list. A hook that touches no such field pays nothing, and the arena stays a flat array (B1 is unchanged);
+* the type table lists the fields with the others (`title` and `route` are exports, `log` is not), `behaviour_ron` writes the exports that differ from their defaults (`title: "boss"`, `route: [(0.0, 0.0, 0.0)]`, entity references as `Ref("path")`), `add_behaviour(e, "Guard", Some(ron))` reads them, `set_behaviour_field` edits them, `behaviour_value` returns them;
+* a **reload** keeps each value by name and type, gives a new field its default (`defaults_applied`), drops a removed one (`dropped`), and a field that changed type takes its default; removing the behaviour drops its values; a `finish` task whose behaviour's fields (including these) changed is aborted;
+* `on destroy` runs after the instance is gone, so a read of such a field there returns the default.
+
+**What stays `E0226`**: a payload enum, a struct with a heap field, and every field of a **component**, **event** or **message** (those are bytes in Bevy memory, or flat payloads). Components with heap fields need a different store (a side table per component type) and are filed as a follow-up.
 
 ## 7. Not done, and why
 
 | Item | Why | Where |
 |---|---|---|
 | `spawn(task_fn)`, `Task` handles, `defer` | not in this session's brief; `race`/`all` cover structured concurrency; cancellation runs no cleanup (nothing to `defer` yet) | follow-up (L3.x) |
-| `.44` rc fields in behaviours | §6 | follow-up |
+| rc fields in **components**, events and messages | they are Bevy memory or flat payloads; needs a side table per component type | follow-up |
 | `entity.get_mut<C>()`, `set`, `edit`, `spawn` | `get`/`has`/`res` cover reading; `insert(e, C { .. })` writes | `.45` stays open |
 | queries inside a hook or a coroutine | queries are only valid in a `system` (L2) | follow-up |
 | capture by cell (`.37`): a branch assigning a captured local | branches share state through the behaviour's own fields | `.37` |
@@ -179,7 +198,7 @@ It was not done because the coroutine core, the accessors and the examples took 
 
 ## 9. Beads
 
-Closed: `gobo-i2v.4` (L3), `.20` (task segments and the B2 budget, measured), `.43` (with the finding of §2). Commented and kept open: `.16` (raised to P1), `.37`, `.44`, `.45`, `.48`, `.51`. Filed under `gobo-i2v` with the label `l3-followup`: see `bd list --label l3-followup`.
+Closed: `gobo-i2v.4` (L3), `.20` (task segments and the B2 budget, measured), `.43` (with the finding of §2), `.44` (behaviours). Commented and kept open: `.16` (raised to P1), `.37`, `.45`, `.48`, `.51`; `.44` is closed (behaviours; components are a follow-up). Filed under `gobo-i2v` with the label `l3-followup`: see `bd list --label l3-followup`.
 
 ## 10. What L4a should do first
 
@@ -189,4 +208,4 @@ L4a is the language server and the formatter's editor side. What L3 leaves for i
 2. **Diagnostics the server must show with their chains**: `E0230` (a wait in a hook) names the call chain; it should be a related-information list, not a string. `E0231`, `E0227` are new.
 3. **Completion**: `get<`, `has<`, `res<` take a component or resource name; `ease::` takes an `Ease` variant; `@reload(` takes `restart`, `finish`, `abort`; a bare name inside a behaviour includes its methods and coroutines.
 4. **The formatter** writes `get<C>()`, `has<C>()` and `res<R>()` as generics (done); check `race`/`all` blocks with branches on one line.
-5. Then `.44` (rc fields) if the Studio's real scripts need `string` and list fields, and `spawn`/`defer`.
+5. Then `spawn`/`defer` (`.53`) and rc fields in components if the Studio's scripts need them.

@@ -166,9 +166,34 @@ fn guard_patrols_chases_and_goes_back_to_patrolling() {
     assert_eq!(mood(&app), "Patrolling");
     frames(&mut app, 64 * 4);
     assert!(int(&app, guard, "Guard", "legs_done") > legs);
+    // the route is a list export: a scene can give a longer one, and a reload keeps it
+    let ron = app.world().behaviour_ron(guard, "Guard");
+    assert!(
+        ron.is_some_and(|r| !r.contains("route")),
+        "the default route is not written"
+    );
+    let g2 = app.world_mut().spawn(Transform::default()).id();
+    app.world_mut()
+        .add_behaviour(
+            g2,
+            "Guard",
+            Some("(route: [(0.0, 0.0, 0.0), (0.0, 0.0, 3.0), (3.0, 0.0, 3.0)])"),
+        )
+        .unwrap();
+    match var(&app, g2, "Guard", "route") {
+        Value::List(xs) => assert_eq!(xs.len(), 3),
+        v => panic!("{v:?}"),
+    }
     // one coroutine, however many branches came and went
     let tasks = app.world().resource::<GoboRuntime>().tasks();
-    assert_eq!(tasks.iter().filter(|t| !t.branch).count(), 1, "{tasks:?}");
+    assert_eq!(
+        tasks
+            .iter()
+            .filter(|t| !t.branch && t.entity == Some(guard))
+            .count(),
+        1,
+        "{tasks:?}"
+    );
 }
 
 #[test]

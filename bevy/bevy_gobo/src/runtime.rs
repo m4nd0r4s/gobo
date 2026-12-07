@@ -240,6 +240,21 @@ pub(crate) struct BType {
     defaults: Vec<u64>,
     req: Vec<Req>,
     hooks: Hooks,
+    /// The reference-counted fields (kept outside the flat instance, see `RcStore`).
+    rc: Vec<RcField>,
+}
+
+/// The value a field of this type has when nothing says otherwise.
+fn zero_value(t: &TypeRef) -> Value {
+    match t {
+        TypeRef::String => Value::Str(String::new()),
+        TypeRef::List(_) => Value::List(Vec::new()),
+        TypeRef::Map(..) => Value::Map(Vec::new()),
+        TypeRef::Set(_) => Value::Set(Vec::new()),
+        TypeRef::Curve => Value::Curve(Vec::new()),
+        TypeRef::Gradient => Value::Gradient(Vec::new()),
+        _ => Value::None,
+    }
 }
 
 struct SysRt {
@@ -421,6 +436,10 @@ pub struct GoboRuntime {
     script_comps: HashMap<String, (ComponentId, Vec<String>)>,
     pending_reloads: Vec<String>,
     pending_blobs: HashMap<(Entity, String), Vec<u64>>,
+    /// The values of the reference-counted fields a scene blob set, until the instance is added.
+    pending_rc: HashMap<(Entity, String), Vec<Value>>,
+    /// The reference-counted fields of behaviours, one value per instance (`.44`).
+    rc: Box<RcStore>,
     graveyard: Vec<Dead>,
     toggles: Vec<(String, u32, bool)>,
     /// Events Rust code sent to scripts: `(event name, target, words)`.
@@ -498,6 +517,8 @@ impl GoboRuntime {
             script_comps: HashMap::new(),
             pending_reloads: Vec::new(),
             pending_blobs: HashMap::new(),
+            pending_rc: HashMap::new(),
+            rc: Box::new(RcStore::default()),
             graveyard: Vec::new(),
             toggles: Vec::new(),
             ext_events: Vec::new(),
@@ -619,6 +640,7 @@ impl GoboRuntime {
             e = e.module(gobo::Module::new(name, fns.clone()));
         }
         e.ecs_hooks(fetch, commit, command)
+            .ecs_values(rc_values)
             .limits(self.limits)
             .dispatch(self.dispatch)
     }
@@ -896,6 +918,21 @@ impl GoboRuntime {
                     });
                 }
             }
+            // the fields the flat struct does not have are the reference-counted ones
+            let rc: Vec<RcField> = desc
+                .map(|d| {
+                    d.fields
+                        .iter()
+                        .filter(|f| !sinfo.fields.iter().any(|x| x.name == f.name))
+                        .map(|f| RcField {
+                            name: f.name.clone(),
+                            tyref: f.ty.clone(),
+                            export: f.export,
+                            default: f.default.clone().unwrap_or_else(|| zero_value(&f.ty)),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
             btypes.push(BType {
                 name: info.name.clone(),
                 info: info.clone(),
@@ -904,6 +941,7 @@ impl GoboRuntime {
                 defaults,
                 req,
                 hooks,
+                rc,
             });
         }
         // behaviour types in `@before` / `@after` order
@@ -939,9 +977,66 @@ impl GoboRuntime {
             rep.removed_behaviours.push((name, old.len()));
         }
         self.arenas = arenas;
+        // the reference-counted fields: kept by name and type, defaulted when new, dropped when gone
+        let new_layouts: HashMap<String, Vec<RcField>> = btypes
+            .iter()
+            .map(|b| (b.name.clone(), b.rc.clone()))
+            .collect();
+        let old_layouts = std::mem::take(&mut self.rc.layouts);
+        for (bname, newl) in &new_layouts {
+            let oldl = old_layouts.get(bname);
+            for ((b, _), vals) in self.rc.values.iter_mut() {
+                if b != bname {
+                    continue;
+                }
+                *vals = newl
+                    .iter()
+                    .map(|nf| {
+                        oldl.and_then(|o| {
+                            o.iter()
+                                .position(|of| of.name == nf.name && of.tyref == nf.tyref)
+                        })
+                        .and_then(|i| vals.get(i).cloned())
+                        .unwrap_or_else(|| nf.default.clone())
+                    })
+                    .collect();
+            }
+            if let Some(oldl) = oldl {
+                for nf in newl
+                    .iter()
+                    .filter(|nf| !oldl.iter().any(|o| o.name == nf.name))
+                {
+                    rep.defaults_applied.push((bname.clone(), nf.name.clone()));
+                }
+                for of in oldl
+                    .iter()
+                    .filter(|o| !newl.iter().any(|n| n.name == o.name))
+                {
+                    rep.dropped.push((bname.clone(), of.name.clone()));
+                }
+            }
+        }
+        self.rc
+            .values
+            .retain(|(b, _), _| new_layouts.contains_key(b));
+        self.rc.layouts = new_layouts;
 
         // 5. queries, removed<..>() and systems
         let mut q = Box::new(QState::default());
+        q.rc = RcPtr(&mut *self.rc as *mut RcStore);
+        q.rc_slots = ecs
+            .rc_slots
+            .iter()
+            .map(|s| {
+                let i = self
+                    .rc
+                    .layouts
+                    .get(&s.behaviour)
+                    .and_then(|l| l.iter().position(|f| f.name == s.field))
+                    .unwrap_or(0);
+                (s.behaviour.clone(), i)
+            })
+            .collect();
         for c in &ecs.components {
             q.comps.push(codec_of(self, &c.name));
         }
@@ -1289,6 +1384,11 @@ fn layout_same(a: &BType, b: &BType) -> bool {
             .zip(&b.fields)
             .all(|(x, y)| x.name == y.name && x.off == y.off && x.w == y.w && x.tyref == y.tyref)
         && a.req.len() == b.req.len()
+        && a.rc.len() == b.rc.len()
+        && a.rc
+            .iter()
+            .zip(&b.rc)
+            .all(|(x, y)| x.name == y.name && x.tyref == y.tyref)
 }
 
 /// A task as a debugger or the Studio shows it.
@@ -1692,10 +1792,18 @@ impl GoboRuntime {
                 .defaults
                 .clone(),
         };
+        let rc_values = self
+            .pending_rc
+            .remove(&(e, name.clone()))
+            .unwrap_or_else(|| self.rc.defaults(&name));
         let arena = self.arenas.get_mut(&name)?;
         let mut words = words;
         words[0] = e.to_bits();
-        Some(arena.alloc(e, &words))
+        let h = arena.alloc(e, &words);
+        if !rc_values.is_empty() {
+            self.rc.values.insert((name, e), rc_values);
+        }
+        Some(h)
     }
 
     fn required_for(&self, cid: ComponentId) -> Vec<Arc<dyn ComponentCodec>> {
@@ -1717,8 +1825,11 @@ impl GoboRuntime {
         let Some(arena) = self.arenas.get_mut(&name) else {
             return;
         };
-        if let Some((words, _, st)) = arena.free(h)
-            && matches!(st, State::Active | State::Disabled)
+        if let Some((words, ent, st)) = arena.free(h)
+            && {
+                self.rc.values.remove(&(name.clone(), ent));
+                matches!(st, State::Active | State::Disabled)
+            }
         {
             self.graveyard.push(Dead {
                 behaviour: name,
@@ -2496,6 +2607,28 @@ impl GoboRuntime {
         Ok(())
     }
 
+    pub(crate) fn stash_rc(&mut self, e: Entity, name: &str, values: Vec<Value>) {
+        self.pending_rc.insert((e, name.to_string()), values);
+    }
+
+    /// The values of the reference-counted fields of a new instance: the defaults, with the
+    /// exports a scene blob sets.
+    pub(crate) fn instance_rc(&self, name: &str, ron: Option<&str>) -> Result<Vec<Value>, String> {
+        let mut out = self.rc.defaults(name);
+        let (Some(text), Some(ld)) = (ron, self.loaded.as_ref()) else {
+            return Ok(out);
+        };
+        let v = ld.table.read_instance(name, text)?;
+        if let Some(layout) = self.rc.layouts.get(name) {
+            for (i, f) in layout.iter().enumerate().filter(|(_, f)| f.export) {
+                if let Some(val) = v.field(&f.name) {
+                    out[i] = crate::from_scene(&f.tyref, val.clone(), &self.scene_ids)?;
+                }
+            }
+        }
+        Ok(out)
+    }
+
     pub(crate) fn stash_blob(&mut self, e: Entity, name: &str, words: Vec<u64>) {
         self.pending_blobs.insert((e, name.to_string()), words);
     }
@@ -2532,10 +2665,19 @@ impl GoboRuntime {
         let a = self.arenas.get(name)?;
         let d = a.dense_of_entity(e)?;
         let ty = ld.prog.struct_ty(&bt.name)?;
-        Some(
-            ld.prog
-                .decode_flat(ty, &a.data[d * a.stride..(d + 1) * a.stride]),
-        )
+        let flat = ld
+            .prog
+            .decode_flat(ty, &a.data[d * a.stride..(d + 1) * a.stride]);
+        // the reference-counted fields follow the flat ones
+        match (flat, self.rc.values.get(&(name.to_string(), e))) {
+            (Value::Struct(mut fields), Some(vals)) => {
+                for (f, v) in bt.rc.iter().zip(vals) {
+                    fields.push((f.name.clone(), v.clone()));
+                }
+                Some(Value::Struct(fields))
+            }
+            (flat, _) => Some(flat),
+        }
     }
 
     pub(crate) fn instance_ron(&self, e: Entity, name: &str) -> Option<String> {
@@ -2570,6 +2712,20 @@ impl GoboRuntime {
         field: &str,
         v: Value,
     ) -> Result<(), String> {
+        // a reference-counted field is a value in the store
+        if let Some(i) = self
+            .btype(name)
+            .and_then(|bt| bt.rc.iter().position(|f| f.name == field))
+        {
+            let slot = self
+                .rc
+                .values
+                .get_mut(&(name.to_string(), e))
+                .and_then(|vs| vs.get_mut(i))
+                .ok_or_else(|| format!("{e} has no `{name}`"))?;
+            *slot = v;
+            return Ok(());
+        }
         let (off, w, ty) = {
             let bt = self
                 .btype(name)

@@ -82,9 +82,78 @@ pub(crate) struct PendingMessage {
     pub words: Vec<u64>,
 }
 
+/// A behaviour's reference-counted field (`string`, lists, ..): its type, whether it is an
+/// `export`, and its default.
+#[derive(Clone)]
+pub(crate) struct RcField {
+    pub name: String,
+    pub tyref: gobo_core::schema::TypeRef,
+    pub export: bool,
+    pub default: gobo_core::schema::Value,
+}
+
+/// The reference-counted fields of behaviours (bead `.44`). A behaviour's instance is a flat run
+/// of words; a field that needs a heap object (a `string`, a list) is kept **here**, one value
+/// per instance, and scripts reach it through `ecs$q::rc_get_*` and `rc_set_*` (a read copies
+/// the value into the VM, a write copies it out), so hooks that touch no such field pay
+/// nothing and the arena stays a flat array.
+#[derive(Default)]
+pub(crate) struct RcStore {
+    pub layouts: std::collections::HashMap<String, Vec<RcField>>,
+    pub values: std::collections::HashMap<(String, Entity), Vec<gobo_core::schema::Value>>,
+}
+
+impl RcStore {
+    pub fn defaults(&self, behaviour: &str) -> Vec<gobo_core::schema::Value> {
+        self.layouts
+            .get(behaviour)
+            .map(|l| l.iter().map(|f| f.default.clone()).collect())
+            .unwrap_or_default()
+    }
+    fn get(&self, behaviour: &str, e: Entity, i: usize) -> gobo_core::schema::Value {
+        self.values
+            .get(&(behaviour.to_string(), e))
+            .and_then(|v| v.get(i))
+            .cloned()
+            // a hook that runs after the instance is gone (`on destroy`) sees the default
+            .or_else(|| {
+                self.layouts
+                    .get(behaviour)?
+                    .get(i)
+                    .map(|f| f.default.clone())
+            })
+            .unwrap_or(gobo_core::schema::Value::None)
+    }
+    fn set(&mut self, behaviour: &str, e: Entity, i: usize, v: gobo_core::schema::Value) {
+        if let Some(slot) = self
+            .values
+            .get_mut(&(behaviour.to_string(), e))
+            .and_then(|vs| vs.get_mut(i))
+        {
+            *slot = v;
+        }
+    }
+}
+
+/// A raw pointer to the runtime's store, set before a script runs.
+#[derive(Clone, Copy)]
+pub(crate) struct RcPtr(pub *mut RcStore);
+// SAFETY: the pointer is only dereferenced on the thread that runs the script stage, while the
+// runtime (which owns the store) is exclusively borrowed by it
+unsafe impl Send for RcPtr {}
+unsafe impl Sync for RcPtr {}
+impl Default for RcPtr {
+    fn default() -> RcPtr {
+        RcPtr(std::ptr::null_mut())
+    }
+}
+
 /// The state host functions read and write while the VM runs.
 #[derive(Default)]
 pub(crate) struct QState {
+    pub rc: RcPtr,
+    /// `(behaviour, index among its reference-counted fields)` by slot id.
+    pub rc_slots: Vec<(String, usize)>,
     pub queries: Vec<QueryRt>,
     pub removed: Vec<RemovedRt>,
     /// The values of the program's script `resource`s (words), by index in
@@ -543,4 +612,33 @@ pub(crate) unsafe fn command(ctx: *mut (), args: *const u64, payload: &[u64]) ->
         _ => return Err(Trap::Host),
     }
     Ok(())
+}
+
+/// `ecs$q::rc_get_*(slot, entity) -> T` and `rc_set_*(slot, entity, value)`.
+///
+/// # Safety
+/// Called by the VM with the arguments of the declared host functions; the context is the one
+/// the stage created.
+pub(crate) unsafe fn rc_values(
+    ctx: *mut (),
+    args: &[gobo_core::schema::Value],
+) -> Result<gobo_core::schema::Value, String> {
+    use gobo_core::schema::Value;
+    let cx = ctx_of(ctx);
+    let q = cx.q();
+    let id = args.first().and_then(Value::as_i64).ok_or("bad slot")? as usize;
+    let e = Entity::from_bits(args.get(1).and_then(Value::as_i64).ok_or("bad entity")? as u64);
+    let (b, i) = q.rc_slots.get(id).cloned().ok_or("no such field")?;
+    if q.rc.0.is_null() {
+        return Err("the behaviour fields are not available here".into());
+    }
+    // SAFETY: the stage set the pointer to the runtime's store, which outlives the VM entry
+    let store = unsafe { &mut *q.rc.0 };
+    match args.len() {
+        2 => Ok(store.get(&b, e, i)),
+        _ => {
+            store.set(&b, e, i, args[2].clone());
+            Ok(Value::Tuple(vec![]))
+        }
+    }
 }

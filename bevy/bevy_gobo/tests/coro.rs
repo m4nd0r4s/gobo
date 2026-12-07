@@ -440,3 +440,127 @@ behaviour Watcher {
     );
     assert!(r.rejected.unwrap().contains("`Nope` is not a component"));
 }
+
+#[test]
+fn string_and_list_fields_live_in_behaviours() {
+    // reference-counted fields (bead .44) are values the host keeps per instance
+    let src = r#"
+behaviour Guard requires Transform {
+    export title: string = "guard"
+    export route: [Vec3] = [Vec3(0.0, 0.0, 0.0), Vec3(4.0, 0.0, 0.0)]
+    var log: [int] = []
+    var n: int = 0
+    on update(dt: float) {
+        n += 1
+        log.push(n)
+        title = title + "!"
+        route[0] = Vec3(1.0, 2.0, 3.0)
+        if log.len() > 3 { log = [] }
+    }
+    coro run() {
+        wait(0.25)
+        title = "from the coroutine"
+        route.push(Vec3(9.0, 9.0, 9.0))
+    }
+}
+"#;
+    let mut app = app();
+    load(&mut app, src);
+    let e = spawn(&mut app, "Guard");
+    let list_len = |app: &App, f: &str| match var(app, e, "Guard", f) {
+        Value::List(xs) => xs.len(),
+        v => panic!("{v:?}"),
+    };
+    assert_eq!(var(&app, e, "Guard", "title"), Value::Str("guard".into()));
+    assert_eq!(list_len(&app, "route"), 2);
+    frames(&mut app, 1);
+    assert_eq!(var(&app, e, "Guard", "title"), Value::Str("guard!".into()));
+    assert_eq!(list_len(&app, "log"), 1);
+    match var(&app, e, "Guard", "route") {
+        Value::List(xs) => assert_eq!(xs[0], Value::Vec(vec![1.0, 2.0, 3.0])),
+        v => panic!("{v:?}"),
+    }
+    frames(&mut app, 3);
+    assert_eq!(
+        list_len(&app, "log"),
+        0,
+        "the list was reset after four pushes"
+    );
+    // the coroutine writes the same fields (after 0.25 s = 16 frames)
+    frames(&mut app, 20);
+    let title = match var(&app, e, "Guard", "title") {
+        Value::Str(s) => s,
+        v => panic!("{v:?}"),
+    };
+    assert!(title.starts_with("from the coroutine!"), "{title}");
+    assert_eq!(list_len(&app, "route"), 3);
+    // the type table lists them, the scene blob writes the exports that differ from the default
+    let rt = app.world().resource::<GoboRuntime>();
+    let t = rt.table().unwrap().find("Guard").unwrap();
+    assert!(t.fields.iter().any(|f| f.name == "title" && f.export));
+    assert!(t.fields.iter().any(|f| f.name == "route" && f.export));
+    assert!(t.fields.iter().any(|f| f.name == "log" && !f.export));
+    let ron = app.world().behaviour_ron(e, "Guard").unwrap();
+    assert!(
+        ron.contains("title") && ron.contains("route") && !ron.contains("log"),
+        "{ron}"
+    );
+    // a blob sets them, and `Vec3` is a tuple in scenes
+    let e2 = app.world_mut().spawn(Transform::default()).id();
+    app.world_mut()
+        .add_behaviour(
+            e2,
+            "Guard",
+            Some("(title: \"boss\", route: [(0.0, 0.0, 0.0)])"),
+        )
+        .unwrap();
+    assert_eq!(var(&app, e2, "Guard", "title"), Value::Str("boss".into()));
+    assert_eq!(list_len_of(&app, e2, "route"), 1);
+    // Details edits them
+    app.world_mut()
+        .set_behaviour_field(e2, "Guard", "title", Value::Str("renamed".into()))
+        .unwrap();
+    assert_eq!(
+        var(&app, e2, "Guard", "title"),
+        Value::Str("renamed".into())
+    );
+    // a reload keeps them by name and type; a field that changes type takes its default
+    let v2 = src.replace(
+        "var n: int = 0",
+        "var n: int = 0\n    var extra: string = \"new\"",
+    );
+    load(&mut app, &v2);
+    assert_eq!(
+        var(&app, e2, "Guard", "title"),
+        Value::Str("renamed".into())
+    );
+    assert_eq!(var(&app, e2, "Guard", "extra"), Value::Str("new".into()));
+    let v3 = v2
+        .replace(
+            "export title: string = \"guard\"",
+            "export title: [int] = [5]",
+        )
+        .replace("title = title + \"!\"", "title.push(1)")
+        .replace("title = \"from the coroutine\"", "title = [7]");
+    let rep = load(&mut app, &v3);
+    assert!(rep.rejected.is_none(), "{rep}");
+    match var(&app, e2, "Guard", "title") {
+        Value::List(xs) => assert!(xs.len() <= 2, "the string became a list: {xs:?}"),
+        v => panic!("{v:?}"),
+    }
+    // removing the behaviour drops its values
+    let cid = app
+        .world()
+        .resource::<GoboRuntime>()
+        .behaviour_component_id("Guard")
+        .unwrap();
+    app.world_mut().entity_mut(e2).remove_by_id(cid);
+    assert!(app.world().behaviour_value(e2, "Guard").is_none());
+}
+
+fn list_len_of(app: &App, e: Entity, f: &str) -> usize {
+    match var(app, e, "Guard", f) {
+        Value::List(xs) => xs.len(),
+        v => panic!("{v:?}"),
+    }
+}

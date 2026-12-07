@@ -288,8 +288,12 @@ impl GoboWorld for World {
                 rt.behaviour_component(name)?,
             )
         };
-        self.resource_mut::<GoboRuntime>()
-            .stash_blob(e, name, words);
+        let rc_values = self
+            .resource::<GoboRuntime>()
+            .instance_rc(name, scene_ron)?;
+        let mut rt = self.resource_mut::<GoboRuntime>();
+        rt.stash_blob(e, name, words);
+        rt.stash_rc(e, name, rc_values);
         let mut em = self
             .get_entity_mut(e)
             .map_err(|_| format!("{e} does not exist"))?;

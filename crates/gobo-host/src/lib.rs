@@ -482,6 +482,9 @@ pub struct Engine<C> {
     dispatch: Dispatch,
     /// The functions that fetch and write back the rows of script queries (`ecs$q::*`).
     rows: Option<(RowsOutFn, RowsInFn, RowsInFn)>,
+    /// The function behind `ecs$q::rc_get_*` and `rc_set_*` (a behaviour's reference-counted
+    /// fields, which cross as `Value`s).
+    rc_values: Option<gobo_core::vm::ValuesHostFn>,
     _c: PhantomData<fn(&mut C)>,
 }
 
@@ -499,6 +502,7 @@ impl<C> Engine<C> {
             limits: Limits::default(),
             dispatch: Dispatch::Match,
             rows: None,
+            rc_values: None,
             _c: PhantomData,
         }
     }
@@ -509,6 +513,13 @@ impl<C> Engine<C> {
     /// the first argument; all of them decide from the program's `EcsInfo` what to do.
     pub fn ecs_hooks(mut self, fetch: RowsOutFn, commit: RowsInFn, command: RowsInFn) -> Engine<C> {
         self.rows = Some((fetch, commit, command));
+        self
+    }
+    /// Bind `ecs$q::rc_get_*` and `rc_set_*`: the first argument is the slot (the index in
+    /// `EcsInfo::rc_slots`), the second the entity, the third (`set`) the new value; `get`
+    /// returns the value.
+    pub fn ecs_values(mut self, f: gobo_core::vm::ValuesHostFn) -> Engine<C> {
+        self.rc_values = Some(f);
         self
     }
     pub fn module(mut self, m: Module<C>) -> Engine<C> {
@@ -573,6 +584,13 @@ impl<C> Engine<C> {
         let mut entries = Vec::new();
         for sig in &prog.host {
             if let Some(local) = sig.name.strip_prefix("ecs$q::") {
+                if local.starts_with("rc_") {
+                    let Some(f) = self.rc_values else {
+                        return Err(LoadError::MissingHost(sig.name.clone()));
+                    };
+                    entries.push(HostEntry::Values(f));
+                    continue;
+                }
                 let Some((fetch, commit, command)) = self.rows else {
                     return Err(LoadError::MissingHost(sig.name.clone()));
                 };

@@ -258,6 +258,8 @@ impl TypeTable {
             .decls
             .iter()
             .filter(|d| (d.sid as usize) >= hir.prelude_structs)
+            // the hidden struct of a behaviour's reference-counted fields is listed with it
+            .filter(|d| !d.name.ends_with("$rc"))
             .map(|d| TypeDesc {
                 name: d.name.clone(),
                 data: d.data,
@@ -265,6 +267,12 @@ impl TypeTable {
                 fields: d
                     .fields
                     .iter()
+                    .chain(
+                        hir.decls
+                            .iter()
+                            .filter(|x| x.name == crate::ecs::rc_struct_name(&d.name))
+                            .flat_map(|x| x.fields.iter()),
+                    )
                     .map(|f| FieldDesc {
                         name: f.name.clone(),
                         ty: type_ref(hir, f.ty),

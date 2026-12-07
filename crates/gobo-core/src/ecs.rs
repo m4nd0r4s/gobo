@@ -230,6 +230,35 @@ pub struct EcsInfo {
     pub systems: Vec<SystemInfo>,
     pub queries: Vec<QueryInfo>,
     pub removed: Vec<RemovedInfo>,
+    /// The fields of behaviours whose type is reference counted (`string`, lists, maps,
+    /// options of those, `Curve`, `Gradient`): they are not part of the flat instance, the host
+    /// keeps a value per instance and scripts reach it through `ecs$q::rc_get_*`/`rc_set_*`,
+    /// whose first argument is the index in this list.
+    pub rc_slots: Vec<RcSlot>,
+}
+
+/// One reference-counted field of a behaviour.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RcSlot {
+    pub behaviour: String,
+    pub field: String,
+}
+
+/// The hidden struct that declares a behaviour's reference-counted fields (for defaults,
+/// attributes and the type table): `Guard$rc`.
+pub fn rc_struct_name(behaviour: &str) -> String {
+    format!("{behaviour}$rc")
+}
+
+/// Does this written type need a heap object (so it cannot live in the flat instance)?
+fn is_rc_type(t: &TypeExpr) -> bool {
+    match &t.kind {
+        TypeKind::Named(n) => matches!(n.as_str(), "string" | "Curve" | "Gradient"),
+        TypeKind::List(_) => true,
+        TypeKind::Generic(n, _) => matches!(n.as_str(), "Map" | "Set"),
+        TypeKind::Option(inner) => is_rc_type(inner),
+        _ => false,
+    }
 }
 
 impl EcsInfo {
@@ -360,6 +389,12 @@ struct Subst {
     /// The behaviour's methods (those with a `self`, and every `coro`): a bare call `chase(p)`
     /// inside the behaviour means `self.chase(p)`.
     methods: HashSet<String>,
+    /// The reference-counted fields of the behaviour and their slot ids: a read is a host call, a
+    /// write is a read-modify-write of the host's value.
+    rc: HashMap<String, usize>,
+    /// The behaviour's name (for the host functions' names).
+    owner: String,
+    n_tmp: u32,
 }
 
 fn pat_names(p: &Pat, out: &mut HashSet<String>) {
@@ -387,6 +422,160 @@ fn pat_names(p: &Pat, out: &mut HashSet<String>) {
 }
 
 impl Subst {
+    /// The slot of the reference-counted field at the root of a place (`names`, `self.names`,
+    /// `names[i]`, `self.pose.x`): `(field name, slot id)`.
+    fn rc_root_of(&self, e: &Expr) -> Option<(String, usize)> {
+        match &e.kind {
+            ExprKind::Path(n) if !n.contains("::") && !self.bound(n) => {
+                self.rc.get(n).map(|id| (n.clone(), *id))
+            }
+            ExprKind::Field(b, n) if matches!(&b.kind, ExprKind::Path(p) if p == "self") => {
+                self.rc.get(&n.name).map(|id| (n.name.clone(), *id))
+            }
+            ExprKind::Field(b, _) | ExprKind::Index(b, _) => self.rc_root_of(b),
+            _ => None,
+        }
+    }
+
+    /// Is `e` exactly the field (`names` or `self.names`), nothing selected from it?
+    fn is_rc_root(&self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Path(n) => !n.contains("::") && !self.bound(n) && self.rc.contains_key(n),
+            ExprKind::Field(b, n) => {
+                matches!(&b.kind, ExprKind::Path(p) if p == "self") && self.rc.contains_key(&n.name)
+            }
+            _ => false,
+        }
+    }
+
+    /// `ecs$q::rc_get_B_f(id, self.entity)` or `rc_set_B_f(id, self.entity, v)`.
+    fn rc_call(
+        &self,
+        op: &str,
+        field_name: &str,
+        id: usize,
+        value: Option<Expr>,
+        span: Span,
+    ) -> Expr {
+        let mut args = vec![
+            Arg {
+                var: false,
+                expr: int(id as i64, span),
+            },
+            Arg {
+                var: false,
+                expr: field(path("self", span), "entity", span),
+            },
+        ];
+        if let Some(v) = value {
+            args.push(Arg {
+                var: false,
+                expr: v,
+            });
+        }
+        Expr {
+            kind: ExprKind::Call {
+                callee: Box::new(path(
+                    &format!("{QUERY_MODULE}::rc_{op}_{}_{field_name}", self.owner),
+                    span,
+                )),
+                args,
+            },
+            span,
+        }
+    }
+
+    /// Writes to a reference-counted field: `names = x` is a host call; anything that changes
+    /// part of the value (`names[i] = x`, `names.push(x)`, `label += "!"`) reads the value into a
+    /// temporary, changes that and stores it back. Returns whether `e` was one of these.
+    fn rc_write(&mut self, e: &mut Expr) -> bool {
+        let span = e.span;
+        fn replace_root(e: &mut Expr, tmp: &str) {
+            let span = e.span;
+            match &mut e.kind {
+                ExprKind::Path(_) => *e = path(tmp, span),
+                ExprKind::Field(b, _) if matches!(&b.kind, ExprKind::Path(p) if p == "self") => {
+                    *e = path(tmp, span)
+                }
+                ExprKind::Field(b, _) | ExprKind::Index(b, _) => replace_root(b, tmp),
+                _ => {}
+            }
+        }
+        let (field_name, id, mutator) = match &e.kind {
+            ExprKind::Assign { lhs, .. } => match self.rc_root_of(lhs) {
+                Some((f, id)) => (f, id, false),
+                None => return false,
+            },
+            ExprKind::Call { callee, .. } => match &callee.kind {
+                ExprKind::Field(recv, m)
+                    if matches!(m.name.as_str(), "push" | "insert" | "remove") =>
+                {
+                    match self.rc_root_of(recv) {
+                        Some((f, id)) => (f, id, true),
+                        None => return false,
+                    }
+                }
+                _ => return false,
+            },
+            _ => return false,
+        };
+        // `names = x`: one host call
+        if let ExprKind::Assign { op: None, lhs, rhs } = &e.kind
+            && self.is_rc_root(lhs)
+        {
+            let rhs = (**rhs).clone();
+            *e = self.rc_call("set", &field_name, id, Some(rhs), span);
+            self.expr(e);
+            return true;
+        }
+        self.n_tmp += 1;
+        let (t, r) = (format!("$rc{}", self.n_tmp), format!("$rr{}", self.n_tmp));
+        let get = self.rc_call("get", &field_name, id, None, span);
+        let set = |this: &Self| this.rc_call("set", &field_name, id, Some(path(&t, span)), span);
+        let mut stmts = vec![Stmt::Let(LetStmt {
+            mutable: true,
+            name: ident(&t, span),
+            ty: None,
+            init: get,
+            span,
+        })];
+        let mut tail = None;
+        let mut change = std::mem::replace(&mut e.kind, ExprKind::Error);
+        match &mut change {
+            ExprKind::Assign { lhs, .. } => replace_root(lhs, &t),
+            ExprKind::Call { callee, .. } => {
+                if let ExprKind::Field(recv, _) = &mut callee.kind {
+                    replace_root(recv, &t)
+                }
+            }
+            _ => {}
+        }
+        let change = Expr { kind: change, span };
+        let yields = mutator
+            && matches!(&change.kind, ExprKind::Call { callee, .. }
+                if matches!(&callee.kind, ExprKind::Field(_, m) if m.name != "push"));
+        if yields {
+            stmts.push(Stmt::Let(LetStmt {
+                mutable: false,
+                name: ident(&r, span),
+                ty: None,
+                init: change,
+                span,
+            }));
+            tail = Some(Box::new(path(&r, span)));
+        } else {
+            stmts.push(Stmt::Expr(change));
+        }
+        stmts.push(Stmt::Expr(set(self)));
+        let mut blk = Block { stmts, tail, span };
+        self.block(&mut blk);
+        *e = Expr {
+            kind: ExprKind::Block(blk),
+            span,
+        };
+        true
+    }
+
     fn bound(&self, n: &str) -> bool {
         self.scopes.iter().any(|s| s.contains(n))
     }
@@ -414,6 +603,22 @@ impl Subst {
 
     fn expr(&mut self, e: &mut Expr) {
         let span = e.span;
+        if !self.rc.is_empty() {
+            if self.rc_write(e) {
+                return;
+            }
+            // a read of a reference-counted field is a host call
+            let read = match &e.kind {
+                ExprKind::Path(n) if self.is_rc_root(e) => Some(n.clone()),
+                ExprKind::Field(_, n) if self.is_rc_root(e) => Some(n.name.clone()),
+                _ => None,
+            };
+            if let Some(name) = read {
+                let id = self.rc[&name];
+                *e = self.rc_call("get", &name, id, None, span);
+                return;
+            }
+        }
         match &mut e.kind {
             ExprKind::Path(n) => {
                 if !n.contains("::")
@@ -825,6 +1030,9 @@ impl Pass {
             });
         }
         let mut field_names: HashSet<String> = fields.iter().map(|f| f.name.name.clone()).collect();
+        // reference-counted fields live outside the flat instance (see `EcsInfo::rc_slots`)
+        let mut rc_decls: Vec<FieldDecl> = Vec::new();
+        let mut rc_ids: HashMap<String, usize> = HashMap::new();
         for f in &b.fields {
             if !field_names.insert(f.name.name.clone()) {
                 self.err(
@@ -833,6 +1041,38 @@ impl Pass {
                     f.name.span,
                     "`entity` and the names of required components are taken",
                 );
+                continue;
+            }
+            if is_rc_type(&f.ty) {
+                let id = self.info.rc_slots.len();
+                self.info.rc_slots.push(RcSlot {
+                    behaviour: name.clone(),
+                    field: f.name.name.clone(),
+                });
+                rc_ids.insert(f.name.name.clone(), id);
+                let fsp = f.name.span;
+                self.declare_host(vec![
+                    host_fn(
+                        &format!("rc_get_{name}_{}", f.name.name),
+                        vec![
+                            param("id", named("int", fsp), fsp),
+                            param("target", named("Entity", fsp), fsp),
+                        ],
+                        Some(f.ty.clone()),
+                        fsp,
+                    ),
+                    host_fn(
+                        &format!("rc_set_{name}_{}", f.name.name),
+                        vec![
+                            param("id", named("int", fsp), fsp),
+                            param("target", named("Entity", fsp), fsp),
+                            param("value", f.ty.clone(), fsp),
+                        ],
+                        None,
+                        fsp,
+                    ),
+                ]);
+                rc_decls.push(f.clone());
                 continue;
             }
             fields.push(f.clone());
@@ -846,6 +1086,16 @@ impl Pass {
             attrs: vec![],
             doc: b.doc.clone(),
         }));
+        if !rc_decls.is_empty() {
+            out.push(Item::Struct(StructDecl {
+                name: ident(&rc_struct_name(&name), span),
+                fields: rc_decls,
+                span,
+                data: true,
+                attrs: vec![],
+                doc: String::new(),
+            }));
+        }
         // bare field names inside hooks and helper methods
         let mut map = HashMap::new();
         for f in &fields {
@@ -867,6 +1117,9 @@ impl Pass {
             entity_props: Some(has_transform),
             errors: Vec::new(),
             methods: method_names.clone(),
+            rc: rc_ids.clone(),
+            owner: name.clone(),
+            n_tmp: 0,
         };
         let mut methods: Vec<FnDecl> = Vec::new();
         let mut hooks: Vec<HookInfo> = Vec::new();
@@ -1828,6 +2081,9 @@ impl Pass {
             entity_props: None,
             errors: Vec::new(),
             methods: HashSet::new(),
+            rc: HashMap::new(),
+            owner: String::new(),
+            n_tmp: 0,
         };
         let mut body = body;
         sub.block(&mut body);
@@ -1930,7 +2186,7 @@ pub fn validate(hir: &Hir, info: &EcsInfo) -> Vec<Diagnostic> {
                     format!("{what} `{name}` must be plain data: {detail}"),
                     span,
                 )
-                .with_help("strings, lists, maps, payload enums, `Curve` and `Gradient` do not fit a component or a behaviour yet; keep them in a `data` asset (`Asset<T>`) or compute them in a hook"),
+                .with_help("a behaviour may hold strings, lists, maps, sets, `Curve` and `Gradient` (the host keeps them outside the flat instance); a payload enum, a struct with such a field, and anything in a component, event or message must be plain data"),
             );
         }
     };

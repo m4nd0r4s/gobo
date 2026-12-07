@@ -204,8 +204,11 @@ fn hook_signatures_and_names_are_checked() {
 
 #[test]
 fn state_must_be_plain_data() {
+    // a behaviour may hold strings and lists (the host keeps them, `.44`); a payload enum or a
+    // struct with a heap field is still not flat
+    assert!(compile("behaviour B { export name: string = \"x\"\n var xs: [int] = [] }").is_ok());
     has_error(
-        "behaviour B { export name: string = \"x\" }",
+        "enum Mood { Idle, Chasing(target: Entity) }\nbehaviour B { var m: Mood = Mood::Idle }",
         "E0226",
         "must be plain data",
     );
