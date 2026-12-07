@@ -329,3 +329,58 @@ pub fn analyze(hir: &mut Hir, info: &EcsInfo) -> Vec<Diagnostic> {
     }
     diags
 }
+
+/// A place where a function can suspend: for the editor's task view ("waiting at line N") and the
+/// debugger's resume points.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Site {
+    pub span: Span,
+    /// `wait`, `wait_frames`, `yield_frame`, `race`, `all`, or `call` (a call of a function that
+    /// may suspend, with its name in `callee`).
+    pub kind: &'static str,
+    pub callee: Option<String>,
+}
+
+/// Every suspension site in the body of `f`, in source order.
+pub fn suspension_sites(hir: &Hir, f: &HirFn) -> Vec<Site> {
+    fn go(hir: &Hir, e: &HExpr, out: &mut Vec<Site>) {
+        match &e.kind {
+            HKind::Call(Callee::Intrinsic(i), _) if i.suspends() => out.push(Site {
+                span: e.span,
+                kind: match i {
+                    Intrinsic::Wait => "wait",
+                    Intrinsic::WaitFrames => "wait_frames",
+                    _ => "yield_frame",
+                },
+                callee: None,
+            }),
+            HKind::Call(Callee::Fn(id), _)
+                if hir.fns.get(*id as usize).is_some_and(|g| g.may_yield) =>
+            {
+                out.push(Site {
+                    span: e.span,
+                    kind: "call",
+                    callee: hir.fns.get(*id as usize).map(|g| g.name.clone()),
+                })
+            }
+            HKind::Concurrent { race, .. } => out.push(Site {
+                span: e.span,
+                kind: if *race { "race" } else { "all" },
+                callee: None,
+            }),
+            _ => {}
+        }
+        if let HKind::Concurrent { branches, .. } = &e.kind {
+            for b in branches {
+                each_child(b, &mut |c| go(hir, c, out));
+            }
+        } else {
+            each_child(e, &mut |c| go(hir, c, out));
+        }
+    }
+    let mut out = Vec::new();
+    go(hir, &f.body, &mut out);
+    out.sort_by_key(|s| s.span.start);
+    out.dedup_by_key(|s| (s.span, s.kind));
+    out
+}

@@ -104,6 +104,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "gobo-lsp"
+version = "0.0.0"
+dependencies = [
+ "gobo-core",
+ "gobo-syntax",
+]
+
+[[package]]
 name = "gobo-syntax"
 version = "0.0.0"
 

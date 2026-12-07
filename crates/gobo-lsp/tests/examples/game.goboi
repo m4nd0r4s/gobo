@@ -1,0 +1,1 @@
+@component struct Transform { translation: Vec3, rotation: Quat, scale: Vec3 }

@@ -37,6 +37,31 @@ pub fn check(module: &ast::Module, host: &[HostSig]) -> Result<Hir, Vec<Diagnost
     )
 }
 
+/// The attributes a field accepts (`@range(0, 10) export x: float`): what the editor completes
+/// after `@` on a field, and the vocabulary of "unknown attribute" suggestions.
+pub const FIELD_ATTRIBUTES: &[&str] = &[
+    "range",
+    "unit",
+    "tooltip",
+    "group",
+    "subgroup",
+    "header",
+    "spacer",
+    "readonly",
+    "hidden",
+    "advanced",
+    "asset_filter",
+    "color",
+    "multiline",
+    "file",
+    "sealed",
+    "was",
+    "visible_if",
+    "enabled_if",
+    "on_edit",
+    "enum_names",
+];
+
 /// What the editor reads back from a check: the type of every expression and every local
 /// declaration of the user's code (the prelude's and the interface's bodies are not traced, their
 /// spans belong to other texts).
@@ -1637,28 +1662,6 @@ impl Checker<'_> {
         export: bool,
         sibs: &[(String, Ty)],
     ) -> FieldAttrs {
-        const VOCAB: &[&str] = &[
-            "range",
-            "unit",
-            "tooltip",
-            "group",
-            "subgroup",
-            "header",
-            "spacer",
-            "readonly",
-            "hidden",
-            "advanced",
-            "asset_filter",
-            "color",
-            "multiline",
-            "file",
-            "sealed",
-            "was",
-            "visible_if",
-            "enabled_if",
-            "on_edit",
-            "enum_names",
-        ];
         let mut out = FieldAttrs::default();
         let inner = match ty {
             Ty::Opt(k) => self.tab.inner(k),
@@ -1896,11 +1899,14 @@ impl Checker<'_> {
                         format!("unknown attribute `@{name}`"),
                         a.name.span,
                     );
-                    if let Some(s) = suggest(name, VOCAB.iter().copied()) {
+                    if let Some(s) = suggest(name, FIELD_ATTRIBUTES.iter().copied()) {
                         d = d.with_help(format!("an attribute with a similar name exists: `@{s}`"));
                         d = d.with_rename_fix(&s);
                     } else {
-                        d = d.with_help(format!("the attributes are: {}", VOCAB.join(", ")));
+                        d = d.with_help(format!(
+                            "the attributes are: {}",
+                            FIELD_ATTRIBUTES.join(", ")
+                        ));
                     }
                     self.err(d);
                 }
@@ -3336,17 +3342,31 @@ impl Checker<'_> {
             );
             return false;
         }
-        self.err(
-            Diagnostic::error(
-                "E0110",
-                format!("cannot {what} `{name}` because it is not declared with `var`"),
-                span,
-            )
-            .with_label(decl, format!("`{name}` is declared here without `var`"))
-            .with_help(format!(
-                "declare it with `var {name}` (or take the parameter as `var {name}: ...`)"
-            )),
-        );
+        let mut d = Diagnostic::error(
+            "E0110",
+            format!("cannot {what} `{name}` because it is not declared with `var`"),
+            span,
+        )
+        .with_label(decl, format!("`{name}` is declared here without `var`"))
+        .with_help(format!(
+            "declare it with `var {name}` (or take the parameter as `var {name}: ...`)"
+        ));
+        // `let x` becomes `var x`; a parameter gets a `var` in front
+        let before = self.src.get(..decl.start as usize).unwrap_or("");
+        let trimmed = before.trim_end();
+        if trimmed.ends_with("let") && !self.src.is_empty() {
+            let at = trimmed.len() as u32;
+            d = d.with_fix(
+                format!("Declare `{name}` with `var`"),
+                vec![(Span::new(at - 3, at), "var".to_string())],
+            );
+        } else if !self.src.is_empty() && !trimmed.ends_with("var") {
+            d = d.with_fix(
+                format!("Take `{name}` as `var`"),
+                vec![(Span::new(decl.start, decl.start), "var ".to_string())],
+            );
+        }
+        self.err(d);
         false
     }
 
