@@ -1351,3 +1351,23 @@ Findings of the L4e session ([language-l4e.md](language-l4e.md), 2026-12-07), fr
 | §12 std ("minimal std") | `sqrt abs min max` bare; `clamp lerp` in the prelude | `math::{sin cos tan asin acos atan atan2 exp ln pow sqrt floor ceil round trunc fract abs min max clamp lerp approach sign radians degrees imin imax iabs iclamp PI TAU E}` and `rand::{float range int seed}` as **VM ops**; xoshiro256++ per VM | `tests/stdlib.rs`, fib(30) 17.2 ms |
 | (new) std is namespaced | a flat prelude | **the std modules `math rand log time` need `use`** (`E0256`, quick fix), the numeric globals are gone with a "moved to" error. **The prelude is now:** the types `int float bool string Vec3 Vec2 Vec4 Quat Color Entity Option Result [T] Map Set Timer Ease Curve CurveKey Gradient GradientStop Problem`; the intrinsics `Some Ok Err none assert assert_eq assert_ne fail print Vec3 dot length wait wait_frames yield_frame next_frame wait_until animate race all`; the ECS intrinsics `query removed res get has remove spawn insert set_res send trigger despawn is_alive`; and, **still to move into modules** (follow-up), the list helpers `map filter fold any all contains index_of sum reversed range sort_by set first_where`, `warn error`, `ease_apply` | the user's decision; `tests/stdlib.rs::std_modules_need_a_use` |
 | §11.5 `gobo check DIR` | one project, no host | reads the `.goboi` files under the project root | `gobo-cli` test |
+
+## Deviations (L4f)
+
+Findings of the L4f session ([language-l4f.md](language-l4f.md), 2026-12-07), a **big design change decided by the
+user**: the language core must not know the ECS. *Why:* a scripting language that hard-codes `query`, `spawn`,
+`component` and `behaviour` is a Bevy dialect; with those words coming from a host module the core is a statically typed
+language with generics, traits, modules, attributes and coroutines, and ECS is one library (`ecs`) a host loads, the same
+way `math` or `log` are. Guides: [host-modules](guide/host-modules.md), [behaviours](guide/behaviours.md),
+[std](guide/std.md).
+
+| Where | The proposal said | L4f found, and the design now is | Why (measured or tested) |
+|---|---|---|---|
+| §6 declarations | keywords `component`, `event`, `message`, `resource`, `system`, `behaviour`, blocks `on update(..) { }` | **attributes of the host module `ecs`** on plain items: `@component struct`, `@resource struct`, `@message struct`, `@event struct`, `@system fn`, `@behaviour(requires: [A, B]) struct` with an `impl` whose `@on(kind)` methods are the hooks; the keywords are `E0260` with a quick fix | `tests/hostmod.rs`, `bevy_gobo` tests migrated |
+| §6.4 `spawn`, `query<..>`, `res<R>()`, `set_res`, `send`, `trigger`, `insert`, `remove`; `wait`, `yield_frame`, `wait_until`, `tween` | intrinsics of the language | **imported names**: `use ecs::{..}`, `use time::{..}` (`E0258` + quick fix when missing, `E0257` for a name the module lacks); the registry is data (`gobo_core::hostmod`) read by the gate, the migration and the LSP | `tests/hostmod.rs` |
+| §6.2 behaviour body | fields and hooks in one block, hook parameters fixed per hook | the struct is the state, `impl` holds the hooks, `var self` first; the host **injects** hook parameters: `dt`, `e: Entity`, `var t: Transform` for a component in `requires`; a component that is not required is an error; `despawn` is the old `destroy`; `@on(run)` marks the main coroutine; bare field names still work in hooks (and `self.x`) | `tests/hostmod.rs`, `docs/guide/behaviours.md` |
+| attributes | `@name(args)` | arguments may be labelled (`requires: [Transform]`) and a field's attributes may follow `export`/`var` | `gobo-syntax` corpus |
+| (new) migration | | `gobo migrate [--check] [--rust] PATH...` rewrites L4e syntax losslessly and adds the `use` lines; idempotent | `tests/hostmod.rs`, all repository sources migrated with it |
+| (bead .101) | a script resource with a string field | **rejected** (`E0226`): it used to crash the VM | `tests/hostmod.rs` |
+| §12 mechanism | *proposed by the user:* generic host functions in `.goboi` with bounds and a variadic pack, a load-time Rust callback per monomorphized call | **not done in this session**: the module is data plus the existing desugar pass `ecs.rs` (which already runs per call site with the concrete type list, before checking, and bakes host calls into bytecode: runtime cost unchanged). The generic declaration, the callback and moving `ecs.rs` out of `gobo-core` are follow-ups (`l4f-followup`) | `scripts/ci.sh` (no hot-path change) |
+| (new rule, partly) types from Rust must be imported | | **not done**: `bevy::Transform`, the game's module, `write_interface` by module, `Vec3` into `math`; `use ecs::Entity` is accepted. Follow-ups | beads |

@@ -25,7 +25,8 @@ A script with no `gobo.toml` above it is a **lone script** (a module with no nam
 
 ```gobo
 // bullets.gobo
-component Bullet { vx: float = 60.0 }
+use ecs::component
+@component struct Bullet { vx: float = 60.0 }
 enum Kind { Slow, Fast }
 fn spawn(kind: Kind) -> Bullet { Bullet { vx: if kind == Kind::Fast { 120.0 } else { 60.0 } } }
 ```
@@ -35,9 +36,10 @@ fn spawn(kind: Kind) -> Bullet { Bullet { vx: if kind == Kind::Fast { 120.0 } el
 use bullets::Bullet                 // one item
 use bullets::{Kind, spawn}          // several
 use enemies::formation              // a module (then `formation::volley(3)`)
-use math::lerp                      // a host module, exactly as before: one `use` for both
+use math::lerp
+use ecs::{query, system}                      // a host module, exactly as before: one `use` for both
 
-system fly(dt: float) {
+@system fn fly(dt: float) {
     for var b in query<mut Bullet>() { b.vx = math::lerp(b.vx, 0.0, dt) }
 }
 fn shoot() -> Bullet { spawn(Kind::Fast) }

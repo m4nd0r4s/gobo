@@ -1,6 +1,37 @@
 # Behaviours, systems and hot reload
 
-> Guide page for Gobo L2 and L3. Everything below runs today in `bevy_gobo` (see `bevy/bevy_gobo/tests/`), except where a section says *not yet*.
+> Guide page for Gobo L2, L3 and L4f. Everything below runs today in `bevy_gobo` (see `bevy/bevy_gobo/tests/`), except where a section says *not yet*.
+>
+> **Since L4f** the words below that say `behaviour`, `system`, `component` and `on update` mean the *attributes*
+> `@behaviour`, `@system`, `@component` and `@on(update)` of the host module `ecs` (`use ecs::{behaviour, on, system}`):
+> see [host-modules.md](host-modules.md). A behaviour is a `struct` (the state of one instance per entity; `export`
+> fields show in Details, `var` fields are runtime state) and an `impl` whose `@on(kind)` methods are its hooks:
+>
+> ```gobo
+> use ecs::{behaviour, on}
+>
+> @behaviour(requires: [Transform])
+> struct Door {
+>     export @range(0, 180) @unit("deg") open_angle: float = 90.0
+>     var angle: float = 0.0
+> }
+>
+> impl Door {
+>     @on(update)
+>     fn update(var self, dt: float, var t: Transform) {   // `dt`, `e: Entity` and the required components are injected
+>         t.translation.y = self.angle
+>     }
+>     @on(despawn) fn cleanup(self) { }                    // `despawn` is the old `destroy`
+>     @on(run) coro run(var self) { loop { wait(2.0) } }   // the main coroutine
+>     fn helper(self) -> float { self.angle }              // no `@on`: an ordinary method
+> }
+> ```
+>
+> Hook kinds: `start update fixed_update late_update enable disable despawn event message change reload edit run`;
+> `message` and `event` pick the message or event by the parameter's type. Inside hooks and methods the fields are
+> still reachable by their bare names (`angle`) as well as through `self.angle`, and a required component by
+> `self.transform` as well as by an injected parameter. A hook parameter that is a component the behaviour does
+> not list in `requires: [..]` is an error. `gobo migrate` rewrites the old form.
 
 ## 1. Behaviour or system?
 
@@ -16,21 +47,25 @@ A behaviour is a component. `behaviour Door { .. }` becomes one Bevy component p
 
 ```gobo
 use math
-event Interacted { by: Entity }
+use ecs::{event, behaviour, on}
+@event struct Interacted { by: Entity }
 
 /// A hinged door.
-behaviour Door requires Transform {
+@behaviour(requires: [Transform])
+struct Door {
     @group("Motion") @range(0, 180) @unit("deg") export open_angle: float = 90.0
     export locked: bool = false          // saved in scenes, shown in Details
     var openness: float = 0.0            // runtime state: kept across hot reloads, never saved
     var target: float = 0.0
+}
 
-    on update(dt: float) {
+impl Door {
+    @on(update) fn update(var self, dt: float) {
         openness = math::approach(openness, target, 2.0 * dt)
         self.entity.rotation = Quat { x: 0.0, y: openness * open_angle, z: 0.0, w: 1.0 }
     }
 
-    on event(e: Interacted) {
+    @on(event) fn event(var self, e: Interacted) {
         if locked { return }
         target = if target == 0.0 { 1.0 } else { 0.0 }
     }
@@ -79,9 +114,15 @@ Due coroutine tasks (§6) run between 5 and 6. `on fixed_update` runs with the `
 ## 4. `requires`: components a behaviour needs
 
 ```gobo
-behaviour PlayerMove requires Transform, Input {
+use ecs::{behaviour, on}
+
+@behaviour(requires: [Transform, Input])
+struct PlayerMove {
     @range(0, 20) export speed: float = 4.0
-    on fixed_update(dt: float) {
+}
+
+impl PlayerMove {
+    @on(fixed_update) fn fixed_update(var self, dt: float) {
         self.entity.pos = self.entity.pos + Vec3(input.x * speed * dt, 0.0, input.y * speed * dt)
     }
 }
@@ -108,14 +149,19 @@ A boss is not a `Boss extends Enemy`: it is an entity with `Health`, `Regen`, `F
 The default form of timed logic is `on update` with a `Timer` (Bevy's `Timer`: `Timer::once`, `Timer::repeating`, `tick`, `finished`, `just_finished`). It is cheap (a few words of state), serializable, and survives a hot reload with its timer running. Start here:
 
 ```gobo
-message ShotA { n: int }
+use ecs::{send, message, behaviour, on}
 
-behaviour TurretTimer requires Transform {
+@message struct ShotA { n: int }
+
+@behaviour(requires: [Transform])
+struct TurretTimer {
     export shots: int = 3
     var cooldown: Timer = Timer { duration: 0.5, repeating: true }
     var fired: int = 0
+}
 
-    on update(dt: float) {
+impl TurretTimer {
+    @on(update) fn update(var self, dt: float) {
         cooldown.tick(dt)
         if cooldown.just_finished() and fired < shots {
             fired += 1
@@ -128,13 +174,19 @@ behaviour TurretTimer requires Transform {
 **The next step: `coro`.** When you would otherwise hand-write a phase enum (`Idle`, `Windup`, `Strike`, `Recover`) with a timer per phase, a coroutine says the same thing in order: cutscenes, boss patterns, tutorials, chained animation, dialogue. Here is the same turret:
 
 ```gobo
-message ShotB { n: int }
+use ecs::{send, message, behaviour, on}
+use time::wait
 
-behaviour TurretCoro requires Transform {
+@message struct ShotB { n: int }
+
+@behaviour(requires: [Transform])
+struct TurretCoro {
     export shots: int = 3
     var fired: int = 0
+}
 
-    coro run() {
+impl TurretCoro {
+    @on(run) coro run(var self) {
         while fired < shots {
             wait(0.5)
             fired += 1
@@ -217,13 +269,19 @@ A `finish` task stays on the old code only while the behaviour keeps the same fi
 ### Reading other entities and resources
 
 ```gobo
-component Health { current: float = 10.0 }
-resource Score { points: int = 5 }
+use ecs::{res, set_res, component, resource, behaviour, on}
 
-behaviour Watcher {
+@component struct Health { current: float = 10.0 }
+@resource struct Score { points: int = 5 }
+
+@behaviour
+struct Watcher {
     var target: Entity
     var seen: float = -1.0
-    on update(dt: float) {
+}
+
+impl Watcher {
+    @on(update) fn update(var self, dt: float) {
         if target.has<Health>() { seen = 1.0 }
         if let Some(h) = target.get<Health>() { seen = h.current }
         let s = res<Score>()
@@ -238,19 +296,20 @@ behaviour Watcher {
 
 ```gobo
 use math
-component Health { max: float = 100.0, current: float = 100.0 }
-component Regen { per_second: float = 2.0 }
-component Dead { }
+use ecs::{query, insert, component, system}
+@component struct Health { max: float = 100.0, current: float = 100.0 }
+@component struct Regen { per_second: float = 2.0 }
+@component struct Dead { }
 
 @schedule(Update)
-system regenerate(dt: float) {
+@system fn regenerate(dt: float) {
     for (var health, regen) in query<mut Health, Regen>(without: Dead) {
         health.current = math::min(health.max, health.current + regen.per_second * dt)
     }
 }
 
 @schedule(Update) @after(regenerate)
-system reap() {
+@system fn reap() {
     for (e, health) in query<Entity, Health>(without: Dead) {
         if health.current <= 0.0 { insert(e, Dead {}) }
     }

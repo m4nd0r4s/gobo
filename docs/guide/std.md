@@ -57,16 +57,25 @@ the same sequence on every platform. The host can seed too (`Vm::seed_rng`). Rec
 `use log` for `log::info(..)` and friends (see [logging](logging.md)); `print` needs no import. `time::dt()` and
 `time::elapsed()` are the host's (`bevy_gobo`): `use time`.
 
-## The prelude (what is in scope without a `use`)
+## The prelude (what is in scope without a `use`) since L4f
 
-* **types:** `int float bool string Vec3 Vec2 Vec4 Quat Color Option (T?) Result [T] (list) Map Set Entity`, `Timer`,
-  the editor structs `Curve CurveKey Gradient GradientStop Problem`, `Ease`;
+The language core knows nothing about entities or time. What is in scope without a `use` is only:
+
+* **types:** `int float bool string Option (T?) Result [T] (list) Map Set`, and, still bare (follow-up: they move into
+  `math`), `Vec2 Vec3 Vec4 Quat Color`, `Timer`, the editor structs `Curve CurveKey Gradient GradientStop Problem`, `Ease`;
+  `Entity` is the host's (`ecs`), importable with `use ecs::Entity` but still in scope without it;
 * **language intrinsics:** `Some Ok Err none`, `assert assert_eq assert_ne fail`, `print`, `Vec3(..) dot length`,
-  `wait wait_frames yield_frame next_frame wait_until animate race all`;
-* **ECS intrinsics (type-parametric):** `query<..>() removed<C>() res<R>() e.get<C>() e.has<C>() e.remove<C>()`,
-  `spawn insert remove set_res send trigger despawn`, the `entity` methods `e.despawn() e.is_alive()`;
-* **small helpers still global (follow-up to move them into modules):** the list helpers `map filter fold any all
-  contains index_of sum reversed range sort_by set first_where`, `warn error` (build a `Problem`), `ease_apply`.
+  `animate race all` (coroutine structure);
+* **small helpers still global:** the list helpers `map filter fold any all contains index_of sum reversed range
+  sort_by set first_where`, `warn error` (build a `Problem`), `ease_apply`.
 
-Everything numeric moved out. The helpers in the last bullet are Gobo source in the prelude; making them
-`list::map(..)`, `ease::apply(..)` and so on is tracked as a follow-up.
+**Moved to host modules (import them, [host-modules.md](host-modules.md)):**
+
+| Was global | Now |
+|---|---|
+| `query removed res set_res spawn send trigger insert remove` | `use ecs::{..}` |
+| `wait wait_frames yield_frame next_frame wait_until tween tween_from` | `use time::{..}` |
+| the words `component event message resource system behaviour` and `on hook(..)` | attributes `@component ..` `@system` `@behaviour` `@on(hook)`, `use ecs::{..}` |
+
+Not done yet (beads `l4f-followup`): the Rust-declared types (`Transform`, `Name`, the game's own components) are
+still in scope without an import, and `Vec2 Vec3 Vec4 Quat Mat4` are still bare.
