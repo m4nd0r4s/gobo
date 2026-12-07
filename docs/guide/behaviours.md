@@ -145,7 +145,7 @@ struct PlayerMove {
 
 impl PlayerMove {
     @on(fixed_update) fn fixed_update(var self, dt: float, var t: Transform, input: Input) {
-        t.translation = t.translation + Vec3(input.x * self.speed * dt, 0.0, input.y * self.speed * dt)
+        t.translation = t.translation + Vec3::new(input.x * self.speed * dt, 0.0, input.y * self.speed * dt)
     }
 }
 ```
@@ -231,13 +231,13 @@ The two fire on **exactly the same frames** (32, 64 and 96 at 64 frames per seco
 | `coro name(args)` | a coroutine you call from another one: `patrol()`, `chase(target)`. Inside a behaviour it is a method with `self` implied, and a bare call means `self.name(..)` |
 | `coro fn name(args)` | the same, outside a behaviour |
 | `wait(secs)` | suspend for game time. Waits do not drift: a loop of `wait(0.5)` ticks at the cadence of a repeating 0.5 s `Timer` |
-| `wait_frames(n)`, `yield_frame()` | suspend for frames |
-| `next_frame()` | `yield_frame()` that returns the frame's `dt` (`let dt = next_frame()`) |
+| `wait_frames(n)` | suspend for `n` frames |
+| `next_frame()` | suspend for one frame and return that frame's `dt` (`let dt = next_frame()`; the old `yield_frame()` is `next_frame()`) |
 | `wait_until(\|\| cond)` | check `cond` once per frame; it reads the live behaviour |
 | `race { a; b }` | each statement is a **branch**, a task of its own: the first to finish ends the others (cancelled at once, with whatever they hold) |
 | `all { a; b }` | wait for every branch |
 | `tween(place, to, secs, ease)` | move any assignable `float` or `Vec3` place (`width`, `self.entity.pos`) to `to`, one step per frame, landing exactly on `to`. `tween_from(place, from, to, secs, ease)` starts from `from` |
-| `ease::in_out_cubic` | the `Ease` enum: `Linear`, `InQuad`, `OutQuad`, `InOutQuad`, `InCubic`, `OutCubic`, `InOutCubic`, `OutBack`, `OutBounce`, `Smooth` (written `ease::in_out_cubic` or `Ease::InOutCubic`; it is a plain enum, so it can be an `export`) |
+| `Ease::InOutCubic` | the `Ease` enum (`use math::Ease`): `Linear`, `InQuad`, `OutQuad`, `InOutQuad`, `InCubic`, `OutCubic`, `InOutCubic`, `OutBack`, `OutBounce`, `Smooth` (one spelling, `Ease::InOutCubic`; the old `ease::in_out_cubic` is `gobo migrate`d; it is a plain enum, so it can be an `export`). `animate(secs, Ease::OutBack, |k| ..)` is `use time::animate` |
 | `animate(secs, ease, \|k\| ..)` | call a closure with the eased progress every frame (the closure is plain code) |
 
 A `race` or `all` branch inside a behaviour sees the **live instance**: another hook may change a field between two frames and the branch reads the new value. (A closure, by contrast, copies what it captures when it is created, so `wait_until(|| cond)` with a closure literal is rewritten into a loop that reads the live state.)

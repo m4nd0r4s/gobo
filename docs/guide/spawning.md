@@ -5,7 +5,7 @@
 ## `spawn`, `despawn`, `insert`, `remove`
 
 ```gobo
-let e = spawn(Bullet { vy: 14.0 }, Transform { translation: Vec3(x, y, 0.0) })   // script and Rust components
+let e = spawn(Bullet { vy: 14.0 }, Transform { translation: Vec3::new(x, y, 0.0) })   // script and Rust components
 e.insert(Burst2 { size: 2.0 })                 // a component literal
 e.remove<Marker>()
 e.despawn()

@@ -30,7 +30,7 @@ fn move_bullets(dt: float) {
 | From | Names | Import |
 |---|---|---|
 | `ecs` | functions `query removed res insert_res spawn send despawn_all`; attributes `@component @resource @message @event @system(..) @behaviour(..) @on(..)` (and `@editor`, the companion of `@on`); the type `Entity` with the methods `despawn is_alive insert remove trigger get has` | `use ecs::{..}` or `use ecs::*`; attributes with their `@`: `use ecs::@system` |
-| `time` | functions `wait wait_frames yield_frame next_frame wait_until tween tween_from`; the type `Timer` | `use time::{wait, Timer}` |
+| `time` | functions `wait wait_frames next_frame wait_until tween tween_from animate`; the type `Timer` | `use time::{wait, Timer}` |
 | `editor` | attributes `@data @validate(T) @test @tool @menu @shortcut @reload @range @unit @group @visible_if @was`; the types `Curve CurveKey Gradient GradientStop Problem` | `use editor::{@range, Problem}` |
 | `math` | the std module (functions `sin min max clamp ..`, `math::range(n)`) and the types `Vec2 Vec3 Vec4 Quat Color Ease` | `use math` for `math::sin(x)`, `use math::{Vec3, Quat}` for the types |
 | `rand log` | the std modules | `use rand` ... |
@@ -112,7 +112,7 @@ annotated items into what the checker already has:
   { e.despawn() }`;
 * `@behaviour(requires: [A, B]) struct` plus `impl` is a behaviour: see [behaviours](behaviours.md).
 
-`wait`, `wait_frames`, `yield_frame` compile to the core's *suspend with a reason* instruction (time, frames,
+`wait`, `wait_frames`, `next_frame` compile to the core's *suspend with a reason* instruction (time, frames,
 condition); the host decides how a reason is resumed.
 
 **What is not a generic host function yet (Deviation, bead `l4g-followup`).** The mechanism the author asked for
