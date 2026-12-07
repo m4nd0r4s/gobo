@@ -38,7 +38,7 @@ fn migration_is_lossless_and_idempotent() {
     );
     assert!(new.contains("@on(run) coro run(var self)"), "{new}");
     assert!(
-        new.contains("use ecs::{query, component, system, behaviour, on}"),
+        new.contains("use ecs::{query, @component, @system, @behaviour, @on}"),
         "{new}"
     );
     assert!(new.contains("use time::wait"), "{new}");
@@ -82,7 +82,7 @@ fn a_glob_import_and_companion_attributes() {
     let src = "use ecs::*\n@component struct A { x: float = 0.0 }\n@system(PostUpdate) \nfn s() { for a in query<A>() { } }\n";
     assert_eq!(codes(src), Vec::<String>::new());
     // the schedule and the order are arguments of `@system`
-    let src = "use ecs::{component, system, query}\n@component struct A { x: float = 0.0 }\n@system(PostUpdate) \nfn s() { for a in query<A>() { } }\n";
+    let src = "use ecs::{@component, @system, query}\n@component struct A { x: float = 0.0 }\n@system(PostUpdate) \nfn s() { for a in query<A>() { } }\n";
     assert_eq!(codes(src), Vec::<String>::new());
 }
 
@@ -95,7 +95,7 @@ fn an_import_of_a_name_the_module_lacks_is_an_error() {
 
 #[test]
 fn hooks_get_injected_parameters() {
-    let src = "use ecs::{behaviour, on, Entity}\n\n@behaviour(requires: [Transform])\nstruct B {\n    export speed: float = 1.0\n    angle: float = 0.0\n}\n\nimpl B {\n    @on(update)\n    fn update(var self, dt: float, var t: Transform, e: Entity) {\n        t.translation.x += dt * self.speed\n    }\n    @on(despawn) fn cleanup(self) { }\n}\n";
+    let src = "use ecs::{@behaviour, @on, Entity}\n\n@behaviour(requires: [Transform])\nstruct B {\n    export speed: float = 1.0\n    angle: float = 0.0\n}\n\nimpl B {\n    @on(update)\n    fn update(var self, dt: float, var t: Transform, e: Entity) {\n        t.translation.x += dt * self.speed\n    }\n    @on(despawn) fn cleanup(self) { }\n}\n";
     assert_eq!(codes(src), Vec::<String>::new(), "{src}");
     // a component the behaviour does not require cannot be injected
     let bad = src.replace("requires: [Transform]", "requires: []");
@@ -105,20 +105,20 @@ fn hooks_get_injected_parameters() {
 #[test]
 fn a_script_resource_must_be_plain_data() {
     // bead .101: a `string` field in a script resource used to crash the VM
-    let src = "use ecs::{resource, res}\n@resource struct Names { who: string = \"a\" }\nfn f() -> int { 1 }\n";
+    let src = "use ecs::{@resource, res}\n@resource struct Names { who: string = \"a\" }\nfn f() -> int { 1 }\n";
     let d = compile_with_interface(src, IFACE, &[]).unwrap_err();
     assert!(
         d.iter()
             .any(|d| d.code == "E0226" && d.message.contains("resource `Names`")),
         "{d:?}"
     );
-    let ok = "use ecs::resource\n@resource struct Score { n: int = 0 }\n";
+    let ok = "use ecs::@resource\n@resource struct Score { n: int = 0 }\n";
     assert!(compile_with_interface(ok, IFACE, &[]).is_ok());
 }
 
 #[test]
 fn a_system_is_one_attribute_with_arguments() {
-    let head = "use ecs::{component, system, query}\n@component struct A { x: float = 0.0 }\n";
+    let head = "use ecs::{@component, @system, query}\n@component struct A { x: float = 0.0 }\n";
     let ok = format!(
         "{head}@system fn a() {{ for x in query<A>() {{ }} }}\n@system(FixedUpdate, before: [a]) fn b() {{ for x in query<A>() {{ }} }}\n@system(PostUpdate, after: [a, b]) fn c() {{ for x in query<A>() {{ }} }}\n"
     );
@@ -161,7 +161,7 @@ fn l4g_migration_rewrites_the_moved_free_functions() {
     assert!(new.contains("e.remove<A>()"), "{new}");
     assert!(new.contains("e.trigger(Ping {})"), "{new}");
     assert!(
-        new.contains("use ecs::{res, insert_res, system, component}"),
+        new.contains("use ecs::{res, insert_res, @system, @component}"),
         "{new}"
     );
     assert_eq!(migrate::migrate(&new), new, "idempotent");

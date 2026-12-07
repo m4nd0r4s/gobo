@@ -392,7 +392,7 @@ fn behaviour_coroutines_are_listed_with_their_reload_policy() {
     use gobo_core::ecs::ReloadPolicy;
     let iface = "@component struct Transform { translation: Vec3, rotation: Quat, scale: Vec3 }\n";
     let p = compile_with_interface(
-        "use ecs::{behaviour, on}\nuse time::wait\n\n@behaviour\nstruct B {\n var n: int = 0\n}\n\nimpl B {\n @on(run) coro run(var self) { wait(1.0) }\n @reload(abort) coro helper() { self.n += 1 }\n @reload(restart) coro other(x: int) { self.n += x }\n}",
+        "use ecs::{@behaviour, @on}\nuse time::wait\n\n@behaviour\nstruct B {\n var n: int = 0\n}\n\nimpl B {\n @on(run) coro run(var self) { wait(1.0) }\n @reload(abort) coro helper() { self.n += 1 }\n @reload(restart) coro other(x: int) { self.n += x }\n}",
         iface,
         &[],
     )
@@ -406,15 +406,15 @@ fn behaviour_coroutines_are_listed_with_their_reload_policy() {
     // the rules `run` has
     for (src, what) in [
         (
-            "use ecs::{behaviour, on}\n\n@behaviour\nstruct B { }\n\nimpl B { @on(run) coro run(var self, x: int) { }\n}",
+            "use ecs::{@behaviour, @on}\n\n@behaviour\nstruct B { }\n\nimpl B { @on(run) coro run(var self, x: int) { }\n}",
             "takes no parameters",
         ),
         (
-            "use ecs::{behaviour, on}\n\n@behaviour\nstruct B { }\n\nimpl B { @on(run) coro run(var self) -> int { 1 }\n}",
+            "use ecs::{@behaviour, @on}\n\n@behaviour\nstruct B { }\n\nimpl B { @on(run) coro run(var self) -> int { 1 }\n}",
             "takes no parameters",
         ),
         (
-            "use ecs::{behaviour, on}\n\n@behaviour\nstruct B { }\n\nimpl B { @reload(sometimes) @on(run) coro run(var self) { }\n}",
+            "use ecs::{@behaviour, @on}\n\n@behaviour\nstruct B { }\n\nimpl B { @reload(sometimes) @on(run) coro run(var self) { }\n}",
             "`@reload` takes",
         ),
     ] {
@@ -423,7 +423,7 @@ fn behaviour_coroutines_are_listed_with_their_reload_policy() {
         assert!(text.contains("E0227") && text.contains(what), "{text}");
     }
     // a hook that starts a race is the same mistake as one that waits
-    let src = "use ecs::{behaviour, on}\n\n@behaviour\nstruct B { var n: int = 0 }\n\nimpl B {\n @on(update) fn update(var self, dt: float) { race { { self.n += 1 } } }\n}";
+    let src = "use ecs::{@behaviour, @on}\n\n@behaviour\nstruct B { var n: int = 0 }\n\nimpl B {\n @on(update) fn update(var self, dt: float) { race { { self.n += 1 } } }\n}";
     let e = compile_with_interface(src, iface, &[]).unwrap_err();
     let text = gobo_core::render_diagnostics("t.gobo", src, &e);
     assert!(
@@ -435,7 +435,7 @@ fn behaviour_coroutines_are_listed_with_their_reload_policy() {
 #[test]
 fn the_type_table_lists_coroutines_with_their_policy() {
     let iface = "@component struct Transform { translation: Vec3, rotation: Quat, scale: Vec3 }\n";
-    let src = "use ecs::{behaviour, on}\nuse time::wait\n\n@behaviour\nstruct B {\n var n: int = 0\n}\n\nimpl B {\n @on(run) coro run(var self) { wait(1.0) }\n @reload(abort) coro helper() { self.n += 1 }\n}";
+    let src = "use ecs::{@behaviour, @on}\nuse time::wait\n\n@behaviour\nstruct B {\n var n: int = 0\n}\n\nimpl B {\n @on(run) coro run(var self) { wait(1.0) }\n @reload(abort) coro helper() { self.n += 1 }\n}";
     let t = gobo_core::schema::type_table("t", src, &[]);
     // (the table needs the interface for `requires`; this one needs none)
     let t = t.unwrap_or_else(|_| panic!("{iface}"));

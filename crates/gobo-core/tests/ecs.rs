@@ -9,7 +9,7 @@ const IFACE: &str = "\
 ";
 
 const DOOR: &str = r#"use math
-use ecs::{query, removed, component, event, system, behaviour, on}
+use ecs::{query, removed, @component, @event, @system, @behaviour, @on}
 @component struct Health { max: float = 100.0, current: float = 100.0 }
 @component struct Regen { per_second: float = 2.0 }
 @component struct Dead { }
@@ -128,7 +128,7 @@ fn the_table_describes_behaviours_hooks_systems_and_queries() {
 #[test]
 fn a_behaviour_hook_runs_in_bulk_on_a_flat_instance() {
     let src = r#"
-use ecs::{behaviour, on}
+use ecs::{@behaviour, @on}
 @behaviour
 struct Counter {
     export step: int = 2
@@ -180,7 +180,7 @@ impl Counter {
 
 #[test]
 fn self_entity_pos_needs_transform_and_says_how_to_fix_it() {
-    let src = "use ecs::{behaviour, on}\n\n@behaviour\nstruct B { }\n\nimpl B { @on(update) fn update(var self, dt: float) { self.entity.pos = Vec3(0.0, 0.0, 0.0) }\n}";
+    let src = "use ecs::{@behaviour, @on}\n\n@behaviour\nstruct B { }\n\nimpl B { @on(update) fn update(var self, dt: float) { self.entity.pos = Vec3(0.0, 0.0, 0.0) }\n}";
     has_error(src, "E0221", "needs the entity's `Transform`");
     has_error(
         &src.replace("self.entity.pos", "self.transform.translation"),
@@ -206,27 +206,27 @@ fn self_entity_pos_needs_transform_and_says_how_to_fix_it() {
 #[test]
 fn hook_signatures_and_names_are_checked() {
     has_error(
-        "use ecs::{behaviour, on}\n\n@behaviour\nstruct B { }\n\nimpl B { @on(update) fn update(var self) { }\n}",
+        "use ecs::{@behaviour, @on}\n\n@behaviour\nstruct B { }\n\nimpl B { @on(update) fn update(var self) { }\n}",
         "E0225",
         "dt: float",
     );
     has_error(
-        "use ecs::{behaviour, on}\n\n@behaviour\nstruct B { }\n\nimpl B { @on(jump) fn jump(var self) { }\n}",
+        "use ecs::{@behaviour, @on}\n\n@behaviour\nstruct B { }\n\nimpl B { @on(jump) fn jump(var self) { }\n}",
         "E0225",
         "not a behaviour hook",
     );
     has_error(
-        "use ecs::{behaviour, on}\n\n@behaviour\nstruct B { }\n\nimpl B { @on(event) fn event(var self, e: Nope) { }\n}",
+        "use ecs::{@behaviour, @on}\n\n@behaviour\nstruct B { }\n\nimpl B { @on(event) fn event(var self, e: Nope) { }\n}",
         "E0225",
         "takes one event value",
     );
     has_error(
-        "use ecs::{behaviour, on}\n\n@behaviour\nstruct B { }\n\nimpl B { @on(start) fn start(var self) { }\n @on(start) fn start(var self) { }\n}",
+        "use ecs::{@behaviour, @on}\n\n@behaviour\nstruct B { }\n\nimpl B { @on(start) fn start(var self) { }\n @on(start) fn start(var self) { }\n}",
         "E0225",
         "declared twice",
     );
     has_error(
-        "use ecs::behaviour\n\n@behaviour(requires: [Nope])\nstruct B { }",
+        "use ecs::@behaviour\n\n@behaviour(requires: [Nope])\nstruct B { }",
         "E0220",
         "not a component",
     );
@@ -236,14 +236,14 @@ fn hook_signatures_and_names_are_checked() {
 fn state_must_be_plain_data() {
     // a behaviour may hold strings and lists (the host keeps them, `.44`); a payload enum or a
     // struct with a heap field is still not flat
-    assert!(compile("use ecs::behaviour\n\n@behaviour\nstruct B { export name: string = \"x\"\n var xs: [int] = [] }").is_ok());
+    assert!(compile("use ecs::@behaviour\n\n@behaviour\nstruct B { export name: string = \"x\"\n var xs: [int] = [] }").is_ok());
     has_error(
-        "use ecs::behaviour\n\nenum Mood { Idle, Chasing(target: Entity) }\n@behaviour\nstruct B { var m: Mood = Mood::Idle }",
+        "use ecs::@behaviour\n\nenum Mood { Idle, Chasing(target: Entity) }\n@behaviour\nstruct B { var m: Mood = Mood::Idle }",
         "E0226",
         "must be plain data",
     );
     has_error(
-        "use ecs::component\n\n@component struct C { names: [string] }",
+        "use ecs::@component\n\n@component struct C { names: [string] }",
         "E0226",
         "component `C` must be plain data",
     );
@@ -251,7 +251,7 @@ fn state_must_be_plain_data() {
 
 #[test]
 fn query_diagnostics() {
-    let head = "use ecs::{component, system, query, res, insert_res, spawn, send}\n\n@component struct A { x: float = 0.0 }\n@component struct B { y: float = 0.0 }\n";
+    let head = "use ecs::{@component, @system, query, res, insert_res, spawn, send}\n\n@component struct A { x: float = 0.0 }\n@component struct B { y: float = 0.0 }\n";
     has_error(
         &format!("{head}@system fn s() {{ for (a, b) in query<A>() {{ }} }}"),
         "E0224",
@@ -282,7 +282,7 @@ fn query_diagnostics() {
 #[test]
 fn bare_fields_are_shadowed_by_locals_and_parameters() {
     let src = r#"
-use ecs::{behaviour, on}
+use ecs::{@behaviour, @on}
 @behaviour
 struct B {
     var x: int = 1
@@ -381,7 +381,7 @@ fn the_type_table_lists_behaviours_and_writes_their_exports_sparsely() {
 #[test]
 fn timer_follows_bevys_semantics() {
     let src = r#"
-use ecs::{behaviour, on}
+use ecs::{@behaviour, @on}
 @behaviour
 struct Pulse {
     var cooldown: Timer = Timer { duration: 0.5, repeating: true }
@@ -429,7 +429,7 @@ impl Pulse {
 
 #[test]
 fn write_access_is_spelled_mut_and_a_copy_is_never_silently_dropped() {
-    let head = "use ecs::{component, resource, system, query, res, insert_res}\nuse time::wait\n\n@component struct A { x: float = 0.0 }\n@resource struct G { n: int = 0 }\n";
+    let head = "use ecs::{@component, @resource, @system, query, res, insert_res}\nuse time::wait\n\n@component struct A { x: float = 0.0 }\n@resource struct G { n: int = 0 }\n";
     // ok: a mut resource binding, a mut query item without `var`, a mut get
     compile(&format!(
         "{head}@system fn s() {{ var g = res<mut G>()\n g.n += 1\n for a in query<mut A>() {{ a.x += 1.0 }}\n for e in query<Entity>() {{ if let Some(a) = e.get<mut A>() {{ a.x = 2.0 }} }} }}"
@@ -468,7 +468,7 @@ fn write_access_is_spelled_mut_and_a_copy_is_never_silently_dropped() {
 
 #[test]
 fn inside_a_behaviour_only_self_names_a_field() {
-    let src = "use ecs::{behaviour, on}\n\n@behaviour\nstruct B { var n: int = 0 }\n\nimpl B {\n    @on(update) fn update(var self, dt: float) { n += 1\n tick() }\n    fn tick(var self) { }\n}";
+    let src = "use ecs::{@behaviour, @on}\n\n@behaviour\nstruct B { var n: int = 0 }\n\nimpl B {\n    @on(update) fn update(var self, dt: float) { n += 1\n tick() }\n    fn tick(var self) { }\n}";
     let es = errors(src);
     let msgs: Vec<_> = es.iter().map(|(c, m)| (c.as_str(), m.as_str())).collect();
     assert!(

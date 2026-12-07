@@ -115,15 +115,18 @@ pub fn lower(tree: &SyntaxTree, diags: &mut Vec<Diagnostic>, interface: bool) ->
                 let mut names = Vec::new();
                 let mut in_braces = false;
                 let mut glob = false;
+                let mut at = false;
                 for t in &toks {
                     match t.kind() {
                         K::LBrace => in_braces = true,
                         K::Star => glob = true,
+                        K::At => at = true,
                         K::Ident => {
                             let id = Ident {
-                                name: t.text().to_string(),
+                                name: format!("{}{}", if at { "@" } else { "" }, t.text()),
                                 span: t.span(),
                             };
+                            at = false;
                             if in_braces {
                                 names.push(id);
                             } else {

@@ -60,7 +60,7 @@ fn app_with_rust_types() -> App {
 }
 
 const SPAWNER: &str = r#"
-use ecs::{query, res, insert_res, spawn, component, resource, system}
+use ecs::{query, res, insert_res, spawn, @component, @resource, @system}
 @component struct Bullet { vy: float = 1.0, hostile: bool = false }
 @resource struct Wave { n: int = 0, last: Entity? = none }
 
@@ -113,7 +113,7 @@ fn despawn_waits_for_the_end_of_the_stage() {
     load(
         &mut app,
         r#"use log
-use ecs::{query, component, system}
+use ecs::{query, @component, @system}
 @component struct Mark { n: int = 0 }
 @system(Update) fn a() {
     for (e, m) in query<Entity, mut Mark>() {
@@ -140,7 +140,7 @@ fn insert_remove_and_optional_get() {
     load(
         &mut app,
         r#"use log
-use ecs::{query, component, system}
+use ecs::{query, @component, @system}
 @component struct Tag { }
 @system(Update) fn t() {
     for (e, hp) in query<Entity, Hp>() {
@@ -165,7 +165,7 @@ fn insert_res_takes_variables_and_update_syntax() {
     load(
         &mut app,
         r#"
-use ecs::{res, insert_res, resource, system}
+use ecs::{res, insert_res, @resource, @system}
 @resource struct Game { score: int = 0, lives: int = 3, speed: float = 1.0 }
 fn bumped(g: Game, by: int) -> Game { Game { score: g.score + by, ..g } }
 
@@ -191,7 +191,7 @@ fn bumped(g: Game, by: int) -> Game { Game { score: g.score + by, ..g } }
 fn a_wrong_value_for_insert_res_says_what_it_wanted() {
     let mut app = app();
     let r = app.world_mut().gobo_load(
-        "use ecs::{insert_res, resource, system}\n\n@resource struct G { n: int = 0 }\nstruct P { x: float }\n@system(Update) fn s() {\n    let p = P { x: 1.0 }\n    insert_res(p)\n}\n",
+        "use ecs::{insert_res, @resource, @system}\n\n@resource struct G { n: int = 0 }\nstruct P { x: float }\n@system(Update) fn s() {\n    let p = P { x: 1.0 }\n    insert_res(p)\n}\n",
     );
     let why = r.rejected.expect("must be rejected");
     assert!(
@@ -202,7 +202,7 @@ fn a_wrong_value_for_insert_res_says_what_it_wanted() {
 }
 
 const BURSTS: &str = r#"
-use ecs::{send, behaviour, on}
+use ecs::{send, @behaviour, @on}
 @behaviour
 struct Boom {
     var heard: int = 0
@@ -245,7 +245,7 @@ fn a_script_spawns_an_entity_with_a_behaviour() {
     load(
         &mut app,
         r#"
-use ecs::{spawn, behaviour, on}
+use ecs::{spawn, @behaviour, @on}
 @behaviour
 struct Pulse {
     var ticks: int = 0
@@ -281,7 +281,7 @@ fn a_changed_export_default_reaches_the_instances_that_still_hold_the_old_one() 
     let mut app = app();
     let v1 = |gap: &str, label: &str| {
         format!(
-            "use ecs::{{behaviour, on}}\n\n@behaviour\nstruct Gun {{\n    export gap: float = {gap}\n    export shots: int = 3\n    export tags: [int] = {label}\n    var n: int = 0\n}}\n\nimpl Gun {{\n    @on(update) fn update(var self, dt: float) {{ self.n += 1 }}\n}}\n"
+            "use ecs::{{@behaviour, @on}}\n\n@behaviour\nstruct Gun {{\n    export gap: float = {gap}\n    export shots: int = 3\n    export tags: [int] = {label}\n    var n: int = 0\n}}\n\nimpl Gun {{\n    @on(update) fn update(var self, dt: float) {{ self.n += 1 }}\n}}\n"
         )
     };
     load(&mut app, &v1("0.5", "[1]"));
@@ -331,7 +331,7 @@ fn mut_bindings_write_back_after_each_change() {
     load(
         &mut app,
         r#"
-use ecs::{res, resource, system, query, spawn}
+use ecs::{res, @resource, @system, query, spawn}
 
 @resource struct Game { score: int = 0 }
 

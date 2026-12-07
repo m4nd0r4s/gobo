@@ -108,8 +108,8 @@ fn a_local_variable_shadows_an_import() {
 
 #[test]
 fn unknown_type_hints_the_import() {
-    let a = "use ecs::component\n\n@component struct Bullet { vx: float }";
-    let b = "use ecs::{query, system}\n\n@system fn s() { for (b) in query<mut Bullet>() { b.vx = 1.0 } }";
+    let a = "use ecs::@component\n\n@component struct Bullet { vx: float }";
+    let b = "use ecs::{query, @system}\n\n@system fn s() { for (b) in query<mut Bullet>() { b.vx = 1.0 } }";
     let e = errors(&[("bullets", a), ("player", b)]);
     assert!(e.contains("declared in module `bullets`"), "{e}");
     assert!(e.contains("use bullets::Bullet"), "{e}");
@@ -157,7 +157,7 @@ fn lerp2(a: float, b: float) -> float
 #[test]
 fn ecs_names_are_module_qualified_and_resolve_across_files() {
     let bullets = r#"
-use ecs::{component, resource, event}
+use ecs::{@component, @resource, @event}
 @component struct Bullet { vx: float = 1.0 }
 @event struct Hit { damage: float }
 @resource struct Score { points: int = 0 }
@@ -166,7 +166,7 @@ fn speed() -> float { 3.0 }
     let player = r#"
 use bullets::{Bullet, Hit, Score}
 use math::lerp2
-use ecs::{query, removed, res, system, behaviour, on}
+use ecs::{query, removed, res, @system, @behaviour, @on}
 
 
 @system(Update, after: [bullets_move]) fn bullets_move(dt: float) {
@@ -224,10 +224,10 @@ impl Shooter {
 
 #[test]
 fn behaviours_with_coroutines_across_files() {
-    let a = "use ecs::component\n\n@component struct Mood { n: int = 0 }\nenum State { Idle, Run }\nfn pick(n: int) -> State { if n > 1 { State::Run } else { State::Idle } }";
+    let a = "use ecs::@component\n\n@component struct Mood { n: int = 0 }\nenum State { Idle, Run }\nfn pick(n: int) -> State { if n > 1 { State::Run } else { State::Idle } }";
     let b = r#"
 use a::{Mood, State, pick}
-use ecs::{behaviour, on}
+use ecs::{@behaviour, @on}
 use time::wait
 @behaviour(requires: [Transform])
 struct Walker {

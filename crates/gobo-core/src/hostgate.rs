@@ -128,10 +128,12 @@ pub fn scan(parsed: &Parsed) -> Scan {
                             set.insert("*".into());
                         }
                         for n in &u.names {
-                            if m.item_names().any(|i| i == n.name) {
-                                set.insert(n.name.clone());
+                            // an attribute is imported with its `@`
+                            let bare = n.name.trim_start_matches('@');
+                            if m.item_names().any(|i| i == bare) {
+                                set.insert(bare.to_string());
                             } else {
-                                sc.bad_imports.push((m, n.name.clone(), n.span));
+                                sc.bad_imports.push((m, bare.to_string(), n.span));
                             }
                         }
                     }
@@ -325,10 +327,10 @@ pub fn check(parsed: &Parsed, src: &str) -> Vec<Diagnostic> {
         .with_help(format!(
             "add `use {}::{}` at the top of the file",
             u.module.name,
-            parent_of(u)
+            import_name(u)
         ));
         if first {
-            let line = format!("use {}::{}", u.module.name, parent_of(u));
+            let line = format!("use {}::{}", u.module.name, import_name(u));
             let (at, text) = use_edit(src, sc.uses_end, &line);
             d.fixes.push(Fix {
                 title: format!("Add `{line}`"),
@@ -346,4 +348,13 @@ fn parent_of(u: &Use) -> &'static str {
         .attribute(u.name)
         .and_then(|a| a.companion_of)
         .unwrap_or(u.name)
+}
+
+/// What a `use` lists for this use: an attribute with its `@`.
+pub fn import_name(u: &Use) -> String {
+    if u.attr {
+        format!("@{}", parent_of(u))
+    } else {
+        parent_of(u).to_string()
+    }
 }

@@ -15,7 +15,7 @@ fn lerp2(a: float, b: float) -> float
 ";
 
 const BULLETS: &str = "\
-use ecs::component
+use ecs::@component
 /// A bullet in flight.
 @component struct Bullet { vx: float = 60.0 }
 enum Kind { Slow, Fast }
@@ -25,7 +25,7 @@ fn speed_boost() -> float { 2.0 }
 const PLAYER: &str = "\
 use bullets::{Bullet, Kind, speed_boost}
 use math::lerp2
-use ecs::{system, query}
+use ecs::{@system, query}
 
 @system fn fly(dt: float) {
     for (b, t) in query<mut Bullet, mut Transform>() {

@@ -1,5 +1,5 @@
 use math
-use ecs::{query, removed, send, component, message, event, system, behaviour, on}
+use ecs::{query, removed, send, @component, @message, @event, @system, @behaviour, @on}
 // L2 syntax: loops and destructuring (gobo-i2v.35).
 fn next(i: int) -> int? { if i < 5 { Some(i * 10) } else { none } }
 

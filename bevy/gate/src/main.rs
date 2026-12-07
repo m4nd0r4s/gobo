@@ -114,7 +114,7 @@ fn ent(e: i64) -> Entity {
 // ---- Gobo ---------------------------------------------------------------------------------------
 
 const GOBO_MOVE: &str = r#"
-use ecs::{behaviour, on}
+use ecs::{@behaviour, @on}
 @behaviour(requires: [Transform])
 struct Mover {
     export speed: float = 2.0
@@ -125,7 +125,7 @@ impl Mover {
 }
 "#;
 const GOBO_HOSTCALLS: &str = r#"
-use ecs::{behaviour, on}
+use ecs::{@behaviour, @on}
 @behaviour
 struct HostMover {
     export speed: float = 2.0
@@ -136,7 +136,7 @@ impl HostMover {
 }
 "#;
 const GOBO_PURE: &str = r#"
-use ecs::{behaviour, on}
+use ecs::{@behaviour, @on}
 @behaviour
 struct Ticker {
     export speed: float = 2.0
@@ -153,13 +153,13 @@ impl Ticker {
 }
 "#;
 const GOBO_MOVE_SYSTEM: &str = r#"
-use ecs::{query, system}
+use ecs::{query, @system}
 @system fn move_all(dt: float) {
     for t in query<mut Transform>() { t.translation = t.translation + Vec3(2.0 * dt, 0.0, 0.0) }
 }
 "#;
 const GOBO_REGEN: &str = r#"
-use ecs::{query, system}
+use ecs::{query, @system}
 @system fn regen(dt: float) {
     for (hp, r) in query<mut Hp, Regen>() { hp.cur = min(hp.max, hp.cur + r.per_second * dt) }
 }
@@ -776,7 +776,7 @@ fn reload_of(types: usize) {
 
 fn ergonomics() {
     println!("\n### Errors at load (a script with `let n: int = \"no\"` and a misspelled field)\n");
-    let gobo_src = "use ecs::{behaviour, on}\n\n@behaviour\nstruct B { var hp: int = 0 }\n\nimpl B {\n @on(update) fn update(var self, dt: float) { let n: int = \"no\"\n hpp += 1 }\n}";
+    let gobo_src = "use ecs::{@behaviour, @on}\n\n@behaviour\nstruct B { var hp: int = 0 }\n\nimpl B {\n @on(update) fn update(var self, dt: float) { let n: int = \"no\"\n hpp += 1 }\n}";
     let mut app = base_app();
     let r = app.world_mut().gobo_load(gobo_src);
     let n_errors = r
@@ -824,7 +824,7 @@ fn ergonomics() {
     );
     println!("\n### Details-panel introspection without running code\n");
     let mut app = base_app();
-    app.world_mut().gobo_load("use ecs::behaviour\n\n@behaviour\nstruct Door {\n  @group(\"Motion\") @range(0, 180) @unit(\"deg\") @tooltip(\"How far the leaf swings\") export open_angle: float = 90.0\n  export locked: bool = false\n  var openness: float = 0.0\n}");
+    app.world_mut().gobo_load("use ecs::@behaviour\n\n@behaviour\nstruct Door {\n  @group(\"Motion\") @range(0, 180) @unit(\"deg\") @tooltip(\"How far the leaf swings\") export open_angle: float = 90.0\n  export locked: bool = false\n  var openness: float = 0.0\n}");
     let t = app
         .world()
         .resource::<GoboRuntime>()
@@ -970,7 +970,7 @@ fn luau_columns() {
 // ---- B2: coroutines -----------------------------------------------------------------------------
 
 const B2_HOPPER: &str = r#"
-use ecs::{behaviour, on}
+use ecs::{@behaviour, @on}
 use time::yield_frame
 @behaviour
 struct Hopper { var n: int = 0 }
@@ -980,7 +980,7 @@ impl Hopper {
 }
 "#;
 const B2_SLEEPER: &str = r#"
-use ecs::{behaviour, on}
+use ecs::{@behaviour, @on}
 use time::wait
 @behaviour
 struct Sleeper { var n: int = 0 }
@@ -991,7 +991,7 @@ impl Sleeper {
 "#;
 /// Seven tasks per actor: the root, a race of (an all of (a race of two waits, a wait), a wait).
 const B2_ACTOR: &str = r#"
-use ecs::{behaviour, on}
+use ecs::{@behaviour, @on}
 use time::wait
 @behaviour
 struct Actor { var n: int = 0

@@ -41,7 +41,7 @@ fn spawn(app: &mut App, b: &str) -> Entity {
 }
 
 const METRONOME: &str = r#"
-use ecs::{send, message, behaviour, on}
+use ecs::{send, @message, @behaviour, @on}
 use time::wait
 @message struct Beat { n: int }
 @behaviour
@@ -79,7 +79,7 @@ fn a_run_coroutine_starts_after_start_and_waits_in_game_time() {
 #[test]
 fn tasks_resume_after_every_update_hook_so_they_see_this_frames_state() {
     let src = r#"
-use ecs::{behaviour, on}
+use ecs::{@behaviour, @on}
 use time::yield_frame
 @behaviour
 struct Probe {
@@ -150,7 +150,7 @@ fn a_wait_inside_a_hook_does_not_compile() {
     let mut app = app();
     let r = app
         .world_mut()
-        .gobo_load("use ecs::{behaviour, on}\nuse time::wait\n\n@behaviour\nstruct B { var n: int = 0 }\n\nimpl B {\n @on(update) fn update(var self, dt: float) { wait(1.0)\n self.n += 1 }\n}");
+        .gobo_load("use ecs::{@behaviour, @on}\nuse time::wait\n\n@behaviour\nstruct B { var n: int = 0 }\n\nimpl B {\n @on(update) fn update(var self, dt: float) { wait(1.0)\n self.n += 1 }\n}");
     let why = r.rejected.expect("rejected");
     assert!(
         why.contains("E0230") && why.contains("`on update` cannot wait"),
@@ -159,7 +159,7 @@ fn a_wait_inside_a_hook_does_not_compile() {
     assert!(why.contains("coro run()"), "{why}");
     // calling a coroutine from a hook is the same mistake
     let r = app.world_mut().gobo_load(
-        "use ecs::{behaviour, on}\nuse time::wait\n\n@behaviour\nstruct B { var n: int = 0 }\n\nimpl B {\n @on(start) fn start(var self) { self.pause() }\n coro pause() { wait(1.0) }\n}",
+        "use ecs::{@behaviour, @on}\nuse time::wait\n\n@behaviour\nstruct B { var n: int = 0 }\n\nimpl B {\n @on(start) fn start(var self) { self.pause() }\n coro pause() { wait(1.0) }\n}",
     );
     let why = r.rejected.expect("rejected");
     assert!(
@@ -172,7 +172,7 @@ fn a_wait_inside_a_hook_does_not_compile() {
 fn race_and_all_run_on_the_live_instance() {
     // the branches read and write the behaviour's own state while hooks change it too
     let src = r#"
-use ecs::{behaviour, on}
+use ecs::{@behaviour, @on}
 use time::{wait, wait_until}
 @behaviour
 struct Guard {
@@ -213,7 +213,7 @@ impl Guard {
 #[test]
 fn a_trap_in_a_coroutine_faults_only_its_behaviour() {
     let src = r#"
-use ecs::{behaviour, on}
+use ecs::{@behaviour, @on}
 use time::wait
 @behaviour
 struct Bad {
@@ -257,7 +257,7 @@ impl Good {
 
 #[test]
 fn the_debugger_sees_where_every_task_waits() {
-    let src = "use ecs::{behaviour, on}\nuse time::wait\n\n@behaviour\nstruct Guard {\n    var n: int = 0\n}\n\nimpl Guard {\n    @on(run) coro run(var self) {\n        self.patrol()\n    }\n    coro patrol() {\n        loop {\n            wait(1.0)\n            self.n += 1\n        }\n    }\n}\n";
+    let src = "use ecs::{@behaviour, @on}\nuse time::wait\n\n@behaviour\nstruct Guard {\n    var n: int = 0\n}\n\nimpl Guard {\n    @on(run) coro run(var self) {\n        self.patrol()\n    }\n    coro patrol() {\n        loop {\n            wait(1.0)\n            self.n += 1\n        }\n    }\n}\n";
     let mut app = app();
     load(&mut app, src);
     let e = spawn(&mut app, "Guard");
@@ -273,7 +273,7 @@ fn the_debugger_sees_where_every_task_waits() {
 }
 
 const SPIN_V1: &str = r#"
-use ecs::{behaviour, on}
+use ecs::{@behaviour, @on}
 use time::wait
 @behaviour
 struct Spin {
@@ -380,7 +380,7 @@ fn finish_is_aborted_when_the_behaviour_changes_shape() {
 #[test]
 fn tween_moves_a_place_and_lands_exactly() {
     let src = r#"
-use ecs::{behaviour, on}
+use ecs::{@behaviour, @on}
 use time::tween
 @behaviour(requires: [Transform])
 struct Slider {
@@ -417,7 +417,7 @@ impl Slider {
 #[test]
 fn scripts_read_other_entities_and_resources() {
     let src = r#"
-use ecs::{res, insert_res, component, resource, behaviour, on}
+use ecs::{res, insert_res, @component, @resource, @behaviour, @on}
 @component struct Health { current: float = 10.0 }
 @resource struct Score { points: int = 5 }
 @behaviour
@@ -490,7 +490,7 @@ impl Watcher {
     // asking for something that is not a component is a compile error (an unknown name is said to
     // be an unknown type, L4d)
     let r = app.world_mut().gobo_load(
-        "use ecs::{behaviour, on}\n\n@behaviour\nstruct B { var e: Entity\n var ok: bool = false }\n\nimpl B {\n @on(update) fn update(var self, dt: float) { self.ok = self.e.has<Nope>() }\n}",
+        "use ecs::{@behaviour, @on}\n\n@behaviour\nstruct B { var e: Entity\n var ok: bool = false }\n\nimpl B {\n @on(update) fn update(var self, dt: float) { self.ok = self.e.has<Nope>() }\n}",
     );
     assert!(r.rejected.unwrap().contains("cannot find type `Nope`"));
 }
@@ -499,7 +499,7 @@ impl Watcher {
 fn string_and_list_fields_live_in_behaviours() {
     // reference-counted fields (bead .44) are values the host keeps per instance
     let src = r#"
-use ecs::{behaviour, on}
+use ecs::{@behaviour, @on}
 use time::wait
 @behaviour(requires: [Transform])
 struct Guard {

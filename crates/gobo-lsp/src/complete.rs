@@ -317,7 +317,7 @@ pub fn complete(ws: &Workspace, doc: &Document, offset: u32) -> Json {
                     let (sp, text) = gobo_core::hostgate::use_edit(
                         text,
                         sc.uses_end,
-                        &format!("use {}::{parent}", m.name),
+                        &format!("use {}::@{parent}", m.name),
                     );
                     let edit = obj([("range", range_json(doc, sp)), ("newText", text.into())]);
                     it.add_import(at.name, kind::PROPERTY, &detail, &doc_text, "2", edit);
@@ -420,7 +420,7 @@ pub fn complete(ws: &Workspace, doc: &Document, offset: u32) -> Json {
             }
             for at in m.attrs.iter().filter(|a| a.companion_of.is_none()) {
                 it.add(
-                    at.name,
+                    &format!("@{}", at.name),
                     kind::PROPERTY,
                     &format!("@{}", at.name),
                     &format!("`{}`\n\n{}", at.usage, at.doc),

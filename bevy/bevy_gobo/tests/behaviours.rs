@@ -23,7 +23,7 @@ fn frames(app: &mut App, n: usize) {
 }
 
 const DOOR: &str = r#"use math
-use ecs::{event, behaviour, on}
+use ecs::{@event, @behaviour, @on}
 @event struct Interacted { by: Entity }
 
 /// A hinged door.

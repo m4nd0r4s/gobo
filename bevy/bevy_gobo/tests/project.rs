@@ -30,7 +30,7 @@ fn write(d: &std::path::Path, rel: &str, text: &str) {
 }
 
 const BULLETS: &str = r#"
-use ecs::{component, resource, event}
+use ecs::{@component, @resource, @event}
 @component struct Bullet { vx: float = 60.0, x: float = 0.0 }
 @resource struct Score { points: int = 0 }
 @event struct Scored { n: int }
@@ -39,7 +39,7 @@ fn speed_boost() -> float { 2.0 }
 
 const PLAYER: &str = r#"
 use bullets::{Bullet, Score}
-use ecs::{query, res, system, behaviour, on}
+use ecs::{query, res, @system, @behaviour, @on}
 
 @system(Update) fn fly(dt: float) {
     for b in query<mut Bullet>() {

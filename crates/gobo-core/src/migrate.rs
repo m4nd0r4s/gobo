@@ -287,7 +287,17 @@ pub fn l4f_edits(parsed: &Parsed, src: &str) -> Vec<(Span, String)> {
         let Some(names) = need.get(m.name) else {
             continue;
         };
-        let ordered: Vec<&str> = m.item_names().filter(|n| names.contains(n)).collect();
+        let ordered: Vec<String> = m
+            .item_names()
+            .filter(|n| names.contains(n))
+            .map(|n| {
+                if m.attribute(n).is_some_and(|a| a.companion_of.is_none()) {
+                    format!("@{n}")
+                } else {
+                    n.to_string()
+                }
+            })
+            .collect();
         match ordered.len() {
             0 => {}
             1 => lines.push(format!("use {}::{}", m.name, ordered[0])),
@@ -340,5 +350,5 @@ pub fn migrate_l4f(src: &str) -> String {
 /// The current form of a script: [`crate::migrate4g::migrate_l4g`] (it renames what the L4f step
 /// would import), then [`migrate_l4f`].
 pub fn migrate(src: &str) -> String {
-    migrate_l4f(&crate::migrate4g::migrate_l4g(src))
+    crate::migrate4g::migrate_l4g(&migrate_l4f(&crate::migrate4g::migrate_l4g(src)))
 }

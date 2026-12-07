@@ -859,6 +859,7 @@ impl<'a> Parser<'a> {
                 self.bump();
                 while !self.at(K::RBrace) && !self.at_eof() {
                     let before = self.pos;
+                    self.eat(K::At); // an attribute is imported with its `@`: `use ecs::{@system}`
                     self.expect(K::Ident, "a name");
                     if !self.eat(K::Comma) || self.pos == before {
                         break;
@@ -867,6 +868,7 @@ impl<'a> Parser<'a> {
                 self.expect(K::RBrace, "`}`");
                 break;
             }
+            self.eat(K::At);
             self.expect(K::Ident, "a name");
         }
     }

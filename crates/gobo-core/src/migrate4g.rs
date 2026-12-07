@@ -81,6 +81,7 @@ pub fn findings_with(parsed: &Parsed, src: &str, with_bare: bool) -> Vec<Finding
     res_mut(root, src, &mut out);
     query_var(root, &mut out);
     use_set_res(root, &mut out);
+    use_attrs(root, &mut out);
     use_dropped(root, src, &mut out);
     let declared = declared_fns(parsed);
     free_calls(root, src, &declared, &mut out);
@@ -281,6 +282,42 @@ fn use_dropped(root: Node<'_>, src: &str, out: &mut Vec<Finding>) {
             help: "write `e.insert(c)`, `e.remove<C>()` and `e.trigger(ev)`".into(),
             edits: vec![edit],
         });
+    });
+}
+
+/// Attributes are imported with their `@`: `use ecs::{system}` is `use ecs::{@system}`.
+fn use_attrs(root: Node<'_>, out: &mut Vec<Finding>) {
+    walk(root, &mut |n| {
+        if n.kind() != K::UseDecl {
+            return;
+        }
+        let toks: Vec<Node<'_>> = n
+            .child_tokens()
+            .filter(|t| !t.kind().is_trivia() && t.kind() != K::UseKw)
+            .collect();
+        let Some(first) = toks.first() else { return };
+        let Some(module) = crate::hostmod::module(first.text()) else {
+            return;
+        };
+        for (i, t) in toks.iter().enumerate().skip(1) {
+            if t.kind() == K::Ident
+                && toks[i - 1].kind() != K::At
+                && module
+                    .attribute(t.text())
+                    .is_some_and(|a| a.companion_of.is_none())
+            {
+                out.push(Finding {
+                    span: t.span(),
+                    msg: format!(
+                        "an attribute is imported with its `@`: `use {}::@{}`",
+                        module.name,
+                        t.text()
+                    ),
+                    help: "write `@` before the name of an attribute in a `use` list".into(),
+                    edits: vec![(Span::new(t.span().start, t.span().start), "@".into())],
+                });
+            }
+        }
     });
 }
 

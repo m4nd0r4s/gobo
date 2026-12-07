@@ -21,7 +21,7 @@ fn f(v: &Value, n: &str) -> f64 {
 }
 
 const V1: &str = r#"
-use ecs::{behaviour, on}
+use ecs::{@behaviour, @on}
 @behaviour
 struct Door {
     @range(0, 180) export open_angle: float = 90.0
@@ -42,7 +42,7 @@ impl Door {
 /// Renames `open_angle` (with `@was`), widens `hits` to float, drops `scratch`, adds `speed`
 /// and `on reload`.
 const V2: &str = r#"
-use ecs::{behaviour, on}
+use ecs::{@behaviour, @on}
 @behaviour
 struct Door {
     @was("open_angle") @range(0, 180) export angle: float = 45.0
@@ -141,7 +141,7 @@ fn a_reload_with_an_error_changes_nothing() {
     frames(&mut app, 3);
     let rep = app
         .world_mut()
-        .gobo_load("use ecs::behaviour\n\n@behaviour\nstruct Door { var x: int = \"no\" }");
+        .gobo_load("use ecs::@behaviour\n\n@behaviour\nstruct Door { var x: int = \"no\" }");
     let why = rep.rejected.expect("rejected");
     assert!(why.contains("error"), "{why}");
     frames(&mut app, 3);
@@ -164,7 +164,7 @@ fn layout_breaking_changes_are_rejected_with_an_explanation() {
     let mut app = app();
     assert!(
         app.world_mut()
-            .gobo_load("use ecs::{component, behaviour}\n\n@component struct Health { hp: float = 1.0 }\n@behaviour\nstruct B { var x: int = 0 }")
+            .gobo_load("use ecs::{@component, @behaviour}\n\n@component struct Health { hp: float = 1.0 }\n@behaviour\nstruct B { var x: int = 0 }")
             .rejected
             .is_none()
     );
@@ -175,7 +175,7 @@ fn layout_breaking_changes_are_rejected_with_an_explanation() {
     // a behaviour that becomes a component
     let r = app
         .world_mut()
-        .gobo_load("use ecs::component\n\n@component struct Health { hp: float = 1.0 }\n@component struct B { x: int = 0 }");
+        .gobo_load("use ecs::@component\n\n@component struct Health { hp: float = 1.0 }\n@component struct B { x: int = 0 }");
     assert!(
         r.rejected
             .unwrap()
@@ -183,7 +183,7 @@ fn layout_breaking_changes_are_rejected_with_an_explanation() {
     );
     // a component whose layout changes under a live entity
     let r = app.world_mut().gobo_load(
-        "use ecs::{component, behaviour}\n\n@component struct Health { hp: float = 1.0, max: float = 2.0 }\n@behaviour\nstruct B { var x: int = 0 }",
+        "use ecs::{@component, @behaviour}\n\n@component struct Health { hp: float = 1.0, max: float = 2.0 }\n@behaviour\nstruct B { var x: int = 0 }",
     );
     let why = r.rejected.unwrap();
     assert!(
@@ -204,7 +204,7 @@ fn layout_breaking_changes_are_rejected_with_an_explanation() {
 #[test]
 fn a_reload_gives_a_faulted_behaviour_another_chance() {
     let mut app = app();
-    let bad = "use ecs::{behaviour, on}\n\n@behaviour\nstruct B { var n: int = 0 }\n\nimpl B {\n @on(update) fn update(var self, dt: float) { self.n += 1\n let xs = [1]\n let z = xs[3] }\n}";
+    let bad = "use ecs::{@behaviour, @on}\n\n@behaviour\nstruct B { var n: int = 0 }\n\nimpl B {\n @on(update) fn update(var self, dt: float) { self.n += 1\n let xs = [1]\n let z = xs[3] }\n}";
     assert!(app.world_mut().gobo_load(bad).rejected.is_none());
     let e = app.world_mut().spawn_empty().id();
     app.world_mut().add_behaviour(e, "B", None).unwrap();
@@ -213,7 +213,7 @@ fn a_reload_gives_a_faulted_behaviour_another_chance() {
         app.world().resource::<GoboRuntime>().state_of(e, "B"),
         Some(State::Faulted)
     );
-    let good = "use ecs::{behaviour, on}\n\n@behaviour\nstruct B { var n: int = 0 }\n\nimpl B {\n @on(update) fn update(var self, dt: float) { self.n += 1 }\n}";
+    let good = "use ecs::{@behaviour, @on}\n\n@behaviour\nstruct B { var n: int = 0 }\n\nimpl B {\n @on(update) fn update(var self, dt: float) { self.n += 1 }\n}";
     assert!(app.world_mut().gobo_load(good).rejected.is_none());
     frames(&mut app, 4);
     assert_eq!(
@@ -258,7 +258,7 @@ fn player_move_runs_in_fixed_update_and_flag_follows_the_wind() {
         app.world_mut()
             .gobo_load(
                 r#"use math
-use ecs::{query, component, system, behaviour, on}
+use ecs::{query, @component, @system, @behaviour, @on}
 @component struct Input { x: float, y: float }
 @component struct Wind { strength: float = 0.0 }
 

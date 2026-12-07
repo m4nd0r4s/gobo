@@ -1,6 +1,6 @@
 use math
 use rand
-use ecs::{res, insert_res, spawn, send, component, resource, message, system}
+use ecs::{res, insert_res, spawn, send, @component, @resource, @message, @system}
 // L4e: struct update syntax, spawn, insert, remove, std math and rand
 struct P { x: float, y: float = 2.0 }
 @resource struct Game { score: int = 0, lives: int = 3 }

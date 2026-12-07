@@ -5,7 +5,7 @@ use gobo_lsp::json::{Json, obj};
 
 const IFACE: &str = "@component struct Transform { translation: Vec3, rotation: Quat, scale: Vec3 }\nmodule game\n/// Play a sound by name.\nfn play_sound(name: string, volume: float)\nfn dt() -> float\n";
 
-const SRC: &str = r#"use ecs::{component, resource, behaviour, on}
+const SRC: &str = r#"use ecs::{@component, @resource, @behaviour, @on}
 use time::{wait, wait_frames}
 
 /// How the shade feels.
@@ -129,7 +129,7 @@ fn type_errors_show_expected_and_found_as_related_information() {
 #[test]
 fn e0230_carries_its_call_chain() {
     let (mut c, uri) = setup();
-    let src = "use ecs::{behaviour, on}\nuse time::wait\n\n@behaviour\nstruct B {\n}\n\nimpl B {\n    @on(update) fn update(var self, dt: float) {\n        self.chase()\n    }\n    coro chase() {\n        self.patrol()\n    }\n    coro patrol() {\n        wait(1.0)\n    }\n}\n";
+    let src = "use ecs::{@behaviour, @on}\nuse time::wait\n\n@behaviour\nstruct B {\n}\n\nimpl B {\n    @on(update) fn update(var self, dt: float) {\n        self.chase()\n    }\n    coro chase() {\n        self.patrol()\n    }\n    coro patrol() {\n        wait(1.0)\n    }\n}\n";
     let ds = c.open(uri, src);
     let d = ds
         .iter()
@@ -175,7 +175,7 @@ fn quick_fixes_are_code_actions() {
 #[test]
 fn missing_match_arm_and_requires_transform_fixes() {
     let (mut c, uri) = setup();
-    let src = "use ecs::{behaviour, on}\n\nenum M { A, B }\nfn f(m: M) -> int {\n    match m {\n        M::A => 1\n    }\n}\n@behaviour\nstruct D {\n}\n\nimpl D {\n    @on(update) fn update(var self, dt: float) { self.transform.translation.y = 1.0 }\n}\n";
+    let src = "use ecs::{@behaviour, @on}\n\nenum M { A, B }\nfn f(m: M) -> int {\n    match m {\n        M::A => 1\n    }\n}\n@behaviour\nstruct D {\n}\n\nimpl D {\n    @on(update) fn update(var self, dt: float) { self.transform.translation.y = 1.0 }\n}\n";
     c.open(uri, src);
     let acts = c.request(
         "textDocument/codeAction",

@@ -1,6 +1,6 @@
 // A moving platform: tween a place between two points, with an easing curve you can pick in
 // Details (`Ease` is a payload-free enum, so it is a plain export).
-use ecs::{behaviour, on}
+use ecs::{@behaviour, @on}
 use time::{wait, tween}
 @behaviour(requires: [Transform])
 struct MovingPlatform {

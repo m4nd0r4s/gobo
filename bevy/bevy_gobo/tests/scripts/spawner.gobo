@@ -1,6 +1,6 @@
 // A wave spawner. The waves are a table of `data` (what a data asset will hold once
 // `use asset` lands, bead gobo-i2v.47); the coroutine walks it with `wait`.
-use ecs::{send, message, behaviour, on}
+use ecs::{send, @message, @behaviour, @on}
 use time::wait
 data Wave {
     export count: int = 3

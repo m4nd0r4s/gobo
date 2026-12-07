@@ -46,7 +46,7 @@ fn give(app: &mut App, e: Entity, name: &str, ron: &str) {
 }
 
 const HEALTH: &str = r#"use math
-use ecs::{query, component, system}
+use ecs::{query, @component, @system}
 @component struct Health { max: float = 100.0, current: float = 100.0 }
 @component struct Regen { per_second: float = 2.0 }
 @component struct Dead { }
@@ -107,7 +107,7 @@ fn a_changed_filter_sees_only_what_changed_since_the_system_last_ran() {
     load(
         &mut app,
         r#"
-use ecs::{query, component, system}
+use ecs::{query, @component, @system}
 @component struct Hit { count: int = 0 }
 @component struct Log { seen: int = 0 }
 @system fn watch() {
@@ -147,7 +147,7 @@ fn added_and_removed() {
     load(
         &mut app,
         r#"
-use ecs::{query, removed, component, system}
+use ecs::{query, removed, @component, @system}
 @component struct Marker { }
 @component struct Stats { added: int = 0, removed: int = 0 }
 @system fn count() {
@@ -196,7 +196,7 @@ fn health_bar_reacts_to_changes_not_to_frames() {
     load(
         &mut app,
         r#"
-use ecs::{component, behaviour, on}
+use ecs::{@component, @behaviour, @on}
 @component struct Health { max: float = 100.0, current: float = 100.0 }
 @behaviour
 struct HealthBar {
@@ -252,7 +252,7 @@ fn pickups_send_messages_and_despawn_with_a_destroy_hook() {
     load(
         &mut app,
         r#"use log
-use ecs::{send, message, event, behaviour, on}
+use ecs::{send, @message, @event, @behaviour, @on}
 @event struct Touched { }
 @message struct Collected { value: int }
 
@@ -329,7 +329,7 @@ fn a_trap_disables_only_that_behaviour_and_is_a_problem() {
     load(
         &mut app,
         r#"
-use ecs::{behaviour, on}
+use ecs::{@behaviour, @on}
 @behaviour
 struct Boom {
     export explode: bool = false
@@ -390,7 +390,7 @@ fn lifecycle_order_enable_disable_and_removal() {
     load(
         &mut app,
         r#"use log
-use ecs::{behaviour, on}
+use ecs::{@behaviour, @on}
 @behaviour
 struct Life {
     var ticks: int = 0
@@ -430,7 +430,7 @@ fn requires_inserts_the_required_components_and_writes_only_real_changes() {
     load(
         &mut app,
         r#"
-use ecs::{behaviour, on}
+use ecs::{@behaviour, @on}
 @behaviour(requires: [Transform])
 struct Spin {
     export speed: float = 0.0
@@ -501,7 +501,7 @@ fn rust_components_work_in_scripts_by_derive_and_by_reflection() {
     load(
         &mut app,
         r#"use math
-use ecs::{query, system}
+use ecs::{query, @system}
 @system fn heal(dt: float) {
     for (hp, s) in query<mut Hp, mut Speed>() {
         hp.cur = math::min(hp.max, hp.cur + 30.0 * dt)
@@ -584,7 +584,7 @@ fn sparse_set_components_and_many_archetypes_take_the_same_paths() {
     load(
         &mut app,
         r#"
-use ecs::{query, system, behaviour, on}
+use ecs::{query, @system, @behaviour, @on}
 @system fn charge(dt: float) {
     for (hp, c) in query<mut Hp, mut Charge>() {
         c.level = c.level + 1.0

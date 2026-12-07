@@ -6,7 +6,7 @@ use bevy_gobo::testing::WorldTests;
 use bevy_gobo::*;
 
 const SCRIPT: &str = r#"use math
-use ecs::{event, behaviour, on}
+use ecs::{@event, @behaviour, @on}
 use time::wait
 @event struct Interacted { by: Entity }
 

@@ -1,5 +1,5 @@
 use math
-use ecs::{behaviour, on}
+use ecs::{@behaviour, @on}
 use time::{wait, next_frame, wait_until}
 // A guard: patrols between two points; the moment it sees the player it stops and chases,
 // and when it has lost the player for two seconds it goes back to its patrol.

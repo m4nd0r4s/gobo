@@ -9,11 +9,11 @@ const IFACE: &str =
 const FILES: [(&str, &str); 3] = [
     (
         "bullets",
-        "use ecs::component\n\n@component struct Bullet { vx: float = 60.0 }\nenum Kind { Slow, Fast(n: int) }\nfn spawn(k: Kind) -> Bullet { Bullet { vx: 1.0 } }\nimpl Bullet { fn speed(self) -> float { self.vx } }\n",
+        "use ecs::@component\n\n@component struct Bullet { vx: float = 60.0 }\nenum Kind { Slow, Fast(n: int) }\nfn spawn(k: Kind) -> Bullet { Bullet { vx: 1.0 } }\nimpl Bullet { fn speed(self) -> float { self.vx } }\n",
     ),
     (
         "player",
-        "use bullets::{Bullet, Kind, spawn}\nuse bullets\nuse ecs::{query, system, behaviour, on}\n@system fn fly(dt: float) {\n    for b in query<mut Bullet>() { b.vx = bullets::spawn(Kind::Fast(2)).vx }\n}\n@behaviour\nstruct P { var k: Kind = Kind::Slow }\n\nimpl P {\n @on(update) fn update(var self, dt: float) { match self.k { Kind::Slow => {}, Kind::Fast(n) => { let x = n } } }\n}\n",
+        "use bullets::{Bullet, Kind, spawn}\nuse bullets\nuse ecs::{query, @system, @behaviour, @on}\n@system fn fly(dt: float) {\n    for b in query<mut Bullet>() { b.vx = bullets::spawn(Kind::Fast(2)).vx }\n}\n@behaviour\nstruct P { var k: Kind = Kind::Slow }\n\nimpl P {\n @on(update) fn update(var self, dt: float) { match self.k { Kind::Slow => {}, Kind::Fast(n) => { let x = n } } }\n}\n",
     ),
     (
         "enemies::formation",
