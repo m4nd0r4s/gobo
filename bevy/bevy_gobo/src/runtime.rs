@@ -648,6 +648,9 @@ impl GoboRuntime {
         let ld = self.loaded.as_ref()?;
         let i = ld.q.resource_names.iter().position(|n| n == name)?;
         let ty = ld.prog.struct_ty(name)?;
+        if ld.q.res_removed.get(i).copied().unwrap_or(false) {
+            return None;
+        }
         Some(ld.prog.decode_flat(ty, ld.q.resources.get(i)?))
     }
     /// Set the script `resource` `name` from a scene value (`RON`).
@@ -667,6 +670,9 @@ impl GoboRuntime {
             .ok_or_else(|| format!("no resource named `{name}`"))?;
         let v = ld.table.read_instance(name, ron)?;
         ld.q.resources[i] = ld.prog.encode_flat(ty, &v)?;
+        if let Some(r) = ld.q.res_removed.get_mut(i) {
+            *r = false;
+        }
         Ok(())
     }
     /// How many live instances of `behaviour` exist.
@@ -1267,6 +1273,13 @@ impl GoboRuntime {
                 let i = l.q.resource_names.iter().position(|n| *n == res.name)?;
                 l.q.resources.get(i).cloned()
             });
+            let was_removed = self.loaded.as_ref().is_some_and(|l| {
+                l.q.resource_names
+                    .iter()
+                    .position(|n| *n == res.name)
+                    .is_some_and(|i| l.q.res_removed.get(i).copied().unwrap_or(false))
+            });
+            q.res_removed.push(was_removed && old.as_ref().is_some_and(|o| o.len() == words.len()));
             q.resource_names.push(res.name.clone());
             q.resources.push(match old {
                 Some(o) if o.len() == words.len() => o,

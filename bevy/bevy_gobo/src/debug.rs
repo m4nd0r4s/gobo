@@ -314,6 +314,9 @@ impl Evaluator for WorldEvaluator {
                     && lq.resources[j].len() == q.resources[i].len()
                 {
                     lq.resources[j] = q.resources[i].clone();
+                    if let (Some(r), Some(w)) = (lq.res_removed.get_mut(j), q.res_removed.get(i)) {
+                        *r = *w;
+                    }
                 }
             }
             lq.events.append(&mut q.events);

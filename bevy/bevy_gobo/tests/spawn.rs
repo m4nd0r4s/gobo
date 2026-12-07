@@ -459,3 +459,37 @@ impl Ship {
     seen.sort_by(|a, b| a.partial_cmp(b).unwrap());
     assert_eq!(seen, vec![(9.0, 3), (12.0, 3)], "the literal sets speed, the rest keep defaults");
 }
+
+#[test]
+fn remove_res_takes_a_resource_away_and_insert_res_puts_it_back() {
+    let src = r#"
+use ecs::{res, has_res, remove_res, insert_res, @resource, @system}
+use log
+@resource struct Wave { n: int = 7 }
+@resource struct Seen { gone: int = 0, back: int = 0 }
+
+@system(Update) fn cycle() {
+    var s = res<mut Seen>()
+    if has_res<Wave>() {
+        if res<Wave>().n == 7 { remove_res<Wave>() }
+        else { s.back += 1 }
+    } else {
+        s.gone += 1
+        insert_res(Wave { n: 8 })
+    }
+}
+"#;
+    let mut app = app();
+    load(&mut app, src);
+    frames(&mut app, 1);
+    // frame 1 removed it
+    assert!(app.world().resource::<GoboRuntime>().resource_value("Wave").is_none());
+    frames(&mut app, 1);
+    // frame 2 saw it gone and inserted it again
+    let v = app.world().resource::<GoboRuntime>().resource_value("Wave").unwrap();
+    assert_eq!(v.field("n").unwrap().as_i64(), Some(8));
+    frames(&mut app, 1);
+    let v = app.world().resource::<GoboRuntime>().resource_value("Seen").unwrap();
+    assert_eq!(v.field("gone").unwrap().as_i64(), Some(1));
+    assert_eq!(v.field("back").unwrap().as_i64(), Some(1));
+}

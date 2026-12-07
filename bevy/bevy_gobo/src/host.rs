@@ -10,7 +10,7 @@ use bevy::ecs::storage::Column;
 use bevy::prelude::*;
 use gobo::{EntityId, Trap};
 use gobo_core::ecs::{
-    GET_BASE, HAS_BASE, OP_ATTACH, OP_INSERT, OP_REMOVE, OP_SEND, OP_SET_RES, OP_SHIFT, OP_TRIGGER,
+    GET_BASE, HAS_BASE, OP_ATTACH, OP_INSERT, OP_REMOVE, OP_REMOVE_RES, OP_SEND, OP_SET_RES, OP_SHIFT, OP_TRIGGER,
     REMOVED_BASE, RES_BASE, SPAWN_BASE,
 };
 use std::sync::Arc;
@@ -162,6 +162,8 @@ pub(crate) struct QState {
     /// `EcsInfo::resources`.
     pub resources: Vec<Vec<u64>>,
     pub resource_names: Vec<String>,
+    /// `remove_res<R>()` took it away (`insert_res` puts it back), by index in `resources`.
+    pub res_removed: Vec<bool>,
     /// Codec of the program's components, by index in `EcsInfo::components`.
     pub comps: Vec<Option<Arc<dyn ComponentCodec>>>,
     pub events: Vec<PendingEvent>,
@@ -309,10 +311,14 @@ pub(crate) unsafe fn fetch(ctx: *mut (), args: *const u64, out: &mut Vec<u64>) -
     }
     if id >= RES_BASE {
         // `res<R>()`: the one value
-        let Some(w) = q.resources.get((id - RES_BASE) as usize) else {
+        let i = (id - RES_BASE) as usize;
+        let Some(w) = q.resources.get(i) else {
             return Err(Trap::Host);
         };
-        out.extend_from_slice(w);
+        // a removed resource is no row at all: `has_res` is false and `res` traps on the index
+        if !q.res_removed.get(i).copied().unwrap_or(false) {
+            out.extend_from_slice(w);
+        }
         return Ok(());
     }
     if id >= GET_BASE {
@@ -613,6 +619,18 @@ pub(crate) unsafe fn command(ctx: *mut (), args: *const u64, payload: &[u64]) ->
             };
             slot.clear();
             slot.extend_from_slice(payload);
+            if let Some(r) = q.res_removed.get_mut(ty) {
+                *r = false;
+            }
+        }
+        OP_REMOVE_RES => {
+            if q.resources.get(ty).is_none() {
+                return Err(Trap::Host);
+            }
+            if q.res_removed.len() <= ty {
+                q.res_removed.resize(ty + 1, false);
+            }
+            q.res_removed[ty] = true;
         }
         OP_INSERT | OP_REMOVE => {
             let target = Entity::from_bits(unsafe { *args.add(1) });

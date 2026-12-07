@@ -1023,13 +1023,18 @@ impl Cx<'_> {
                     "has" => AccessOp::Has,
                     "remove" => AccessOp::Remove,
                     "despawn_all" => AccessOp::DespawnAll,
+                    "has_res" => AccessOp::HasRes,
+                    "remove_res" => AccessOp::RemoveRes,
                     _ => AccessOp::Res,
                 };
                 let mutable = n
                     .child_tokens()
                     .any(|t| t.kind() == K::Ident && t.text() == "mut");
                 let ty = nodes().find(|c| is_type(c.kind()));
-                let base = if matches!(op, AccessOp::Res | AccessOp::DespawnAll) {
+                let base = if matches!(
+                    op,
+                    AccessOp::Res | AccessOp::DespawnAll | AccessOp::HasRes | AccessOp::RemoveRes
+                ) {
                     None
                 } else {
                     nodes()

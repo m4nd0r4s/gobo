@@ -38,6 +38,8 @@ pub const OP_SET_RES: i64 = 5;
 /// [`init_struct_name`] (the plain `export` fields of the behaviour, in order), which the host lays
 /// over the defaults.
 pub const OP_ATTACH: i64 = 6;
+/// `remove_res<R>()`: the resource is gone until `insert_res` puts it back.
+pub const OP_REMOVE_RES: i64 = 7;
 pub const OP_SHIFT: u32 = 20;
 
 /// `removed<C>()` calls the fetch function with `REMOVED_BASE + id`, to tell it from a query.
@@ -2193,7 +2195,9 @@ impl Pass {
         let (table, base_id, what) = match op {
             AccessOp::Get => (&self.info.components, GET_BASE, "component"),
             AccessOp::Has => (&self.info.components, HAS_BASE, "component"),
-            AccessOp::Res => (&self.info.resources, RES_BASE, "resource"),
+            AccessOp::Res | AccessOp::HasRes | AccessOp::RemoveRes => {
+                (&self.info.resources, RES_BASE, "resource")
+            }
             AccessOp::Remove => (&self.info.components, 0, "component"),
             AccessOp::DespawnAll => unreachable!(),
         };
@@ -2205,6 +2209,10 @@ impl Pass {
             self.not_a_component(&tname, ty.span, &format!("`{tname}` is not a {what}"), help);
             return;
         };
+        if op == AccessOp::RemoveRes {
+            *e = self.cmd_call(OP_REMOVE_RES, None, None, &tname, span);
+            return;
+        }
         if op == AccessOp::Remove {
             // `e.remove<C>()` is `remove(e, C)`
             let target = base.map_or_else(|| path("self", span), |b| *b);
@@ -2232,12 +2240,14 @@ impl Pass {
             AccessOp::Get if marker_get => (format!("has_{tname}"), list_of(named("Entity", span))),
             AccessOp::Get => (format!("get_{tname}"), list_of(named(&tname, span))),
             AccessOp::Has => (format!("has_{tname}"), list_of(named("Entity", span))),
-            AccessOp::Res => (format!("res_{tname}"), list_of(named(&tname, span))),
-            AccessOp::Remove | AccessOp::DespawnAll => unreachable!(),
+            AccessOp::Res | AccessOp::HasRes => {
+                (format!("res_{tname}"), list_of(named(&tname, span)))
+            }
+            AccessOp::Remove | AccessOp::DespawnAll | AccessOp::RemoveRes => unreachable!(),
         };
         if self.cmds.insert(fname.clone()) {
             let mut params = vec![param("id", named("int", span), span)];
-            if op != AccessOp::Res {
+            if !matches!(op, AccessOp::Res | AccessOp::HasRes) {
                 params.push(param("target", named("Entity", span), span));
             }
             self.declare_host(vec![host_fn(&fname, params, Some(ret), span)]);
@@ -2272,8 +2282,8 @@ impl Pass {
         };
         *e = match op {
             AccessOp::Res => index0(call),
-            AccessOp::Remove | AccessOp::DespawnAll => unreachable!(),
-            AccessOp::Has => Expr {
+            AccessOp::Remove | AccessOp::DespawnAll | AccessOp::RemoveRes => unreachable!(),
+            AccessOp::Has | AccessOp::HasRes => Expr {
                 kind: ExprKind::Binary(BinOp::Gt, Box::new(len(call)), Box::new(int(0, span))),
                 span,
             },
@@ -2552,7 +2562,7 @@ impl Pass {
         let idx = match op {
             OP_TRIGGER => self.info.events.iter().position(|t| t.name == ty),
             OP_SEND => self.info.messages.iter().position(|t| t.name == ty),
-            OP_SET_RES => self.info.resources.iter().position(|t| t.name == ty),
+            OP_SET_RES | OP_REMOVE_RES => self.info.resources.iter().position(|t| t.name == ty),
             OP_ATTACH => self.behaviours.iter().position(|n| n == ty),
             _ => self.info.components.iter().position(|t| t.name == ty),
         }

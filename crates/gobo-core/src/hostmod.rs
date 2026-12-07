@@ -169,6 +169,18 @@ pub const ECS: HostModule = HostModule {
             true,
         ),
         f(
+            "has_res",
+            "has_res<R>() -> bool",
+            "Is the resource `R` there? It is, from the start, until `remove_res<R>()` takes it away; `insert_res` puts it back.",
+            true,
+        ),
+        f(
+            "remove_res",
+            "remove_res<R>()",
+            "Take the resource `R` away at once. Reading it with `res<R>()` while it is gone traps; test with `has_res<R>()` first.",
+            true,
+        ),
+        f(
             "insert_res",
             "insert_res(value: R)",
             "Replace the resource of the type of `value`.",

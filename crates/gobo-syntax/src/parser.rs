@@ -1574,7 +1574,7 @@ impl<'a> Parser<'a> {
                 self.query_expr()
             }
             K::Ident
-                if matches!(self.text(), "res" | "despawn_all")
+                if matches!(self.text(), "res" | "despawn_all" | "has_res" | "remove_res")
                     && self.tok(1).kind == K::Lt
                     && self.tok(2).kind == K::Ident
                     && (self.tok(3).kind == K::Gt

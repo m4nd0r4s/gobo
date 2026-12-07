@@ -42,7 +42,12 @@ fn keystroke_to_diagnostics_on_2000_lines_is_under_50_ms() {
     let (l, ch) = find(&src, "acc += x * 2.0", 14);
     let mut ms = Vec::new();
     let mut version = 1;
-    for i in 0..100 {
+    // `LAT_ITERS=3000` runs a long loop for a profiler (`sample`)
+    let iters: u32 = std::env::var("LAT_ITERS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(100);
+    for i in 0..iters {
         version += 1;
         let t = Instant::now();
         c.edit(

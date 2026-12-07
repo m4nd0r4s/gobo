@@ -333,6 +333,10 @@ pub enum AccessOp {
     Remove,
     /// `despawn_all<C>()`: despawn every entity that has `C` (a `@system` fn).
     DespawnAll,
+    /// `has_res<R>()`: is the resource there (it is, until `remove_res<R>()`).
+    HasRes,
+    /// `remove_res<R>()`: take the resource away (at once); `insert_res(R { .. })` puts it back.
+    RemoveRes,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
