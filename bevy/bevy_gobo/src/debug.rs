@@ -319,6 +319,7 @@ impl Evaluator for WorldEvaluator {
             lq.events.append(&mut q.events);
             lq.messages.append(&mut q.messages);
             lq.despawns.append(&mut q.despawns);
+            lq.attach.append(&mut q.attach);
         }
         r.map_err(|e| {
             let hint = if matches!(e.trap(), Some(gobo_core::vm::Trap::OutOfFuel)) {

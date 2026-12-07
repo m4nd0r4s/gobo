@@ -73,11 +73,19 @@ impl Plugin for GoboPlugin {
 /// scripts asked to despawn **with the runtime back in the world**, so that the behaviour
 /// components' own hooks see it.
 fn stage(world: &mut World, f: impl FnOnce(&mut GoboRuntime, &mut World)) {
-    let despawns = world.resource_scope(|world, mut rt: Mut<GoboRuntime>| {
+    let (attaches, despawns) = world.resource_scope(|world, mut rt: Mut<GoboRuntime>| {
         let rt = rt.bypass_change_detection();
         f(rt, world);
-        rt.take_despawns()
+        (rt.take_attaches(), rt.take_despawns())
     });
+    // behaviours a script spawned or inserted attach now, with the runtime back in the world
+    for (e, name) in attaches {
+        if world.get_entity(e).is_ok()
+            && let Err(why) = world.add_behaviour(e, &name, None)
+        {
+            warn!("could not attach {name} to {e}: {why}");
+        }
+    }
     for e in despawns {
         if let Ok(em) = world.get_entity_mut(e) {
             em.despawn();
@@ -115,6 +123,14 @@ pub trait GoboAppExt {
     fn register_gobo_event<T>(&mut self) -> &mut Self
     where
         T: EntityEvent + GoboData + Clone + 'static;
+    /// A Bevy `Message` with `#[derive(GoboData)]`, in both directions: a script's `send(M { .. })`
+    /// writes it into Bevy's `Messages<M>` (a `MessageReader<M>` reads it, and so do the script's own
+    /// `on message(m: M)` handlers), and a message Rust writes with a `MessageWriter<M>` reaches the
+    /// scripts' `on message` handlers at the next script stage. It appears in the `.goboi` as a
+    /// `@message`.
+    fn register_gobo_message<T>(&mut self) -> &mut Self
+    where
+        T: Message + GoboData + Default + Clone + 'static;
 }
 
 impl GoboAppExt for App {
@@ -165,6 +181,41 @@ impl GoboAppExt for App {
             rt.ext_events
                 .push((T::NAME.to_string(), ev.event_target(), words));
         });
+        self
+    }
+
+    fn register_gobo_message<T>(&mut self) -> &mut Self
+    where
+        T: Message + GoboData + Default + Clone + 'static,
+    {
+        self.add_message::<T>();
+        {
+            let mut rt = self.world_mut().resource_mut::<GoboRuntime>();
+            rt.add_interface(&format!("@message {}", T::goboi()));
+            rt.msg_writers.insert(
+                T::NAME.to_string(),
+                Arc::new(|w: &mut World, words: &[u64]| {
+                    let mut m = T::default();
+                    m.apply_words(words);
+                    w.resource_mut::<Messages<T>>().write(m).id
+                }),
+            );
+        }
+        self.add_systems(
+            Update,
+            (|mut reader: MessageReader<T>, mut rt: ResMut<GoboRuntime>| {
+                for (m, id) in reader.read_with_id() {
+                    // what a script sent is not handed back to scripts
+                    if rt.own_msgs.remove(&(T::NAME.to_string(), id.id)) {
+                        continue;
+                    }
+                    let mut words = vec![0u64; T::SLOTS];
+                    m.to_words(&mut words);
+                    rt.ext_messages.push((T::NAME.to_string(), words));
+                }
+            })
+            .before(ScriptSet::Update),
+        );
         self
     }
 }

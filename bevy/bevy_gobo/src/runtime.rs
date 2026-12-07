@@ -318,6 +318,9 @@ pub struct ReloadReport {
     pub dropped: Vec<(String, String)>,
     /// Behaviours that are gone: `(name, instances)`.
     pub removed_behaviours: Vec<(String, usize)>,
+    /// `(behaviour, export, instances)`: an `export` whose default changed; the instances that still
+    /// held the old default took the new one (a value someone set keeps its value).
+    pub exports_updated: Vec<(String, String, usize)>,
     /// How many instances ran `on reload`.
     pub reload_hooks: usize,
     /// Coroutine tasks. A suspended task's frames are the bytecode of the version it started on
@@ -369,6 +372,12 @@ impl ReloadReport {
             .map(|w| q(w))
             .collect::<Vec<_>>()
             .join(", ");
+        let updated = self
+            .exports_updated
+            .iter()
+            .map(|(a, b, n)| format!("({}, {}, {n})", q(a), q(b)))
+            .collect::<Vec<_>>()
+            .join(", ");
         let aborted = self
             .tasks_aborted
             .iter()
@@ -376,7 +385,7 @@ impl ReloadReport {
             .collect::<Vec<_>>()
             .join(", ");
         format!(
-            "( ms: {:.1}, behaviours: {}, instances: {}, systems: {},\n  fields_migrated: [{migrated}], defaults_applied: [{}],\n  renamed: [{renamed}], dropped: [{}], removed_behaviours: [{removed}],\n  reload_hooks: {},\n  tasks: ( kept: {}, restarted: {}, aborted: [{aborted}], finished_on_old_code: {} ),\n  rejected: {}, warnings: [{warnings}] )",
+            "( ms: {:.1}, behaviours: {}, instances: {}, systems: {},\n  fields_migrated: [{migrated}], defaults_applied: [{}], exports_updated: [{updated}],\n  renamed: [{renamed}], dropped: [{}], removed_behaviours: [{removed}],\n  reload_hooks: {},\n  tasks: ( kept: {}, restarted: {}, aborted: [{aborted}], finished_on_old_code: {} ),\n  rejected: {}, warnings: [{warnings}] )",
             self.ms,
             self.behaviours,
             self.instances,
@@ -410,6 +419,18 @@ impl std::fmt::Display for ReloadReport {
             self.defaults_applied.len(),
             self.dropped.len(),
         )?;
+        if !self.exports_updated.is_empty() {
+            write!(
+                f,
+                " · {} export defaults changed ({})",
+                self.exports_updated.len(),
+                self.exports_updated
+                    .iter()
+                    .map(|(b, x, n)| format!("{b}.{x}: {n}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )?;
+        }
         let t = self.tasks_restarted + self.tasks_aborted.len() + self.tasks_finished_on_old_code;
         if t > 0 {
             write!(
@@ -423,6 +444,9 @@ impl std::fmt::Display for ReloadReport {
         write!(f, " · {:.1} ms", self.ms)
     }
 }
+
+/// Writes the words of a message into Bevy's `Messages<M>`; returns the message's id.
+pub(crate) type MsgWriter = Arc<dyn Fn(&mut World, &[u64]) -> usize + Send + Sync>;
 
 /// The scripting runtime: one VM for gameplay, the behaviour arenas, the problems. A Bevy
 /// resource; the script stage takes it out of the world while a script runs.
@@ -454,6 +478,12 @@ pub struct GoboRuntime {
     toggles: Vec<(String, u32, bool)>,
     /// Events Rust code sent to scripts: `(event name, target, words)`.
     pub(crate) ext_events: Vec<(String, Entity, Vec<u64>)>,
+    /// Messages Rust wrote that scripts have not seen yet: `(message name, words)`.
+    pub(crate) ext_messages: Vec<(String, Vec<u64>)>,
+    /// How a script's `send(M { .. })` of a Rust-registered message type reaches Bevy: writes it
+    /// into `Messages<M>` and returns the id it got (so the reader does not hand it back).
+    pub(crate) msg_writers: HashMap<String, MsgWriter>,
+    pub(crate) own_msgs: std::collections::HashSet<(String, usize)>,
     scene_ids: HashMap<String, Entity>,
     pub problems: Vec<Problem>,
     pub last_report: Option<ReloadReport>,
@@ -540,6 +570,9 @@ impl GoboRuntime {
             graveyard: Vec::new(),
             toggles: Vec::new(),
             ext_events: Vec::new(),
+            ext_messages: Vec::new(),
+            msg_writers: HashMap::new(),
+            own_msgs: Default::default(),
             scene_ids: HashMap::new(),
             problems: Vec::new(),
             last_report: None,
@@ -779,6 +812,13 @@ enum Plan {
     Copy {
         from: usize,
         w: usize,
+    },
+    /// An `export` whose default changed: an instance still holding the old default takes the new one.
+    CopyOrRedefault {
+        from: usize,
+        w: usize,
+        old: Vec<u64>,
+        field: usize,
     },
     /// `int` to `float`.
     Widen {
@@ -1134,21 +1174,43 @@ impl GoboRuntime {
         let old_layouts = std::mem::take(&mut self.rc.layouts);
         for (bname, newl) in &new_layouts {
             let oldl = old_layouts.get(bname);
+            let mut redefined: HashMap<usize, usize> = HashMap::new();
             for ((b, _), vals) in self.rc.values.iter_mut() {
                 if b != bname {
                     continue;
                 }
                 *vals = newl
                     .iter()
-                    .map(|nf| {
-                        oldl.and_then(|o| {
+                    .enumerate()
+                    .map(|(k, nf)| {
+                        let at = oldl.and_then(|o| {
                             o.iter()
                                 .position(|of| of.name == nf.name && of.tyref == nf.tyref)
-                        })
-                        .and_then(|i| vals.get(i).cloned())
-                        .unwrap_or_else(|| nf.default.clone())
+                        });
+                        match (at, oldl) {
+                            (Some(i), Some(o)) if vals.get(i).is_some() => {
+                                let of = &o[i];
+                                // an `export` whose default changed: a value still equal to the
+                                // old default follows it
+                                if nf.export
+                                    && of.export
+                                    && of.default != nf.default
+                                    && vals[i] == of.default
+                                {
+                                    *redefined.entry(k).or_insert(0) += 1;
+                                    nf.default.clone()
+                                } else {
+                                    vals[i].clone()
+                                }
+                            }
+                            _ => nf.default.clone(),
+                        }
                     })
                     .collect();
+            }
+            for (k, n) in redefined {
+                rep.exports_updated
+                    .push((bname.clone(), newl[k].name.clone(), n));
             }
             if let Some(oldl) = oldl {
                 for nf in newl
@@ -1189,6 +1251,7 @@ impl GoboRuntime {
         for c in &ecs.components {
             q.comps.push(codec_of(self, &c.name));
         }
+        q.behaviour_names = ecs.behaviours.iter().map(|b| b.name.clone()).collect();
         // script resources: the defaults, or the value the previous version held (when the
         // layout did not change)
         for res in &ecs.resources {
@@ -1441,7 +1504,14 @@ fn migrate(old: Arena, bt: &BType, req_words: usize, rep: &mut ReloadReport) -> 
                     rep.renamed
                         .push((bt.name.clone(), o.name.clone(), nf.name.clone()));
                 }
-                if o.tyref == nf.tyref {
+                if o.tyref == nf.tyref && nf.export && o.export && o.default != nf.default {
+                    Plan::CopyOrRedefault {
+                        from: o.off,
+                        w: nf.w,
+                        old: o.default.clone(),
+                        field: plans.len(),
+                    }
+                } else if o.tyref == nf.tyref {
                     Plan::Copy {
                         from: o.off,
                         w: nf.w,
@@ -1493,6 +1563,7 @@ fn migrate(old: Arena, bt: &BType, req_words: usize, rep: &mut ReloadReport) -> 
         }
     }
     let mut data = vec![0u64; n * bt.stride];
+    let mut redefined = vec![0usize; bt.fields.len()];
     for d in 0..n {
         let src = &old.data[d * old.stride..(d + 1) * old.stride];
         let dst = &mut data[d * bt.stride..(d + 1) * bt.stride];
@@ -1500,6 +1571,19 @@ fn migrate(old: Arena, bt: &BType, req_words: usize, rep: &mut ReloadReport) -> 
             let out = &mut dst[nf.off..nf.off + nf.w];
             match plan {
                 Plan::Copy { from, w } => out.copy_from_slice(&src[*from..*from + *w]),
+                Plan::CopyOrRedefault {
+                    from,
+                    w,
+                    old: old_default,
+                    field,
+                } => {
+                    if src[*from..*from + *w] == old_default[..] {
+                        out.copy_from_slice(&nf.default);
+                        redefined[*field] += 1;
+                    } else {
+                        out.copy_from_slice(&src[*from..*from + *w]);
+                    }
+                }
                 Plan::Widen { from } => out[0] = (src[*from] as i64 as f64).to_bits(),
                 Plan::Wrap { from, w } => {
                     out[0] = 1;
@@ -1507,6 +1591,12 @@ fn migrate(old: Arena, bt: &BType, req_words: usize, rep: &mut ReloadReport) -> 
                 }
                 Plan::Default => out.copy_from_slice(&nf.default),
             }
+        }
+    }
+    for (nf, k) in bt.fields.iter().zip(&redefined) {
+        if *k > 0 {
+            rep.exports_updated
+                .push((bt.name.clone(), nf.name.clone(), *k));
         }
     }
     Arena {
@@ -2597,6 +2687,27 @@ impl GoboRuntime {
                     events.push(PendingEvent { ty, target, words });
                 }
             }
+            let mut msgs = msgs;
+            for (name, words) in std::mem::take(&mut self.ext_messages) {
+                let ld = self.loaded.as_ref().unwrap();
+                if let Some(ty) = ld.prog.ecs.messages.iter().position(|m| m.name == name) {
+                    msgs.push(PendingMessage {
+                        ty,
+                        words,
+                        host: true,
+                    });
+                }
+            }
+            // a script's `send` of a message Rust registered also goes to Bevy's `Messages<M>`
+            for m in msgs.iter().filter(|m| !m.host) {
+                let name = self.loaded.as_ref().unwrap().prog.ecs.messages[m.ty]
+                    .name
+                    .clone();
+                if let Some(w) = self.msg_writers.get(&name).cloned() {
+                    let id = w(world, &m.words);
+                    self.own_msgs.insert((name, id));
+                }
+            }
             if events.is_empty() && msgs.is_empty() {
                 return;
             }
@@ -2668,6 +2779,17 @@ impl GoboRuntime {
                 }
             }
         }
+    }
+
+    /// The behaviours scripts asked to attach (`spawn(.., Ship)`), by name.
+    pub(crate) fn take_attaches(&mut self) -> Vec<(Entity, String)> {
+        let Some(l) = self.loaded.as_mut() else {
+            return Vec::new();
+        };
+        std::mem::take(&mut l.q.attach)
+            .into_iter()
+            .filter_map(|(e, i)| Some((e, l.q.behaviour_names.get(i)?.clone())))
+            .collect()
     }
 
     pub(crate) fn take_despawns(&mut self) -> Vec<Entity> {

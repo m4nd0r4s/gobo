@@ -10,8 +10,8 @@ use bevy::ecs::storage::Column;
 use bevy::prelude::*;
 use gobo::{EntityId, Trap};
 use gobo_core::ecs::{
-    GET_BASE, HAS_BASE, OP_INSERT, OP_REMOVE, OP_SEND, OP_SET_RES, OP_SHIFT, OP_TRIGGER,
-    REMOVED_BASE, RES_BASE,
+    GET_BASE, HAS_BASE, OP_ATTACH, OP_INSERT, OP_REMOVE, OP_SEND, OP_SET_RES, OP_SHIFT, OP_TRIGGER,
+    REMOVED_BASE, RES_BASE, SPAWN_BASE,
 };
 use std::sync::Arc;
 
@@ -80,6 +80,8 @@ pub(crate) struct PendingEvent {
 pub(crate) struct PendingMessage {
     pub ty: usize,
     pub words: Vec<u64>,
+    /// Came from Rust (a `MessageWriter`): not written back into Bevy's `Messages`.
+    pub host: bool,
 }
 
 /// A behaviour's reference-counted field (`string`, lists, ..): its type, whether it is an
@@ -165,6 +167,10 @@ pub(crate) struct QState {
     pub events: Vec<PendingEvent>,
     pub messages: Vec<PendingMessage>,
     pub despawns: Vec<Entity>,
+    /// The script's behaviours by index (what `OP_ATTACH` carries).
+    pub behaviour_names: Vec<String>,
+    /// `spawn(.., Ship)` and `insert(e, Ship)`: attached after the stage, when the runtime is back in the world.
+    pub attach: Vec<(Entity, usize)>,
     pub dt: f64,
     pub elapsed: f64,
     pub last_run: Tick,
@@ -295,6 +301,11 @@ pub(crate) unsafe fn fetch(ctx: *mut (), args: *const u64, out: &mut Vec<u64>) -
     let cx = ctx_of(ctx);
     let (world, q) = (cx.world(), cx.q());
     let id = unsafe { *args } as i64;
+    if id >= SPAWN_BASE {
+        // `spawn(..)`: a new entity, there at once (its components are inserted right after)
+        out.push(world.spawn_empty().id().to_bits());
+        return Ok(());
+    }
     if id >= RES_BASE {
         // `res<R>()`: the one value
         let Some(w) = q.resources.get((id - RES_BASE) as usize) else {
@@ -581,7 +592,12 @@ pub(crate) unsafe fn command(ctx: *mut (), args: *const u64, payload: &[u64]) ->
         OP_SEND => q.messages.push(PendingMessage {
             ty,
             words: payload.to_vec(),
+            host: false,
         }),
+        OP_ATTACH => {
+            let target = Entity::from_bits(unsafe { *args.add(1) });
+            q.attach.push((target, ty));
+        }
         OP_TRIGGER => {
             let target = Entity::from_bits(unsafe { *args.add(1) });
             q.events.push(PendingEvent {

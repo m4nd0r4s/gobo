@@ -1,0 +1,313 @@
+//! L4e: `spawn`, `despawn`, `insert`, `remove`, `set_res(any expression)`, struct update syntax,
+//! optional components and messages in both directions between scripts and Rust, headless.
+use bevy::prelude::*;
+use bevy_gobo::*;
+use gobo::GoboData;
+use gobo_core::schema::Value;
+
+fn app() -> App {
+    let mut app = App::new();
+    app.add_plugins(GoboPlugin);
+    app.world_mut().resource_mut::<GoboRuntime>().dt_override = Some(1.0 / 60.0);
+    app.world_mut()
+        .resource_mut::<GoboRuntime>()
+        .capture_log(true);
+    app
+}
+fn load(app: &mut App, src: &str) -> ReloadReport {
+    let r = app.world_mut().gobo_load(src);
+    assert!(r.rejected.is_none(), "{}", r.rejected.unwrap_or_default());
+    r
+}
+fn frames(app: &mut App, n: usize) {
+    for _ in 0..n {
+        app.update();
+    }
+}
+fn count<C: Component>(app: &mut App) -> usize {
+    app.world_mut().query::<&C>().iter(app.world()).count()
+}
+fn log(app: &mut App) -> Vec<String> {
+    app.world_mut().resource_mut::<GoboRuntime>().take_log()
+}
+
+#[derive(Component, GoboData, Default, Clone, Debug, PartialEq)]
+#[gobo(component, name = "Hp")]
+struct Hp {
+    cur: f32,
+    max: f32,
+}
+
+#[derive(Message, GoboData, Default, Clone, Debug, PartialEq)]
+#[gobo(name = "Burst")]
+struct Burst {
+    hue: i32,
+    size: f32,
+}
+
+#[derive(Message, GoboData, Default, Clone, Debug, PartialEq)]
+#[gobo(name = "Poke")]
+struct Poke {
+    n: i32,
+}
+
+fn app_with_rust_types() -> App {
+    let mut app = app();
+    app.register_gobo_component::<Hp>()
+        .register_gobo_message::<Burst>()
+        .register_gobo_message::<Poke>();
+    app
+}
+
+const SPAWNER: &str = r#"
+component Bullet { vy: float = 1.0, hostile: bool = false }
+resource Wave { n: int = 0, last: Entity? = none }
+
+@schedule(Update)
+system fire() {
+    let w = res<Wave>()
+    if w.n < 3 {
+        let e = spawn(Bullet { vy: 14.0 }, Transform { translation: Vec3(1.0, 1.0, 0.0) }, Hp { cur: 5.0, max: 9.0 })
+        set_res(Wave { n: w.n + 1, last: Some(e) })
+    }
+}
+
+@schedule(Update) @after(fire)
+system fly(dt: float) {
+    for (e, var b, var t) in query<Entity, mut Bullet, mut Transform>() {
+        t.translation.y += b.vy * dt
+        if t.translation.y > 1.5 { e.despawn() }
+    }
+}
+"#;
+
+#[test]
+fn spawn_creates_entities_with_script_and_rust_components() {
+    let mut app = app_with_rust_types();
+    load(&mut app, SPAWNER);
+    frames(&mut app, 1);
+    assert_eq!(count::<Hp>(&mut app), 1);
+    let (hp, t) = {
+        let w = app.world_mut();
+        let mut q = w.query::<(&Hp, &Transform)>();
+        let (hp, t) = q.single(w).unwrap();
+        (hp.clone(), *t)
+    };
+    assert_eq!(hp, Hp { cur: 5.0, max: 9.0 });
+    // the script moved it in the same stage the spawn happened in
+    assert!((t.translation.x - 1.0).abs() < 1e-6 && t.translation.y > 1.2);
+    frames(&mut app, 6);
+    // three spawned over three frames; each despawns one frame after crossing the line
+    let wave = app
+        .world()
+        .resource::<GoboRuntime>()
+        .resource_value("Wave")
+        .unwrap();
+    assert_eq!(wave.field("n").and_then(Value::as_i64), Some(3));
+    assert_eq!(count::<Hp>(&mut app), 0, "despawned after crossing y = 1.5");
+}
+
+#[test]
+fn despawn_waits_for_the_end_of_the_stage() {
+    let mut app = app();
+    load(
+        &mut app,
+        r#"
+component Mark { n: int = 0 }
+@schedule(Update)
+system a() {
+    for (e, var m) in query<Entity, mut Mark>() {
+        m.n += 1
+        e.despawn()
+        // still alive and readable until the stage ends
+        if e.is_alive() and (e.get<Mark>() ?? Mark { n: -1 }).n >= 0 { log::info("alive after despawn") }
+    }
+}
+"#,
+    );
+    let e = app.world_mut().spawn_empty().id();
+    app.world_mut()
+        .insert_script_component(e, "Mark", "()")
+        .unwrap();
+    frames(&mut app, 1);
+    assert!(app.world().get_entity(e).is_err());
+    assert_eq!(log(&mut app), vec!["alive after despawn".to_string()]);
+}
+
+#[test]
+fn insert_remove_and_optional_get() {
+    let mut app = app_with_rust_types();
+    load(
+        &mut app,
+        r#"
+component Tag { }
+@schedule(Update)
+system t() {
+    for (e, hp) in query<Entity, Hp>() {
+        e.insert(Tag {})
+        if let Some(h) = e.get<Hp>() { log::info("hp {h.cur}") }
+        if e.get<Tag>() == none { log::info("no tag yet") }
+        e.remove<Hp>()
+    }
+}
+"#,
+    );
+    let e = app.world_mut().spawn(Hp { cur: 3.0, max: 4.0 }).id();
+    frames(&mut app, 2);
+    assert!(app.world().entity(e).get::<Hp>().is_none());
+    let l = log(&mut app);
+    assert_eq!(l, vec!["hp 3.0".to_string()], "{l:?}");
+}
+
+#[test]
+fn set_res_takes_variables_and_update_syntax() {
+    let mut app = app();
+    load(
+        &mut app,
+        r#"
+resource Game { score: int = 0, lives: int = 3, speed: float = 1.0 }
+fn bumped(g: Game, by: int) -> Game { Game { score: g.score + by, ..g } }
+
+@schedule(Update)
+system s() {
+    var g = res<Game>()
+    g.lives -= 1
+    set_res(g)
+    set_res(bumped(res<Game>(), 10))
+    set_res(Game { speed: 2.5, ..res<Game>() })
+}
+"#,
+    );
+    frames(&mut app, 2);
+    let v = app
+        .world()
+        .resource::<GoboRuntime>()
+        .resource_value("Game")
+        .unwrap();
+    assert_eq!(v.field("score").and_then(Value::as_i64), Some(20));
+    assert_eq!(v.field("lives").and_then(Value::as_i64), Some(1));
+}
+
+#[test]
+fn a_wrong_value_for_set_res_says_what_it_wanted() {
+    let mut app = app();
+    let r = app.world_mut().gobo_load(
+        "resource G { n: int = 0 }\nstruct P { x: float }\n@schedule(Update)\nsystem s() {\n    let p = P { x: 1.0 }\n    set_res(p)\n}\n",
+    );
+    let why = r.rejected.expect("must be rejected");
+    assert!(
+        why.contains("`set_res` takes a value of a `resource` type, not `P`"),
+        "{why}"
+    );
+    assert!(!why.contains("cannot find function"), "{why}");
+}
+
+const BURSTS: &str = r#"
+behaviour Boom {
+    var heard: int = 0
+    on update(dt: float) { if heard < 100 { send(Burst { hue: 7, size: 2.5 }) } }
+    on message(p: Poke) { heard += p.n }
+}
+"#;
+
+#[test]
+fn scripts_send_rust_messages_and_rust_messages_reach_scripts() {
+    let mut app = app_with_rust_types();
+    #[derive(Resource, Default)]
+    struct Seen(Vec<Burst>);
+    app.init_resource::<Seen>().add_systems(
+        Update,
+        |mut r: MessageReader<Burst>, mut seen: ResMut<Seen>, mut pokes: MessageWriter<Poke>| {
+            for b in r.read() {
+                seen.0.push(b.clone());
+            }
+            pokes.write(Poke { n: 2 });
+        },
+    );
+    load(&mut app, BURSTS);
+    let e = app.world_mut().spawn_empty().id();
+    app.world_mut().add_behaviour(e, "Boom", None).unwrap();
+    frames(&mut app, 3);
+    let seen = app.world().resource::<Seen>();
+    assert!(seen.0.len() >= 2, "Rust got the bursts: {}", seen.0.len());
+    assert!(seen.0.iter().all(|b| *b == Burst { hue: 7, size: 2.5 }));
+    let v = app.world().behaviour_value(e, "Boom").unwrap();
+    assert!(v.field("heard").and_then(Value::as_i64).unwrap() >= 2);
+}
+
+#[test]
+fn a_script_spawns_an_entity_with_a_behaviour() {
+    let mut app = app();
+    load(
+        &mut app,
+        r#"
+behaviour Pulse {
+    var ticks: int = 0
+    on update(dt: float) { ticks += 1 }
+}
+behaviour Maker {
+    var made: bool = false
+    on update(dt: float) {
+        if not made {
+            made = true
+            spawn(Pulse);
+        }
+    }
+}
+"#,
+    );
+    let m = app.world_mut().spawn_empty().id();
+    app.world_mut().add_behaviour(m, "Maker", None).unwrap();
+    frames(&mut app, 4);
+    let rt = app.world().resource::<GoboRuntime>();
+    assert_eq!(rt.instance_count("Pulse"), 1);
+}
+
+#[test]
+fn a_changed_export_default_reaches_the_instances_that_still_hold_the_old_one() {
+    let mut app = app();
+    let v1 = |gap: &str, label: &str| {
+        format!(
+            "behaviour Gun {{\n    export gap: float = {gap}\n    export shots: int = 3\n    export tags: [int] = {label}\n    var n: int = 0\n    on update(dt: float) {{ n += 1 }}\n}}\n"
+        )
+    };
+    load(&mut app, &v1("0.5", "[1]"));
+    let (a, b) = {
+        let w = app.world_mut();
+        (w.spawn_empty().id(), w.spawn_empty().id())
+    };
+    app.world_mut().add_behaviour(a, "Gun", None).unwrap();
+    app.world_mut()
+        .add_behaviour(b, "Gun", Some("(gap: 0.9)"))
+        .unwrap();
+    frames(&mut app, 2);
+    let r = app.world_mut().gobo_load(&v1("0.2", "[2]"));
+    assert!(r.rejected.is_none());
+    let gap = |app: &App, e| {
+        app.world()
+            .behaviour_value(e, "Gun")
+            .unwrap()
+            .field("gap")
+            .and_then(Value::as_f64)
+            .unwrap()
+    };
+    assert_eq!(
+        gap(&app, a),
+        0.2,
+        "still held the old default: follows the new one"
+    );
+    assert_eq!(gap(&app, b), 0.9, "set by the user: keeps its value");
+    assert!(
+        r.exports_updated.contains(&("Gun".into(), "gap".into(), 1)),
+        "{:?}",
+        r.exports_updated
+    );
+    assert!(
+        r.exports_updated
+            .contains(&("Gun".into(), "tags".into(), 2)),
+        "{:?}",
+        r.exports_updated
+    );
+    assert!(r.to_ron().contains("exports_updated"));
+    assert!(r.to_string().contains("export defaults changed"));
+}

@@ -120,7 +120,7 @@ impl ComponentCodec for TransformCodec {
         self.id
     }
     fn goboi(&self) -> String {
-        "@component struct Transform {\n    translation: Vec3,\n    rotation: Quat,\n    scale: Vec3,\n}\n"
+        "@component struct Transform {\n    translation: Vec3 = Vec3(0.0, 0.0, 0.0),\n    rotation: Quat = Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 },\n    scale: Vec3 = Vec3(1.0, 1.0, 1.0),\n}\n"
             .to_string()
     }
     #[inline]
