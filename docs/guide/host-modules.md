@@ -1,20 +1,27 @@
 # Host modules: how a host adds vocabulary to the language
 
-> Guide page for Gobo L4f. The language core knows **types, generics, traits, coroutines, modules and
+> Guide page for Gobo L4f and L4g. The language core knows **types, generics, traits, coroutines, modules and
 > attributes**. Entities, components, queries, systems, `spawn` and `wait` are not part of it: a *host module*
-> provides them, and a script imports what it uses.
+> provides them, and a script imports what it uses. **Nothing appears from nowhere:** functions, types and
+> attributes (with their `@`) are all imported with `use`.
 
 ```gobo
-use ecs::{spawn, query, res, insert_res, send, @component, @resource, @system, @behaviour, @on}
+use bevy::Transform                                  // a Rust type, from the module `bevy`
+use volley::{Pad, Burst}                             // the game's own types, from the module named after its crate
+use math::Vec3
+use ecs::{spawn, query, res, send, despawn_all, Entity, @component, @resource, @system, @behaviour, @on}
 use time::wait
-use ecs::Entity
 
 @component struct Bullet { vy: float = 14.0, hostile: bool = false }
 @resource struct Game { score: int = 0 }
 
-@system(Update, after: [fire]) 
+@system(Update, after: [fire], run_if: playing)
 fn move_bullets(dt: float) {
-    for (e, b, t) in query<Entity, Bullet, mut Transform>() { t.translation.y += b.vy * dt }
+    var game = res<mut Game>()                       // written back after each change
+    for (e, b, t) in query<Entity, Bullet, mut Transform>() {
+        t.translation.y += b.vy * dt                 // `mut` is the write-back, no `var`
+        if t.translation.y > 6.0 { e.despawn() }     // commands on an entity are methods of `Entity`
+    }
 }
 ```
 
@@ -22,39 +29,72 @@ fn move_bullets(dt: float) {
 
 | From | Names | Import |
 |---|---|---|
-| `ecs` | functions `query removed res set_res spawn send trigger insert remove`; attributes `@component @resource @message @event @system(..) @behaviour(..) @on(..)` (and `@editor`, the companion of `@on`); the type `Entity` | `use ecs::{..}` or `use ecs::*` |
-| `time` | `wait wait_frames yield_frame next_frame wait_until tween tween_from` | `use time::wait` ... |
-| `math rand log` | the std modules (L4e) | `use math` ... |
+| `ecs` | functions `query removed res insert_res spawn send despawn_all`; attributes `@component @resource @message @event @system(..) @behaviour(..) @on(..)` (and `@editor`, the companion of `@on`); the type `Entity` with the methods `despawn is_alive insert remove trigger get has` | `use ecs::{..}` or `use ecs::*`; attributes with their `@`: `use ecs::@system` |
+| `time` | functions `wait wait_frames yield_frame next_frame wait_until tween tween_from`; the type `Timer` | `use time::{wait, Timer}` |
+| `editor` | attributes `@data @validate(T) @test @tool @menu @shortcut @reload @range @unit @group @visible_if @was`; the types `Curve CurveKey Gradient GradientStop Problem` | `use editor::{@range, Problem}` |
+| `math` | the std module (functions `sin min max clamp ..`, `math::range(n)`) and the types `Vec2 Vec3 Vec4 Quat Color Ease` | `use math` for `math::sin(x)`, `use math::{Vec3, Quat}` for the types |
+| `rand log` | the std modules | `use rand` ... |
+| `bevy` | the Bevy types the host registered (`Transform`, `Name`, ...) | `use bevy::Transform` |
+| the game's crate name | the types its `#[derive(GoboData)]` components and messages declare | `use volley::Pad` |
 
 The rule is the one of every module: a file that uses `query` without `use ecs::query` (or `use ecs::*`) gets
 `E0258 `query` comes from the host module `ecs`, which this file does not import`, with the quick fix *Add
-`use ecs::query`*; an import of a name the module does not have is `E0257` with a "did you mean". The companion
-`@editor` needs no import of its own once `on` is imported.
-The L4e keywords (`component`, `resource`, `message`, `event`, `system`, `behaviour`, `on hook(..)`) are gone:
-`E0260` with the quick fix *Migrate this file to the L4f syntax* (the same rewrite as `gobo migrate`, below).
+`use ecs::query`*; the same for `Vec3` (`use math::Vec3`), `Transform` (`use bevy::Transform`) and `@system`
+(`use ecs::@system`). An import of a name the module does not have is `E0257` with a "did you mean". The companion
+`@editor` needs no import of its own once `@on` is imported. A host module can also be used by a qualified call
+(`use time` then `time::wait(1.0)`).
+
+Older forms are errors with a quick fix that is the whole [`gobo migrate`](#gobo-migrate) of the file: `E0260` for the L4e
+keywords, `E0261` for L4g (`set_res`, `insert(e, c)`, the list helpers as free functions, `use ecs::system` without
+the `@`, `data`/`validate`/`test` keywords, attributes before the modifier), `E0266` for bare fields.
 
 ## The declaration of a module (Rust)
 
 A module is data, [`gobo_core::hostmod::HostModule`]: its functions (name, signature text, doc, whether they are
-written with generic arguments) and its attributes (name, what they may be written on, usage text, doc, the
-attribute they are a companion of). The registry `hostmod::modules()` is what the import gate, the migration
-tool and the language server read: completion after `use ecs::` and after `@`, auto-import, hover text, the quick
-fixes. Nothing in the checker, the compiler or the VM mentions a name from it.
+written with generic arguments), its attributes (name, what they may be written on, usage text, doc, the attribute
+they are a companion of), its methods on types (`Entity`) and its types. **A host adds its own module with
+`hostmod::register`**: the import gate, the migration tool and the language server (completion after `use game::` and
+after `@`, auto-import, hover, signature text, the quick fixes) read the registry; nothing in the checker, the
+compiler or the VM mentions a name from it.
 
 ```rust
-pub const TIME: HostModule = HostModule {
-    name: "time",
-    doc: "Waiting inside coroutines: the host decides what a frame and a second are.",
-    fns: &[f("wait", "wait(seconds: float)", "Suspend the coroutine for that many seconds.", false)],
-    attrs: &[],
+use gobo_core::hostmod::{self, HostAttr, HostFn, HostMethod, HostModule, Target};
+
+/// `use game::{despawn_all, @boss}`
+static GAME: HostModule = HostModule {
+    name: "game",
+    doc: "What my game adds to the language.",
+    fns: &[HostFn {
+        name: "despawn_all",
+        // generic: written with type arguments, `despawn_all<Bullet>()`; the bound is documented here
+        signature: "despawn_all<C: Component>()",
+        doc: "Despawn every entity that has the component C.",
+        generic: true,
+    }],
+    attrs: &[HostAttr {
+        name: "boss",
+        target: Target::Struct,
+        usage: "@boss(phases: 3) struct Name { export hp: float = 100.0 }",
+        doc: "A boss behaviour: the host adds the health bar and the music.",
+        companion_of: None,
+    }],
+    methods: &[HostMethod {
+        ty: "Entity",
+        name: "ping",
+        signature: "e.ping()",
+        doc: "Flash the entity.",
+    }],
     types: &[],
 };
+
+// once, when the plugin is built
+hostmod::register(&GAME);
 ```
 
-```rust
-a("system", Target::Fn, "@system(Update, after: [other]) fn name(dt: float)",
-  "A system: runs every frame in its schedule; its access set is computed from its queries and `res` calls.", None),
-```
+The *types* a Rust host declares come from `#[derive(GoboData)]`: `#[gobo(component, name = "Pad")]` puts the type in
+the module named after the crate (`use volley::Pad`; `#[gobo(module = "game")]` overrides it, `module = ""` leaves
+it in scope everywhere); `bevy_gobo` puts Bevy's own components in `bevy`. The `.goboi` interface file says it with
+`@component @module("bevy") struct Transform { .. }`, and that is what the gate and the migration read.
 
 ## What implements a module
 
@@ -64,42 +104,49 @@ annotated items into what the checker already has:
 * `@component struct`, `@resource struct`, `@message struct`, `@event struct` become plain structs with a role
   (components and resources are stored in scenes: their fields are exports);
 * `@system fn name(dt: float)` becomes a function with an **access set** computed from its `query<..>` and `res`
-  calls (scheduling and change detection read it), and every `query<..>`, `spawn(..)`, `send(..)`, `set_res(..)`
-  call site becomes the host calls of its *concrete* type list, once, at load time: a query is two host calls per
-  system, not two per entity, exactly as before L4f;
+  calls (scheduling and change detection read it); `run_if: f` puts `if not f() { return }` in front of its body;
+  every `query<..>`, `spawn(..)`, `send(..)`, `insert_res(..)` call site becomes the host calls of its *concrete*
+  type list, once, at load time: a query is two host calls per system, not two per entity;
+* `var g = res<mut G>()` and `if let Some(t) = e.get<mut C>()` become a local copy plus a write of the copy after each
+  statement that changes it (`insert_res(g)` / `e.insert(t)`); `despawn_all<C>()` is `for e in query<Entity>(with: C)
+  { e.despawn() }`;
 * `@behaviour(requires: [A, B]) struct` plus `impl` is a behaviour: see [behaviours](behaviours.md).
 
 `wait`, `wait_frames`, `yield_frame` compile to the core's *suspend with a reason* instruction (time, frames,
 condition); the host decides how a reason is resumed.
 
-The core attributes stay core because they are language or tooling level: `@test`, `@range`, `@unit`, `@group`,
-`@visible_if`, `@was`, `@reload`, `@tool`, `@menu`, `@shortcut`.
+**What is not a generic host function yet (Deviation, bead `l4g-followup`).** The mechanism the author asked for
+is a `.goboi` declaration `fn spawn<..C: Component>(components: ..C) -> Entity` with bounds and a variadic type pack,
+checked generically, plus a Rust callback per monomorphized call site that returns the operation baked into the
+bytecode, with `ecs.rs` moved out of `gobo-core`. What exists is the registry (functions, attributes, methods and
+types as data that a host registers) and the lowering pass above. The pass is still in `gobo-core`: it shares
+`EcsInfo` with the schema, the coroutine analysis and the language server, and the parser still reads the
+shapes `query<..>`, `res<..>()`, `get<..>()`, `has<..>()`, `remove<..>()` and `despawn_all<..>()`. Moving it means
+splitting `EcsInfo` and the AST items `Behaviour`/`Ecs`/`System`/`Query` out of the core, behind a lowering trait.
 
 ## Attribute syntax: one attribute with arguments
 
 Each declaration is **one attribute with arguments**, no companion attributes: `@system` (schedule positional,
-default `Update`; `after: [..]` and `before: [..]` list systems, paths like `bullets::move_bullets` allowed),
-`@behaviour(requires: [Transform], after: [Mover])`, `@on(update)`. Named arguments are `name: value`; an unknown
-argument is `E0262` with the list of the attribute's arguments (`run_if:` for systems is a follow-up). The
-attribute's schema lives in the host module's declaration, and the old `@schedule`, `@after` and `@before`
-attributes are `E0260` with the migration quick fix, which folds them into the one attribute. A field may
-carry attributes before or after its modifier: `export @range(0, 180) @unit("deg") open_angle: float = 90.0`.
+default `Update`; `after: [..]` and `before: [..]` list systems, paths like `bullets::move_bullets` allowed;
+`run_if: f`), `@behaviour(requires: [Transform], after: [Mover])`, `@on(update)`. Named arguments are
+`name: value`; an unknown argument is `E0262` with the list of the attribute's arguments. The attribute's schema
+lives in the host module's declaration. A field has its modifier first, then its attributes: `export @range(0, 180)
+@unit("deg") open_angle: float = 90.0`.
 
 ## `gobo migrate`
 
 ```
-gobo migrate [--check] [--rust] PATH...
+gobo migrate [--check] [--rust] [--interface FILE.goboi] PATH...
 ```
 
-Rewrites L4e scripts in place (a directory is walked for `.gobo` files), changing only the tokens that change, so
-comments and layout stay: keywords become attributes, hooks move into `impl Name { .. }` as `@on(kind) fn`
-methods with `var self`, `coro run()` gets `@on(run)`, and the `use ecs::{..}` / `use time::{..}` lines are added.
-Running it again changes nothing. `--rust` does the same to the string literals of `.rs` files (tests that embed
-scripts). The language server offers it as a quick fix on the first `E0260` of a file.
-
-## What is not done yet (L4f follow-ups)
-
-The module declarations are data plus a built-in lowering pass; a third-party host cannot yet register its own
-generic functions (with trait bounds and a variadic type pack) and a Rust resolution callback. Bevy's types
-(`Transform`, `Name`) and the game's Rust-registered types are still in scope without an import, and `Vec3`, `Quat`
-are still in the bare prelude. See the beads labelled `l4f-followup`.
+Rewrites older scripts in place (a directory is walked for `.gobo` files), changing only the tokens that change, so
+comments and layout stay. L4e to L4f: keywords become attributes, hooks move into `impl Name { .. }` as `@on(kind) fn`
+methods with `var self`. L4f to L4g: `var g = res<G>(); ..; set_res(g)` becomes `var g = res<mut G>()`, `for (var t, ..)`
+loses its `var`, bare fields become `self.x`, `self.entity.pos` becomes `self.transform.translation`, `insert(e, c)`
+becomes `e.insert(c)`, `map(xs, f)` becomes `xs.map(f)`, `range(n)` becomes `math::range(n)`, `math::imin` becomes
+`math::min`, `data`/`validate`/`test` become `@data`/`@validate(T)`/`@test("..")`, attributes are imported with their
+`@`, the modifier moves before the attributes, a bare behaviour field gets `var`, and the `use` lines for the
+modules and types a file uses are added. Types of the host interface are imported from the module the
+`.goboi` gives them (`--interface`, or a `.goboi` next to the script). Running it again changes nothing. `--rust`
+does the same to the string literals of `.rs` files. The language server offers it as a quick fix on the first
+error of each kind in a file.

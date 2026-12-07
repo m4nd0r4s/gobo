@@ -1,16 +1,15 @@
 # Spawning, commands, resources and messages
 
-> Guide page for Gobo L4e. All of this works in `bevy_gobo` (systems, hooks and coroutines).
+> Guide page for Gobo L4e and L4g (the entity commands are methods of `Entity`, written with `use ecs::{spawn, ..}`). All of this works in `bevy_gobo` (systems, hooks and coroutines).
 
 ## `spawn`, `despawn`, `insert`, `remove`
 
 ```gobo
 let e = spawn(Bullet { vy: 14.0 }, Transform { translation: Vec3(x, y, 0.0) })   // script and Rust components
 e.insert(Burst2 { size: 2.0 })                 // a component literal
-insert(e, Marker {})                           // the function form, same thing
-e.remove<Marker>()                             // remove(e, Marker) too
-e.despawn()                                    // despawn(e) too
-spawn(Pulse);                                  // a behaviour: attached with its default exports
+e.remove<Marker>()
+e.despawn()
+spawn(Pulse)                                   // a behaviour: attached with its default exports (no `;` needed to discard the Entity)
 ```
 
 * `spawn(a, b, ..)` takes literals of components (script `component`s, `Transform`, Rust components registered with
@@ -20,7 +19,7 @@ spawn(Pulse);                                  // a behaviour: attached with its
 * **Timing.** The entity and its components exist **at once** (the handle is valid immediately, queries later in the
   same stage see it, a running query loop does not: it iterates the snapshot it started with). `despawn` is applied
   **after the script stage**, so the entity's own hooks and later systems of the same stage still see a consistent
-  world, then `on destroy` runs. A **behaviour** (`spawn(Ship)`, `insert(e, Ship)`) attaches after the stage too (the
+  world, then `on destroy` runs. A **behaviour** (`spawn(Ship)`, `e.insert(Ship)`) attaches after the stage too (the
   runtime must be in the world), so its `on start` runs in the next stage; its `requires` are inserted with their
   defaults as always. There is no literal for a behaviour's exports yet: set them in the script or through a scene.
 * `e.get<C>() -> C?` (also for marker components with no fields), `e.has<C>() -> bool`.
@@ -47,9 +46,9 @@ fn bumped(g: Game, by: int) -> Game { Game { score: g.score + by, ..g } }   // u
 }
 ```
 
-`set_res`, `send`, `insert(e, ..)` and `trigger(e, ..)` take **any expression** of the right kind of type; a value of
-the wrong type says `` `set_res` takes a value of a `resource` type, not `P` ``. (They compile to a method every type
-of that role has; a program that defines its own function named `set_res`, `send`, `insert`, `trigger`, `remove` or
+`insert_res`, `send`, `e.insert(..)` and `e.trigger(..)` take **any expression** of the right kind of type; a value of
+the wrong type says `` `insert_res` takes a value of a `resource` type, not `P` ``. (They compile to a method every type
+of that role has; a program that defines its own function named `insert_res`, `send` or
 `spawn` keeps it.) Script resources are flat: no `string` or list fields.
 
 ## Struct update syntax
@@ -68,7 +67,7 @@ struct Burst { x: f32, y: f32, hue: i32, size: f32 }
 
 ```gobo
 send(Burst { x: p.x, y: p.y, hue: 2, size: 1.0 })       // Rust reads it with a MessageReader<Burst>
-on message(p: Poke) { .. }                              // a Rust MessageWriter<Poke> reaches this at the next script stage
+@on(message) fn message(var self, p: Poke) { .. }                            // a Rust MessageWriter<Poke> reaches this at the next script stage
 ```
 
 Both directions use Bevy's own `Messages<M>`. What a script sends is written to `Messages<M>` and also delivered to the

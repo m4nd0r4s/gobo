@@ -1,14 +1,15 @@
 # Behaviours, systems and hot reload
 
-> Guide page for Gobo L2, L3 and L4f. Everything below runs today in `bevy_gobo` (see `bevy/bevy_gobo/tests/`), except where a section says *not yet*.
+> Guide page for Gobo L2, L3, L4f and L4g. Everything below runs today in `bevy_gobo` (see `bevy/bevy_gobo/tests/`), except where a section says *not yet*.
 >
 > **Since L4f** the words below that say `behaviour`, `system`, `component` and `on update` mean the *attributes*
-> `@behaviour`, `@system`, `@component` and `@on(update)` of the host module `ecs` (`use ecs::{behaviour, on, system}`):
+> `@behaviour`, `@system`, `@component` and `@on(update)` of the host module `ecs` (`use ecs::{@behaviour, @on, @system}`: an attribute is imported with its `@`):
 > see [host-modules.md](host-modules.md). A behaviour is a `struct` (the state of one instance per entity; `export`
 > fields show in Details, `var` fields are runtime state) and an `impl` whose `@on(kind)` methods are its hooks:
 >
 > ```gobo
-> use ecs::{behaviour, on}
+> use ecs::{@behaviour, @on}
+> use bevy::Transform
 >
 > @behaviour(requires: [Transform])
 > struct Door {
@@ -28,10 +29,12 @@
 > ```
 >
 > Hook kinds: `start update fixed_update late_update enable disable despawn event message change reload edit run`;
-> `message` and `event` pick the message or event by the parameter's type. Inside hooks and methods the fields are
-> still reachable by their bare names (`angle`) as well as through `self.angle`, and a required component by
-> `self.transform` as well as by an injected parameter. A hook parameter that is a component the behaviour does
-> not list in `requires: [..]` is an error. `gobo migrate` rewrites the old form.
+> `message` and `event` pick the message or event by the parameter's type. **The hook is named by `@on(kind)`, the
+> method may be called anything** (`@on(update) fn tick(..)`; the same name twice is fine across kinds). **Inside a
+> behaviour only `self.field` names a field** (L4g): a bare `angle`, a bare `chase(p)` or `self.entity.pos` is `E0266`
+> with a fix; a required component arrives as a hook parameter (`var t: Transform`, `pad: Pad`; `self.transform`
+> also works) and `e: Entity` can be injected too. A hook parameter that is a component the behaviour does not list in
+> `requires: [..]` is an error. `gobo migrate` rewrites every older form.
 
 ## 1. Behaviour or system?
 
@@ -56,7 +59,7 @@ use math::Quat
 /// A hinged door.
 @behaviour(requires: [Transform])
 struct Door {
-    @group("Motion") @range(0, 180) @unit("deg") export open_angle: float = 90.0
+    export @group("Motion") @range(0, 180) @unit("deg") open_angle: float = 90.0
     export locked: bool = false          // saved in scenes, shown in Details
     var openness: float = 0.0            // runtime state: kept across hot reloads, never saved
     var target: float = 0.0
@@ -75,26 +78,40 @@ impl Door {
 }
 ```
 
-**Fields.** `export` fields are serialized in scenes (sparse: only values that differ from the default), shown in Details and overridable per instance. `var` fields are runtime state: not shown, not saved, kept across a hot reload. `var` is the explicit spelling of runtime state; a field written with neither modifier behaves as `var`. Inside a hook a bare name is `self.name`; a local or a parameter of the same name wins. State is **plain data** (numbers, `bool`, `Vec3`, `Quat`, `Color`-like structs, `Entity`, `Asset<T>`, payload-free enums, options of those, `Timer`) **or a value the host keeps for the instance**: a `string`, a list, a `Map`, a `Set`, a `Curve` or a `Gradient` (`export patrol: [Vec3]`, `var log: [int]`). Those are read and written like any field (`patrol[0] = p`, `names.push(n)`), saved in scenes and shown in Details, but each access copies the value, so keep them small. A payload enum or a struct with such a field is `E0226`; so is any heap field in a `component`, `event` or `message` (see `language-l3.md` §6).
+**Fields.** One rule for every declaration: `export` means shown in Details and saved in scenes (sparse: only values that differ from the default, overridable per instance); `var` means runtime state, not shown, not saved, kept across a hot reload. **A behaviour field needs one of them** (`E0267`; in a `@component`, `@resource`, `@message`, `@event` or `@data` struct every field is plain data and the modifier is optional: they are all exports). The modifier comes first, then the attributes: `export @range(0, 180) open_angle: float = 90.0`. Inside a hook a field is `self.name`. State is **plain data** (numbers, `bool`, `Vec3`, `Quat`, `Color`-like structs, `Entity`, `Asset<T>`, payload-free enums, options of those, `Timer`) **or a value the host keeps for the instance**: a `string`, a list, a `Map`, a `Set`, a `Curve` or a `Gradient` (`export patrol: [Vec3]`, `var log: [int]`). Those are read and written like any field (`patrol[0] = p`, `names.push(n)`), saved in scenes and shown in Details, but each access copies the value, so keep them small. A payload enum or a struct with such a field is `E0226`; so is any heap field in a `component`, `event` or `message` (see `language-l3.md` §6).
 
 **One behaviour per type per entity.** Two `Door`s on one entity are not possible; two *different* behaviours are.
 
 ## 3. Hooks and their order
 
-| Hook | Runs | Signature |
+The hook is chosen by the attribute: `@on(update) fn anything(var self, dt: float)`. The parameters after `self` are
+**injected** by the host in any order: `dt: float`, `e: Entity`, a component of `requires` (`var t: Transform` to write
+it), or the event, message or component the hook is about.
+
+| `@on(..)` | Runs | Parameters (besides `self`) |
 |---|---|---|
-| `on enable` | once when the behaviour is added (before `start`), and again each time it is re-enabled | `()` |
-| `on start` | once, at the first script stage after it was added | `()` |
-| `on update` | every frame, all instances of a type in **one VM entry** | `(dt: float)` |
-| `on fixed_update` | every fixed step (`FixedUpdate`), with the fixed `dt` | `(dt: float)` |
-| `on late_update` | every frame in `PostUpdate`, after transform propagation | `(dt: float)` |
-| `on event` | when an entity-targeted event reaches this entity | `(e: Event)` |
-| `on message` | for each buffered message of that type, every running instance | `(m: Message)` |
-| `on change` | when a component changed since the hook last ran (Bevy change detection) | `(c: Component, of: entity_field)` |
-| `on disable` | when it is disabled | `()` |
-| `on reload` | after a hot reload, state already migrated | `()` |
-| `on destroy` | after the behaviour was removed or its entity despawned | `()` |
-| `on edit` | in the editor, after a Details change (a field index); recorded in the type table and compiled, **called by the Studio's Edit World, not by `bevy_gobo`** | `(field: int)` |
+| `enable` | once when the behaviour is added (before `start`), and again each time it is re-enabled | none |
+| `start` | once, at the first script stage after it was added | none |
+| `update` | every frame, all instances of a type in **one VM entry** | `dt: float` |
+| `fixed_update` | every fixed step (`FixedUpdate`), with the fixed `dt` | `dt: float` |
+| `late_update` | every frame in `PostUpdate`, after transform propagation | `dt: float` |
+| `event` | when an entity-targeted event reaches this entity | `e: Event` |
+| `message` | for each buffered message of that type, every running instance | `m: Message` |
+| `change` | when a component changed since the hook last ran (Bevy change detection) | `c: Component, of: entity_field` |
+| `disable` | when it is disabled | none |
+| `reload` | after a hot reload, state already migrated | none |
+| `despawn` | after the behaviour was removed or its entity despawned | none |
+| `edit` | in the editor, after a Details change (a field index); recorded in the type table and compiled, **called by the Studio's Edit World, not by `bevy_gobo`** | `field: int` |
+| `run` | the main coroutine (`@on(run) coro run(var self)`), started after `start` | none |
+
+When commands apply (`spawn`, `e.despawn()`, `e.insert(..)`, `despawn_all<C>()`, `send`, `insert_res`):
+
+| Command | Takes effect |
+|---|---|
+| `spawn(..)` | the entity exists **at once** (the handle is valid, `e.insert(..)` works), queries later in the stage see it |
+| `e.insert(c)`, `e.remove<C>()`, `e.trigger(ev)`, `send(m)` | **after the stage** (step 6: delivered with the other events and messages) |
+| `e.despawn()`, `despawn_all<C>()` | **after the stage**: until then the entity is still in the world (a restart shows the old entities for one frame unless the script skips them) |
+| `insert_res(r)`, `var g = res<mut R>()` writes | at once for scripts (the copy in the VM), and visible to Rust after the stage |
 
 **The script stage** is one exclusive system in `Update`. Its order is fixed, so a replay is exact:
 
@@ -104,15 +121,15 @@ impl Door {
 4. `on change` handlers;
 5. `on update`, one batch per behaviour type, types in `before:` / `after:` order (`@behaviour(requires: [Transform], after: [Mover])`);
 6. events and messages scripts and Rust sent, delivered at the end of the batches (handlers may send more; delivery repeats a few rounds);
-7. despawns scripts asked for (`despawn(e)` is applied *after* the stage, so the entity's own hooks see a consistent world), then `on destroy`.
+7. despawns scripts asked for (`e.despawn()` is applied *after* the stage, so the entity's own hooks see a consistent world), then `@on(despawn)`.
 
-Due coroutine tasks (§6) run between 5 and 6. `on fixed_update` runs with the `FixedUpdate` systems; `on late_update` with the `PostUpdate` ones.
+Due coroutine tasks (§6) run between 5 and 6. `@on(fixed_update)` runs with the `FixedUpdate` systems; `@on(late_update)` with the `PostUpdate` ones.
 
 **Hooks cannot wait.** A hook runs to completion; `wait` inside one is a compile error (a coroutine can wait, see §6).
 
 **A trap disables only that behaviour.** A hook that traps (index out of bounds, out of fuel, a failed `assert`) leaves its instance **exactly as it was before the hook** (nothing half-written), marks it `Faulted`, and reports a *Problem* with the file, line and backtrace. The other instances of the type and every other behaviour keep running. A reload clears faults; `resume_behaviour(entity, "Door")` is the editor's *Resume*.
 
-`@editor on update(dt: float)` is accepted and recorded in the type table for the Studio's Edit World; `bevy_gobo` runs only play-mode hooks.
+`@on(update) @editor fn update(var self, dt: float)` is accepted and recorded in the type table for the Studio's Edit World; `bevy_gobo` runs only play-mode hooks.
 
 ## 4. `requires`: components a behaviour needs
 
@@ -127,15 +144,15 @@ struct PlayerMove {
 }
 
 impl PlayerMove {
-    @on(fixed_update) fn fixed_update(var self, dt: float) {
-        self.transform.translation = self.transform.translation + Vec3(self.input.x * self.speed * dt, 0.0, self.input.y * self.speed * dt)
+    @on(fixed_update) fn fixed_update(var self, dt: float, var t: Transform, input: Input) {
+        t.translation = t.translation + Vec3(input.x * self.speed * dt, 0.0, input.y * self.speed * dt)
     }
 }
 ```
 
-* Each required component becomes a **non-optional typed field**: `self.transform`, `self.input` (or `transform`, `input` bare). `self.transform.translation.x += 1.0` works; the component is copied in before the hook and written back after, **only if the script changed it** (so a hook that writes the value it read does not mark the component `Changed`).
+* Each required component becomes a **non-optional typed field** that a hook receives as a parameter (`var t: Transform`; `self.transform` is the same value). `t.translation.x += 1.0` works; the component is copied in before the hook and written back after, **only if the script changed it** (so a hook that writes the value it read does not mark the component `Changed`).
 * Adding the behaviour inserts the required components that are missing, with their defaults (Bevy *Required Components* semantics, implemented in the behaviour component's `on_add`: Bevy cannot register a requirement for a type known only at run time).
-* **`self.entity.pos`** (also `.rotation`, `.scale`) is sugar for `self.transform.translation` and compiles only when `Transform` is required; otherwise it is error `E0221` with the fix-it *add `requires Transform`*. Not every entity has a `Transform`; the behaviour says whether it needs one.
+* There is **no `self.entity.pos` sugar** any more (L4g): write `t.translation`. A component the behaviour does not require is error `E0221` with the fix-it *add `Transform` to `requires`*. Not every entity has a `Transform`; the behaviour says whether it needs one.
 * A dependency that is optional stays a call: `entity.get<C>()` returns `C?`.
 
 ## 5. Composition, never inheritance
@@ -297,7 +314,7 @@ impl Watcher {
 }
 ```
 
-`e.get<C>()` is `C?`, `e.has<C>()` a `bool`, `res<R>()` the value of a script `resource` (they live in the runtime and survive a reload when the layout is unchanged). To change another entity's component use `insert(e, C { .. })`.
+`e.get<C>()` is `C?`, `e.has<C>()` a `bool`, `res<R>()` the value of a script `resource` (they live in the runtime and survive a reload when the layout is unchanged). To change another entity's component bind it with `get<mut C>()` (written back) or use `e.insert(C { .. })`.
 
 ## 7. Systems and queries
 
@@ -323,12 +340,14 @@ use ecs::Entity
 }
 ```
 
-* A query item is a component (`mut` for write access, then `var` on the loop name), `Entity`, or `Option<Component>` (the cell is `C?`). One loop name per item.
+* A query item is a component (`mut` for write access: the loop name then writes back, no `var` is written), `Entity`, or `Option<Component>` (the cell is `C?`). One loop name per item. Changing an item that is not `mut` is `E0265`; an item the loop never uses only filters (lint `W0305`: write `_name` or use `with: C`).
+* **Write access is `mut`, never a silent copy:** `var g = res<mut Game>()` and `if let Some(t) = e.get<mut Transform>() { t.translation.y = 0.0 }` write the copy back after each statement that changes it; `let g = res<Game>()` and `e.get<C>()` are read-only (`var g = res<Game>()` is `E0264`). Holding a `res<mut R>()` across a `wait` is `E0263` (the copy would be stale). `insert_res(value)` replaces a resource.
+* **`despawn_all<C>()`** despawns every entity with `C` (a `@system` command).
 * **Filters:** `with:`, `without:`, `changed:` (`Changed<C>`), `added:` (`Added<C>`), `any_of: (A, B)`. A tuple takes several types.
 * **`removed<C>()`** is an iterator over the entities that lost `C` since the world's trackers were last cleared (once per frame in a normal app): `for e in removed<Marker>() { .. }`.
 * **Change ticks, as Bevy has them:** `changed:` and `added:` mean *since this system last ran*; a system does not see its own writes from its previous run. A `mut` item is written back **only for the cells the script changed**, so an unchanged value never marks `Changed`. `a ?= b` assigns only if different (`if a != b { a = b }`).
 * **Cost:** a query is two host calls, not two per entity: the host copies the rows into a list of flat structs, the loop runs over the list inside the VM, and the changed cells are written back once. Rust components cross by `#[derive(GoboData)]` (direct field loads) or by reflection (any `#[reflect(Component, Default)]` struct of numbers and math types, no derive).
-* **Commands:** `spawn(C { .. }, ..)`, `insert(e, C { .. })`, `remove(e, C)`, `trigger(e, Ev { .. })` (or `e.trigger(Ev { .. })`), `send(Msg { .. })`, `set_res(r)` and `despawn(e)` take effect at the points the stage order above says. See [spawning](spawning.md): `spawn`, `insert`, `set_res`, `send` and `trigger` take any expression of the right kind of type, not only literals, and `despawn` is applied after the stage.
+* **Commands:** `spawn(C { .. }, ..)`, `e.insert(C { .. })`, `e.remove<C>()`, `e.trigger(Ev { .. })`, `e.despawn()`, `send(Msg { .. })`, `insert_res(r)` and `despawn_all<C>()` take effect at the points the table in §3 says. The entity commands are **methods of `Entity`** (the free functions `insert(e, c)`, `remove`, `trigger` are gone: `gobo migrate`). See [spawning](spawning.md): `spawn`, `e.insert`, `insert_res`, `send` and `e.trigger` take any expression of the right kind of type, not only literals.
 
 `system` parameters are `dt: float` or none. A trap in a system disables that system and reports a Problem.
 

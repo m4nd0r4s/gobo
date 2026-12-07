@@ -28,13 +28,13 @@ A script with no `gobo.toml` above it is a **lone script** (a module with no nam
 use ecs::@component
 @component struct Bullet { vx: float = 60.0 }
 enum Kind { Slow, Fast }
-fn spawn(kind: Kind) -> Bullet { Bullet { vx: if kind == Kind::Fast { 120.0 } else { 60.0 } } }
+fn make(kind: Kind) -> Bullet { Bullet { vx: if kind == Kind::Fast { 120.0 } else { 60.0 } } }
 ```
 
 ```gobo
 // player.gobo
 use bullets::Bullet                 // one item
-use bullets::{Kind, spawn}          // several
+use bullets::{Kind, make}          // several
 use enemies::formation              // a module (then `formation::volley(3)`)
 use math::lerp
 use ecs::{query, @system}
@@ -43,8 +43,8 @@ use math                      // a host module, exactly as before: one `use` for
 @system fn fly(dt: float) {
     for b in query<mut Bullet>() { b.vx = math::lerp(b.vx, 0.0, dt) }
 }
-fn shoot() -> Bullet { spawn(Kind::Fast) }
-fn again() -> Bullet { bullets::spawn(bullets::Kind::Slow) }   // a qualified path needs no `use`
+fn shoot() -> Bullet { make(Kind::Fast) }
+fn again() -> Bullet { bullets::make(bullets::Kind::Slow) }   // a qualified path needs no `use`
 ```
 
 | Form | Brings in |

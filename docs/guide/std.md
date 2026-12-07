@@ -32,8 +32,9 @@ fn jitter(base: float) -> float {
 |---|---|
 | `sin cos tan asin acos atan atan2(y, x) exp ln pow(x, y) sqrt` | float functions, one VM op each (no host call) |
 | `floor ceil round trunc fract` | float to float (`math::floor(x) as int` makes an int) |
-| `abs min max clamp(x, lo, hi) lerp(a, b, t) approach(cur, target, step) sign radians degrees` | float helpers |
-| `imin imax iabs iclamp` | the int forms. There is **no overloading**, so the int versions have an `i` in front |
+| `abs min max clamp(x, lo, hi) sign` | **generic over numbers** (`T: Num`: `int` or `float`): `math::min(2, 3)` is an int, `math::min(2.0, 3.0)` a float; floats keep the VM op, ints are a short function in the prelude. `imin imax iabs iclamp` are gone (`gobo migrate`) |
+| `lerp(a, b, t) approach(cur, target, step) radians degrees` | float helpers |
+| `range(n)` | the list `[0, 1, .., n - 1]` |
 | `PI TAU E` | constants (`math::PI`) |
 
 Methods on values stay methods: `x.sqrt()`, `x.abs()`, `a.min(b)`, `v.length()`, `list.len()`.
@@ -57,25 +58,31 @@ the same sequence on every platform. The host can seed too (`Vm::seed_rng`). Rec
 `use log` for `log::info(..)` and friends (see [logging](logging.md)); `print` needs no import. `time::dt()` and
 `time::elapsed()` are the host's (`bevy_gobo`): `use time`.
 
-## The prelude (what is in scope without a `use`) since L4f
+## The prelude (what is in scope without a `use`) since L4g
 
-The language core knows nothing about entities or time. What is in scope without a `use` is only:
+The language core knows nothing about entities, time, vectors or the editor. What is in scope without a `use` is only:
 
-* **types:** `int float bool string Option (T?) Result [T] (list) Map Set`, and, still bare (follow-up: they move into
-  `math`), `Vec2 Vec3 Vec4 Quat Color`, `Timer`, the editor structs `Curve CurveKey Gradient GradientStop Problem`, `Ease`;
-  `Entity` is the host's (`ecs`), importable with `use ecs::Entity` but still in scope without it;
-* **language intrinsics:** `Some Ok Err none`, `assert assert_eq assert_ne fail`, `print`, `Vec3(..) dot length`,
-  `animate race all` (coroutine structure);
-* **small helpers still global:** the list helpers `map filter fold any all contains index_of sum reversed range
-  sort_by set first_where`, `warn error` (build a `Problem`), `ease_apply`.
+* **types:** `int float bool string`, `Option` (`T?`), `Result`, `[T]` (list), `Map<K, V>`, `Set<T>`;
+* **language intrinsics:** `Some Ok Err none`, `assert assert_eq assert_ne fail`, `print`, and the coroutine structure
+  `race`, `all` and `animate`;
+* **methods on lists** (declared once in the prelude, called with method syntax): `xs.map(f)`, `filter`, `fold`, `any`,
+  `all`, `contains`, `index_of`, `sum`, `reversed`, `sort_by`, `set`, `first_where` (a list method only: `"abc".contains("a")`
+  is `E0114`, not the list one), plus the built-in `len`, `push`, `insert`, `remove`.
 
-**Moved to host modules (import them, [host-modules.md](host-modules.md)):**
+Everything else is imported:
 
-| Was global | Now |
+| Was in the prelude | Now |
 |---|---|
-| `query removed res set_res spawn send trigger insert remove` | `use ecs::{..}` |
+| `Vec2 Vec3 Vec4 Quat Color Ease` | `use math::{Vec3, Quat, ..}` |
+| `Timer` | `use time::Timer` (its `finished` is a field; `just_finished()` is the method) |
+| `Curve CurveKey Gradient GradientStop Problem` | `use editor::{Curve, Gradient, Problem}`; `warn(m, at)` is `Problem::warn(m, at)` |
+| `Entity` (was importable but not required) | `use ecs::Entity` |
+| `Transform`, `Name`, a game's components | `use bevy::Transform`, `use volley::Pad` (the module named in the interface) |
+| `map filter fold ..` as free functions | methods of lists; `range(n)` is `math::range(n)` |
+| `query removed res set_res spawn send trigger insert remove` | `use ecs::{query, res, insert_res, spawn, send, ..}`; `trigger`, `insert`, `remove` are methods of `Entity` |
 | `wait wait_frames yield_frame next_frame wait_until tween tween_from` | `use time::{..}` |
-| the words `component event message resource system behaviour` and `on hook(..)` | attributes `@component ..` `@system` `@behaviour` `@on(hook)`, `use ecs::{..}` |
+| the words `component event message resource system behaviour data validate test` and `on hook(..)` | attributes `@component ..`, `@data`, `@validate(T)`, `@test("..")`, `@on(hook)`; `use ecs::{@component, ..}`, `use editor::{@data, ..}` |
+| `@range @unit @group @visible_if @was @reload @tool @menu @shortcut @test` | `use editor::{@range, ..}` |
 
-Not done yet (beads `l4f-followup`): the Rust-declared types (`Transform`, `Name`, the game's own components) are
-still in scope without an import, and `Vec2 Vec3 Vec4 Quat Mat4` are still bare.
+A type is imported by the module that declares it; the check is per file and syntactic like the std modules' rule.
+`gobo migrate` adds the lines.

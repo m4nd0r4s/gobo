@@ -152,7 +152,7 @@ The debugger is the Debug Adapter Protocol, so VS Code and the Studio are both c
   tasks (`Shade.run  shade_7 · wait 0.8 s`) each with its own Call Stack; Variables: *Locals*, *Self* (the
   behaviour's fields), *Components*; Watch and hover evaluate Gobo **read-only under fuel**.
 * **The Debug Console is a REPL** against the frame (stopped) or the live world (running):
-  `res<Score>().points`, `set_res(Score { points: 0 })`, `insert(entity::named("door_hall"), Locked {})`,
+  `res<Score>().points`, `insert_res(Score { points: 0 })`, `entity::named("door_hall").insert(Locked {})`,
   `entity::named("door_hall").get<Door>()`. Read-only in watches, the project tier in the console, both under
   fuel. Custom request: `gobo/eval {expression, frameId?}`.
 
