@@ -114,7 +114,7 @@ fn analyze_user(
     let ex = crate::assets::expand(&mut module, src.len() as u32, assets);
     diags.extend(ex.diags.iter().cloned());
     sugar::apply(&mut module, prelude_items);
-    let ds = ecs::desugar(module, prelude_items);
+    let ds = crate::lowering::default_lowering().lower(module, prelude_items);
     diags.extend(ds.diags);
     let mut module = ds.module;
     let at = module.items.len() - ds.host_items;
@@ -139,11 +139,11 @@ fn analyze_user(
     let mut hir = checked.hir;
     if bodies {
         if clean {
-            diags.extend(ecs::validate(&hir, &ds.info));
+            diags.extend(crate::lowering::default_lowering().validate(&hir, ds.info.as_ref()));
         }
-        diags.extend(coro::analyze(&mut hir, &ds.info));
+        diags.extend(coro::analyze(&mut hir, ds.info.as_ref()));
     }
-    hir.ecs = ds.info;
+    hir.ecs = ecs::EcsInfo::from_host(ds.info.as_ref());
     hir.asset_deps = ex.deps.clone();
     ex.adjust(&mut diags);
     diags.sort_by_key(|d| (d.span.start, d.span.end));

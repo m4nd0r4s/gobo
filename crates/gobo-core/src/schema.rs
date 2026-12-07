@@ -11,6 +11,7 @@
 //!
 //! The table format is versioned: [`FORMAT_VERSION`] is bumped on every incompatible change.
 use crate::hir::{CmpOp, ColorSpace, Cond, FieldAttrs, HExpr, HKind, Hir, Intrinsic};
+use crate::lowering::HostInfo;
 use crate::ty::{HostSig, Ty, Types};
 use gobo_syntax::Diagnostic;
 use gobo_syntax::ast::UnOp;
@@ -292,22 +293,6 @@ pub fn type_table(module: &str, src: &str, host: &[HostSig]) -> Result<TypeTable
     Ok(TypeTable::from_hir(module, &hir))
 }
 
-fn ecs_role(e: &crate::ecs::EcsInfo, name: &str) -> &'static str {
-    if e.behaviour(name).is_some() {
-        "behaviour"
-    } else if e.components.iter().any(|t| t.name == name) {
-        "component"
-    } else if e.events.iter().any(|t| t.name == name) {
-        "event"
-    } else if e.messages.iter().any(|t| t.name == name) {
-        "message"
-    } else if e.resources.iter().any(|t| t.name == name) {
-        "resource"
-    } else {
-        ""
-    }
-}
-
 impl TypeTable {
     pub fn from_hir(module: &str, hir: &Hir) -> TypeTable {
         let tys = Types {
@@ -319,7 +304,7 @@ impl TypeTable {
             .iter()
             .filter(|d| (d.sid as usize) >= hir.prelude_structs)
             // the hidden struct of a behaviour's reference-counted fields is listed with it
-            .filter(|d| !d.name.ends_with("$rc") && !d.name.ends_with("$init"))
+            .filter(|d| !HostInfo::hidden_struct(&hir.ecs, &d.name))
             .map(|d| TypeDesc {
                 name: d.name.clone(),
                 data: d.data,
@@ -346,7 +331,7 @@ impl TypeTable {
                     })
                     .collect(),
                 validator: d.validator.clone(),
-                role: ecs_role(&hir.ecs, &d.name).to_string(),
+                role: HostInfo::type_role(&hir.ecs, &d.name).to_string(),
                 requires: hir
                     .ecs
                     .behaviour(&d.name)

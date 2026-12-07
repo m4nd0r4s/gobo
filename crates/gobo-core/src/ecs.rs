@@ -277,7 +277,76 @@ fn is_rc_type(t: &TypeExpr) -> bool {
     }
 }
 
+impl crate::lowering::HostInfo for EcsInfo {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn run_to_completion(&self, func: &str) -> Option<String> {
+        // the hooks of the behaviours run to completion in one VM entry, and so do the systems
+        if self
+            .behaviours
+            .iter()
+            .any(|b| b.hooks.iter().any(|h| h.func == func))
+        {
+            let hook = func.rsplit("::").next().unwrap_or(func);
+            let hook = hook.split('$').next().unwrap_or(hook);
+            return Some(format!("`{}`", hook.replacen("on_", "on ", 1)));
+        }
+        self.systems
+            .iter()
+            .any(|s| s.name == func)
+            .then(|| format!("the system `{func}`"))
+    }
+    fn type_role(&self, name: &str) -> &'static str {
+        if self.behaviour(name).is_some() {
+            "behaviour"
+        } else if self.components.iter().any(|t| t.name == name) {
+            "component"
+        } else if self.events.iter().any(|t| t.name == name) {
+            "event"
+        } else if self.messages.iter().any(|t| t.name == name) {
+            "message"
+        } else if self.resources.iter().any(|t| t.name == name) {
+            "resource"
+        } else {
+            ""
+        }
+    }
+    fn hidden_struct(&self, name: &str) -> bool {
+        name.ends_with("$rc") || name.ends_with("$init")
+    }
+}
+
+/// The ECS vocabulary as the core's [`crate::lowering::Lowering`].
+pub struct EcsLowering;
+
+impl crate::lowering::Lowering for EcsLowering {
+    fn lower(&self, module: Module, skip: usize) -> crate::lowering::Lowered {
+        let d = desugar(module, skip);
+        crate::lowering::Lowered {
+            module: d.module,
+            info: Box::new(d.info),
+            diags: d.diags,
+            host_items: d.host_items,
+        }
+    }
+    fn validate(&self, hir: &Hir, info: &dyn crate::lowering::HostInfo) -> Vec<Diagnostic> {
+        match info.as_any().downcast_ref::<EcsInfo>() {
+            Some(e) => validate(hir, e),
+            None => Vec::new(),
+        }
+    }
+}
+
 impl EcsInfo {
+    /// The typed table of a lowering's [`crate::lowering::HostInfo`] (empty for another provider):
+    /// what `Hir::ecs` and `Program::ecs` hold for `bevy_gobo` and the language server.
+    pub fn from_host(info: &dyn crate::lowering::HostInfo) -> EcsInfo {
+        info.as_any()
+            .downcast_ref::<EcsInfo>()
+            .cloned()
+            .unwrap_or_default()
+    }
     pub fn behaviour(&self, name: &str) -> Option<&BehaviourInfo> {
         self.behaviours.iter().find(|b| b.name == name)
     }
@@ -2521,7 +2590,11 @@ impl Pass {
             },
             span,
         };
-        let idx = self.behaviours.iter().position(|n| n == behaviour).unwrap_or(0);
+        let idx = self
+            .behaviours
+            .iter()
+            .position(|n| n == behaviour)
+            .unwrap_or(0);
         let code = (OP_ATTACH << OP_SHIFT) | idx as i64;
         let fname = format!("cmd_{OP_ATTACH}_{init}");
         if self.cmds.insert(fname.clone()) {
@@ -2540,11 +2613,20 @@ impl Pass {
             kind: ExprKind::Call {
                 callee: Box::new(path(&format!("{QUERY_MODULE}::{fname}"), span)),
                 args: vec![
-                    Arg { var: false, expr: int(code, span) },
-                    Arg { var: false, expr: target },
                     Arg {
                         var: false,
-                        expr: Expr { kind: ExprKind::List(vec![lit]), span },
+                        expr: int(code, span),
+                    },
+                    Arg {
+                        var: false,
+                        expr: target,
+                    },
+                    Arg {
+                        var: false,
+                        expr: Expr {
+                            kind: ExprKind::List(vec![lit]),
+                            span,
+                        },
                     },
                 ],
             },

@@ -18,6 +18,7 @@ pub mod hir;
 pub mod hostgate;
 pub mod hostmod;
 pub mod log;
+pub mod lowering;
 pub mod migrate;
 pub mod migrate4g;
 pub mod project;
@@ -352,7 +353,7 @@ pub(crate) fn check_user_module(
     // the coroutine sugar (`wait_until(|| ..)`, `tween`, `ease::name`), then behaviours,
     // components, systems and queries become structs, impls and functions
     sugar::apply(&mut module, prelude_items);
-    let ds = ecs::desugar(module, prelude_items);
+    let ds = lowering::default_lowering().lower(module, prelude_items);
     if ds
         .diags
         .iter()
@@ -382,13 +383,13 @@ pub(crate) fn check_user_module(
         ex.adjust(&mut d);
         d
     })?;
-    let mut post = ecs::validate(&hir, &ds.info);
-    post.extend(coro::analyze(&mut hir, &ds.info));
+    let mut post = lowering::default_lowering().validate(&hir, ds.info.as_ref());
+    post.extend(coro::analyze(&mut hir, ds.info.as_ref()));
     if !post.is_empty() {
         ex.adjust(&mut post);
         return Err(post);
     }
-    hir.ecs = ds.info;
+    hir.ecs = ecs::EcsInfo::from_host(ds.info.as_ref());
     hir.asset_deps = ex.deps;
     Ok(hir)
 }

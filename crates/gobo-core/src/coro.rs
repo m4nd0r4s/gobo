@@ -9,8 +9,8 @@
 //! * `validate` functions and `@test` functions (a test may be `@test coro`);
 //! * closures: `wait_until(|| ..)` and `animate(.., |k| ..)` call them every frame, so a closure
 //!   body is plain code. (The branches of a `race` are closures that *are* tasks.)
-use crate::ecs::EcsInfo;
 use crate::hir::*;
+use crate::lowering::HostInfo;
 use gobo_syntax::{Diagnostic, Span};
 use std::collections::HashSet;
 
@@ -188,7 +188,7 @@ fn place_children(p: &Place, f: &mut dyn FnMut(&HExpr)) {
 }
 
 /// Infer `may_yield` for every function and report the ones that must not yield.
-pub fn analyze(hir: &mut Hir, info: &EcsInfo) -> Vec<Diagnostic> {
+pub fn analyze(hir: &mut Hir, info: &dyn HostInfo) -> Vec<Diagnostic> {
     let n = hir.fns.len();
     let facts: Vec<Facts> = hir
         .fns
@@ -223,26 +223,14 @@ pub fn analyze(hir: &mut Hir, info: &EcsInfo) -> Vec<Diagnostic> {
             break;
         }
     }
-    // what must not yield, and what to call it in the message
-    let mut hook_names: HashSet<&str> = HashSet::new();
-    for b in &info.behaviours {
-        for h in &b.hooks {
-            hook_names.insert(h.func.as_str());
-        }
-    }
-    let system_names: HashSet<&str> = info.systems.iter().map(|s| s.name.as_str()).collect();
     let mut diags = Vec::new();
     let mut unmarked: Vec<usize> = Vec::new();
     for (i, f) in hir.fns.iter().enumerate() {
         if !yields[i] || f.branch {
             continue;
         }
-        let what = if hook_names.contains(f.name.as_str()) {
-            let hook = f.name.rsplit("::").next().unwrap_or(&f.name);
-            let hook = hook.split('$').next().unwrap_or(hook);
-            Some(format!("`{}`", hook.replacen("on_", "on ", 1)))
-        } else if system_names.contains(f.name.as_str()) {
-            Some(format!("the system `{}`", f.name))
+        let what = if let Some(w) = info.run_to_completion(&f.name) {
+            Some(w)
         } else if f.validate_of.is_some() {
             Some("a `validate` function".to_string())
         } else if f.attrs.test && !f.coro {
