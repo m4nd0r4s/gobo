@@ -15,7 +15,7 @@
 | 6 | Examples | **Done, five, each asserted headless**: Turret **both ways, identical frame by frame**, Guard (race, patrol, chase), Boss phases, MovingPlatform tween, wave Spawner |
 | 7 | B2 and the gate | **B2 met** in the interpreter: 28 to 30 ns per resume in the VM, 90 ns with the world, 224 to 256 bytes per suspended task including its frames, 0.18 ms for 2,000 resumes in a frame. The gate has Luau native and bulk columns (`.51`) (§3) |
 | 8 | Docs | this page, guide §6, *Deviations (L3)* |
-| – | Tests | core **183** (L2: 167); `bevy_gobo` **34** (L2: 17), plus the fuzz corpus and tokens for the coroutine syntax |
+| – | Tests | core **182** (L2: 167); `bevy_gobo` **35** (L2: 17), plus the fuzz corpus and tokens for the coroutine syntax |
 
 ## 1. What was built
 
