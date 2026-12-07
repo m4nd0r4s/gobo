@@ -130,7 +130,7 @@ loop the old closure form lowered to; `OP_REMOVE_RES` and the attach payload are
 
 `gobo migrate scripts` has nothing to do (the spellings Volley used were not the changed ones; its coroutine already said `coro`). By hand:
 the `Fire` resource and the `enemy_fire` system are one function, `fire_enemy()`, that the Director's coroutine calls; the `move_bullets`
-system is ordered after `place_formation`. `scripts/*.gobo` 296 lines (305 at L4h). `cargo build --release`; `gobo check scripts` 0 errors;
+system is ordered after `place_formation`. `scripts/*.gobo` 297 lines (305 at L4h). `cargo build --release`; `gobo check scripts` 0 errors;
 `VOLLEY_AUTOPLAY=1 VOLLEY_EXIT_AFTER=30` clears the formation (20.9 s, score 1200) and restarts; hot reload (`base_speed()` edited
 while it ran) reaches the Director (`base march speed 1.5`); `docs/img/volley-1.png` refreshed; "After L4i" in `docs/findings.md`.
 There was no `spawn` of a behaviour with export values worth changing in Volley (the ship is spawned by Rust).
