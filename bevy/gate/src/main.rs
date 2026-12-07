@@ -361,29 +361,43 @@ fn gobo_call(src: &str, name: &str, arg: i64) -> (Duration, i64) {
     (t.elapsed(), ret[0] as i64)
 }
 
+/// A Luau state with native code generation on or off (with the `luau-jit` feature it is on by
+/// default, and the L2 numbers were taken without the feature: interpreter only).
+fn luau(jit: bool) -> mlua::Lua {
+    let lua = mlua::Lua::new();
+    lua.enable_jit(jit);
+    lua
+}
+
 fn compute() {
     header(
         "Compute (one run, ms; lower is better)",
-        "Gobo | Luau | Rhai | Gobo/Luau | Gobo/Rhai",
+        "Gobo | Luau interpreter | Luau native | Rhai | Gobo/Luau interp. | Gobo/Luau native | Gobo/Rhai",
     );
-    let line = |name: &str, g: Duration, l: Duration, r: Duration| {
+    let line = |name: &str, g: Duration, li: Duration, ln: Duration, r: Duration| {
         println!(
-            "| {name} | {:.1} | {:.1} | {:.1} | {:.2}x | {:.2}x |",
+            "| {name} | {:.1} | {:.1} | {:.1} | {:.1} | {:.2}x | {:.2}x | {:.2}x |",
             ms(g),
-            ms(l),
+            ms(li),
+            ms(ln),
             ms(r),
-            g.as_secs_f64() / l.as_secs_f64(),
+            g.as_secs_f64() / li.as_secs_f64(),
+            g.as_secs_f64() / ln.as_secs_f64(),
             g.as_secs_f64() / r.as_secs_f64()
         );
     };
+    let lua_run = |jit: bool, src: &str, name: &str, arg: i64| -> (Duration, i64) {
+        let lua = luau(jit);
+        lua.load(src).exec().unwrap();
+        let f: mlua::Function = lua.globals().get(name).unwrap();
+        let t = Instant::now();
+        let r: i64 = f.call(arg).unwrap();
+        (t.elapsed(), r)
+    };
     // fib(30)
     let (g, gr) = gobo_call(FIB_GOBO, "fib", 30);
-    let lua = mlua::Lua::new();
-    lua.load(FIB_LUA).exec().unwrap();
-    let f: mlua::Function = lua.globals().get("fib").unwrap();
-    let t = Instant::now();
-    let lr: i64 = f.call(30).unwrap();
-    let l = t.elapsed();
+    let (li, lr) = lua_run(false, FIB_LUA, "fib", 30);
+    let (ln, lr2) = lua_run(true, FIB_LUA, "fib", 30);
     let eng = rhai::Engine::new();
     let ast = eng.compile(FIB_RHAI).unwrap();
     let t = Instant::now();
@@ -391,24 +405,20 @@ fn compute() {
         .call_fn(&mut rhai::Scope::new(), &ast, "fib", (30i64,))
         .unwrap();
     let r = t.elapsed();
-    assert!(gr == lr && lr == rr && gr == 832040);
-    line("fib(30)", g, l, r);
+    assert!(gr == lr && lr == lr2 && lr == rr && gr == 832040);
+    line("fib(30)", g, li, ln, r);
     // binary-trees depth 12, 20 trees
     let (g, gr) = gobo_call(BT_GOBO, "run", 12);
-    let lua = mlua::Lua::new();
-    lua.load(BT_LUA).exec().unwrap();
-    let f: mlua::Function = lua.globals().get("run").unwrap();
-    let t = Instant::now();
-    let lr: i64 = f.call(12).unwrap();
-    let l = t.elapsed();
+    let (li, lr) = lua_run(false, BT_LUA, "run", 12);
+    let (ln, lr2) = lua_run(true, BT_LUA, "run", 12);
     let ast = eng.compile(BT_RHAI).unwrap();
     let t = Instant::now();
     let rr: i64 = eng
         .call_fn(&mut rhai::Scope::new(), &ast, "run", (12i64,))
         .unwrap();
     let r = t.elapsed();
-    assert!(gr == lr && lr == rr, "{gr} {lr} {rr}");
-    line("binary-trees (depth 12, 20 trees)", g, l, r);
+    assert!(gr == lr && lr == lr2 && lr == rr, "{gr} {lr} {rr}");
+    line("binary-trees (depth 12, 20 trees)", g, li, ln, r);
     // host-call heavy: 1M calls of a host function
     let n = 1_000_000i64;
     let engine = gobo::Engine::<Counter>::new().module(Api::module());
@@ -423,24 +433,27 @@ fn compute() {
             .unwrap()
     };
     let g = t.elapsed();
-    let lua = mlua::Lua::new();
-    let acc = std::rc::Rc::new(Cell::new(0i64));
-    let a2 = acc.clone();
-    lua.globals()
-        .set(
-            "bump",
-            lua.create_function(move |_, n: i64| {
-                a2.set(a2.get() + n);
-                Ok(a2.get())
-            })
-            .unwrap(),
-        )
-        .unwrap();
-    lua.load(HOSTCALL_LUA).exec().unwrap();
-    let f: mlua::Function = lua.globals().get("run").unwrap();
-    let t = Instant::now();
-    let _: i64 = f.call(n).unwrap();
-    let l = t.elapsed();
+    let host_lua = |jit: bool| -> Duration {
+        let lua = luau(jit);
+        let acc = std::rc::Rc::new(Cell::new(0i64));
+        let a2 = acc.clone();
+        lua.globals()
+            .set(
+                "bump",
+                lua.create_function(move |_, n: i64| {
+                    a2.set(a2.get() + n);
+                    Ok(a2.get())
+                })
+                .unwrap(),
+            )
+            .unwrap();
+        lua.load(HOSTCALL_LUA).exec().unwrap();
+        let f: mlua::Function = lua.globals().get("run").unwrap();
+        let t = Instant::now();
+        let _: i64 = f.call(n).unwrap();
+        t.elapsed()
+    };
+    let (li, ln) = (host_lua(false), host_lua(true));
     let mut eng = rhai::Engine::new();
     let acc = std::rc::Rc::new(Cell::new(0i64));
     let a2 = acc.clone();
@@ -454,7 +467,7 @@ fn compute() {
         .call_fn(&mut rhai::Scope::new(), &ast, "run", (n,))
         .unwrap();
     let r = t.elapsed();
-    line("1M host calls", g, l, r);
+    line("1M host calls", g, li, ln, r);
 }
 
 // ---- frames -------------------------------------------------------------------------------------
@@ -500,13 +513,13 @@ fn frames() {
         .iter()
         .map(|e| e.to_bits() as i64)
         .collect();
-    let lua = mlua::Lua::new();
+    let lua = luau(false);
     luau_host(&lua);
     lua.load(LUAU_SRC).exec().unwrap();
     let f: mlua::Function = lua.globals().get("move_update").unwrap();
     let w = app.world_mut() as *mut World;
     row(
-        "Luau, one call per behaviour (2 host calls each)",
+        "Luau (interpreter), one call per behaviour (2 host calls each)",
         &measure(30, 300, || {
             WORLD.with(|c| c.set(w));
             for &e in &es {
@@ -548,7 +561,7 @@ fn frames() {
     );
     let f: mlua::Function = lua.globals().get("regen_update").unwrap();
     row(
-        "Luau, per entity (3 host calls each)",
+        "Luau (interpreter), per entity (3 host calls each)",
         &measure(30, 300, || {
             WORLD.with(|c| c.set(w));
             for &e in &es {
