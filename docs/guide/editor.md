@@ -120,3 +120,52 @@ let items = gobo_lsp::complete::complete(&ws, doc, offset);   // the protocol's 
 
 Positions are UTF-16 code units by default (UTF-8 if the client only offers it); the in-process API uses
 byte offsets.
+
+## `use asset`: typed assets
+
+```gobo
+use asset "materials/crystal.mat.ron" as crystal
+fn glow_of(i: crystal::Instance) -> float { i.glow * 4.0 }
+```
+
+`use asset "path" as name` makes the schema of a project asset into types: `name::Instance` (a material's
+per-instance fields), `name::Params`, and one struct per typed event (`beam_hit::Hit`). The schema comes from the
+host: in the Studio from the asset database, in `gobo-lsp` from `assets.schema.ron` in the project (reloaded when
+it changes), in a test from `TestAssets`. A typo is a normal error with a *did you mean*; a missing asset is
+`E0241` on the path; hover on the path, the alias or a type shows the fields; completion after `crystal::`
+lists the types. In-process: `Workspace::set_asset_schemas(Some(Arc::new(provider)))`. See
+[language-l4b.md](../language-l4b.md) section 1 for the provider contract.
+
+## Debugging
+
+The debugger is the Debug Adapter Protocol, so VS Code and the Studio are both clients.
+
+* **Launch a script or a test** (no game): `gobo dap` is the adapter. In VS Code: *Run and Debug*, the
+  configuration `{ "type": "gobo", "request": "launch", "program": "${file}", "test": "name" }` (or
+  `"entry": "main"`), or the lens *Debug test* above a test. Every coroutine is a thread; step over a `wait`
+  ends on the next line when that task resumes.
+* **Attach to a game**: `app.add_plugins(GoboDebugPlugin::new("127.0.0.1:4711"))`, then
+  `{ "type": "gobo", "request": "attach", "port": 4711, "scriptPath": "${file}" }`. A breakpoint freezes the
+  game's frame loop and not the editor.
+* **What you get**: line breakpoints with a condition (`a > 100`), a hit count (`>3`, `%4`) or a log message
+  (`a is {a}`); step in, over, out; pause (of a waiting task too); *Traps* under Breakpoints; Threads =
+  tasks (`Shade.run  shade_7 · wait 0.8 s`) each with its own Call Stack; Variables: *Locals*, *Self* (the
+  behaviour's fields), *Components*; Watch and hover evaluate Gobo **read-only under fuel**.
+* **The Debug Console is a REPL** against the frame (stopped) or the live world (running):
+  `res<Score>().points`, `set_res(Score { points: 0 })`, `insert(entity::named("door_hall"), Locked {})`,
+  `entity::named("door_hall").get<Door>()`. Read-only in watches, the project tier in the console, both under
+  fuel. Custom request: `gobo/eval {expression, frameId?}`.
+
+Exact steps with the example are in `editors/vscode/README.md` (`editors/vscode/examples/debug/brain.gobo`).
+Transport and protocol notes for the Studio: [language-l4b.md](../language-l4b.md) section 7.
+
+## Tests
+
+* `gobo test FILE [FILTER] [--junit F] [--json]`: text report, JUnit and, with `--json`, **one JSON object per
+  line** on stdout (`suite_start`, `test_start`, `test_result` with `status`, `message`, `line`, `column`,
+  `duration_ms`, `suite_end`, `compile_error`): what the Studio's Tests panel reads.
+* `@test coro fn` runs in **simulated time** (1/64 s a frame): `wait(1.0)` costs nothing.
+* **World tests** (headless `bevy_gobo`): `WorldTests::new(SCRIPT).populate(|app| { .. }).run(None)` runs every
+  `@test coro fn` in a fresh app at a fixed `dt`, asserting on components with `get<C>()`, `res<R>()`,
+  `entity::named(..)`.
+* The lens above every test: *Run test | Debug test*.

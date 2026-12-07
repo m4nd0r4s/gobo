@@ -21,6 +21,12 @@
 #    run of the edit fuzz (incremental re-parse against a full parse, every feature asked after
 #    every edit) and the keystroke latency budget (2,000 lines, 50 ms); and the VS Code extension's
 #    files are valid (node, if present);
+# 6c. the debugger and the tools around it (L4b): `gobo-dap` (a scripted DAP client against the VM,
+#    over channels, TCP and the pipes of `gobo dap`), the VM's hooks (`gobo-core` tests `debug`), the
+#    REPL and the debugger in a real Bevy app (bevy_gobo `debug`, `world_tests`: step 5), `use asset`
+#    (core, LSP and the `asset` fuzz target), and a smoke run of `gobo test --json` on the debug
+#    example; the cost of the hooks with no debugger attached is measured by
+#    `cargo bench -p gobo-bench --bench debugger` (see docs/language-l4b.md section 3);
 # 7. a short libFuzzer run of every target (parse, pipeline, verify, ron, fmt, interface,
 #    reparse, lsp, asset) when
 #    nightly and cargo-fuzz exist (GOBO_FUZZ_SECS, default 20; set 0 to skip), seeded with the
@@ -83,6 +89,11 @@ if command -v node >/dev/null 2>&1; then
 else
   echo "SKIP: node is not installed (the VS Code extension files were not checked)"
 fi
+
+step "debugger: gobo-dap tests, gobo test --json smoke"
+cargo test -p gobo-dap --release
+cargo test -p gobo-core --release --test debug --test assets --test testrunner
+./target/editor/gobo test editors/vscode/examples/debug/brain.gobo --json | grep -q '"event":"suite_end"'
 
 step "swap seam: rowan differential test"
 if (cd spikes/lossless-tree && cargo test --release --offline >/dev/null 2>&1); then
