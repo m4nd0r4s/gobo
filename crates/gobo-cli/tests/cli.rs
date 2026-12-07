@@ -205,3 +205,22 @@ fn gobo_fmt_formats_in_place_and_checks() {
         Some(1)
     );
 }
+
+#[test]
+fn check_of_a_project_reads_the_host_interface_next_to_it() {
+    let dir = std::env::temp_dir().join(format!("gobo-cli-goboi-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("gobo.toml"), "").unwrap();
+    std::fs::write(
+        dir.join("host.goboi"),
+        "@component struct Hp { cur: float }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("main.gobo"),
+        "use math\nfn main() -> float { let h = Hp { cur: 2.0 }\n math::sqrt(h.cur) }\n",
+    )
+    .unwrap();
+    let out = bin().arg("check").arg(&dir).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}

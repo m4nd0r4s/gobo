@@ -36,6 +36,40 @@ fn open_sources(path: &str) -> Result<Vec<ProjectSource>, String> {
     gobo_core::project::open(std::path::Path::new(path))
 }
 
+/// The `.goboi` files of the project a path names (a directory, or a file inside a script root),
+/// as one interface text: what a game writes with `GoboScriptsPlugin::write_interface`, so
+/// `gobo check scripts` agrees with the editor about `Transform` and the game's own types.
+fn interface_of(path: &str) -> Option<String> {
+    let p = std::path::Path::new(path);
+    let root = if p.is_dir() {
+        std::fs::canonicalize(p).ok()?
+    } else {
+        gobo_core::project::find_root(p)?
+    };
+    fn walk(dir: &std::path::Path, depth: u32, out: &mut Vec<std::path::PathBuf>) {
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for e in rd.flatten() {
+            let q = e.path();
+            if q.is_dir() && depth < 8 {
+                walk(&q, depth + 1, out);
+            } else if q.extension().is_some_and(|x| x == "goboi") {
+                out.push(q);
+            }
+        }
+    }
+    let mut files = Vec::new();
+    walk(&root, 0, &mut files);
+    files.sort();
+    let text: String = files
+        .iter()
+        .filter_map(|f| std::fs::read_to_string(f).ok())
+        .collect::<Vec<_>>()
+        .join("\n");
+    (!text.is_empty()).then_some(text)
+}
+
 fn module_name(path: &str) -> String {
     std::path::Path::new(path)
         .file_stem()
@@ -85,7 +119,8 @@ fn run_cmd(args: &[String]) -> Result<(), String> {
     };
     let sources = open_sources(file)?;
     let (hir, map) =
-        gobo_core::check_project(&sources, None, &[], true, None).map_err(|e| e.render())?;
+        gobo_core::check_project(&sources, interface_of(file).as_deref(), &[], true, None)
+            .map_err(|e| e.render())?;
     let table = gobo_core::schema::TypeTable::from_hir(&module_name(file), &hir);
     // a project's functions are `module::name`: a bare name works when only one has it
     let exact = table.fns.iter().find(|f| &f.name == func);
@@ -362,7 +397,12 @@ fn main() -> ExitCode {
             };
             match open_sources(file) {
                 Err(e) => fail(e),
-                Ok(srcs) => match gobo_core::compile_project(&srcs, None, &[], None) {
+                Ok(srcs) => match gobo_core::compile_project(
+                    &srcs,
+                    interface_of(file).as_deref(),
+                    &[],
+                    None,
+                ) {
                     Ok(_) if srcs.len() > 1 => {
                         println!("ok: {file} ({} files)", srcs.len());
                         ExitCode::SUCCESS
@@ -381,8 +421,14 @@ fn main() -> ExitCode {
             };
             match open_sources(file) {
                 Err(e) => fail(e),
-                Ok(srcs) => match gobo_core::check_project(&srcs, None, &[], false, None)
-                    .map(|(h, _)| gobo_core::schema::TypeTable::from_hir(&module_name(file), &h))
+                Ok(srcs) => match gobo_core::check_project(
+                    &srcs,
+                    interface_of(file).as_deref(),
+                    &[],
+                    false,
+                    None,
+                )
+                .map(|(h, _)| gobo_core::schema::TypeTable::from_hir(&module_name(file), &h))
                 {
                     Ok(t) => {
                         print!(
