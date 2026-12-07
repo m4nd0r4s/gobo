@@ -130,12 +130,28 @@ fn code_of(a: &rowan::SyntaxNode<GoboLang>) -> String {
     all[lead..end].to_string()
 }
 
+/// The declared name: `behaviour Door`, `component Health` and `system regen` begin with a
+/// contextual keyword (an identifier), so the name is the second identifier.
+fn decl_name(n: &rowan::SyntaxNode<GoboLang>) -> String {
+    let idents: Vec<String> = n
+        .children_with_tokens()
+        .filter_map(|c| c.into_token())
+        .filter(|t| t.kind() == K::Ident)
+        .map(|t| t.text().to_string())
+        .collect();
+    match n.kind() {
+        K::BehaviourDef | K::EcsTypeDef | K::SystemDef => idents.get(1).cloned(),
+        _ => idents.first().cloned(),
+    }
+    .unwrap_or_else(|| "?".into())
+}
+
 fn decls_rowan(green: &GreenNode) -> Vec<String> {
     let root = rowan::SyntaxNode::<GoboLang>::new_root(green.clone());
     let mut out = Vec::new();
     for n in root.children() {
         match n.kind() {
-            K::StructDef | K::DataDef => {
+            K::StructDef | K::DataDef | K::BehaviourDef | K::EcsTypeDef => {
                 let attrs = n.children().filter(|c| c.kind() == K::Attr).count();
                 out.push(format!(
                     "{} {} attrs={attrs}",
@@ -144,7 +160,7 @@ fn decls_rowan(green: &GreenNode) -> Vec<String> {
                     } else {
                         "struct"
                     },
-                    first_ident(&n).unwrap_or_else(|| "?".into()),
+                    decl_name(&n),
                 ));
                 for f in n.children().filter(|c| c.kind() == K::FieldDef) {
                     let attrs: Vec<String> = f
@@ -162,15 +178,12 @@ fn decls_rowan(green: &GreenNode) -> Vec<String> {
                     ));
                 }
             }
-            K::FnDef => {
+            K::FnDef | K::SystemDef => {
                 let params = n
                     .children()
                     .find(|c| c.kind() == K::ParamList)
                     .map_or(0, |p| p.children().filter(|c| c.kind() == K::Param).count());
-                out.push(format!(
-                    "fn {} params={params}",
-                    first_ident(&n).unwrap_or_else(|| "?".into())
-                ));
+                out.push(format!("fn {} params={params}", decl_name(&n)));
             }
             _ => {}
         }

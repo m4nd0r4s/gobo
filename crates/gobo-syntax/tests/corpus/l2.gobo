@@ -18,3 +18,37 @@ fn loops(n: int) -> int {
     let Some(c) = next(1) else { return -1 }
     sum + a + b + c
 }
+
+// L2 syntax: the ECS vocabulary.
+component Health { max: float = 100.0, current: float = 100.0 }
+component Regen { per_second: float = 2.0 }
+event Interacted { by: Entity }
+message Collected { value: int }
+
+/// A hinged door.
+@after(Mover)
+behaviour Door requires Transform, Health {
+    @group("Motion") @range(0, 180) export open_angle: float = 90.0
+    var openness: float = 0.0
+    var cooldown: Timer = Timer { duration: 0.5, repeating: true }
+
+    on start() { openness = 0.25 }
+    on update(dt: float) {
+        cooldown.tick(dt)
+        openness ?= approach(openness, 1.0, dt)
+        self.entity.rotation = Quat { x: 0.0, y: openness, z: 0.0, w: 1.0 }
+    }
+    on event(e: Interacted) { send(Collected { value: 1 }) }
+    on change(h: Health, of: owner) { openness = h.current }
+    fn open(var self) { openness = 1.0 }
+}
+
+@schedule(Update) @after(regenerate)
+system regenerate(dt: float) {
+    for (var health, regen) in query<mut Health, Regen>(without: Regen, changed: Health) {
+        health.current = min(health.max, health.current + regen.per_second * dt)
+    }
+    for var h in query<mut Health>() { h.current ?= 0.0 }
+    for (e, maybe) in query<Entity, Option<Regen>>(any_of: (Health, Regen)) { let x = e }
+    for e in removed<Regen>() { let y = e }
+}

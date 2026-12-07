@@ -106,7 +106,11 @@ fn continues(t: &Tok<'_>) -> bool {
 }
 
 fn is_generic(t: &Tok<'_>) -> bool {
-    matches!(t.kind, K::Lt | K::Gt) && matches!(t.parent, K::TypeRef | K::GenericParams)
+    matches!(t.kind, K::Lt | K::Gt)
+        && matches!(
+            t.parent,
+            K::TypeRef | K::GenericParams | K::QueryExpr | K::RemovedExpr
+        )
 }
 
 /// Does the pair `prev cur` get a space between them?
