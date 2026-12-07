@@ -59,6 +59,8 @@ pub struct Session {
     pub events: Vec<Json>,
     /// The thread the machine is stopped in, while it is.
     stopped_in: Option<i64>,
+    /// The editor sent `configurationDone`: it has set its breakpoints.
+    pub configured: bool,
 }
 
 const MAIN: i64 = 1;
@@ -184,6 +186,7 @@ impl Session {
             vars: Vec::new(),
             events: Vec::new(),
             stopped_in: None,
+            configured: false,
         }
     }
 
@@ -499,7 +502,10 @@ impl Session {
                 }
                 h.out.push(ok(req, obj([])));
             }
-            "configurationDone" => h.out.push(ok(req, obj([]))),
+            "configurationDone" => {
+                self.configured = true;
+                h.out.push(ok(req, obj([])));
+            }
             "setBreakpoints" => {
                 let items = args
                     .get("breakpoints")

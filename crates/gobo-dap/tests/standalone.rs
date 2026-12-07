@@ -1,0 +1,176 @@
+//! `gobo dap`: the stand-alone adapter runs a script (or a test) under the debugger, with the
+//! editor on the other end of a pair of pipes, as VS Code launches it.
+use gobo_dap::standalone;
+use gobo_lsp::json::{Json, obj};
+use gobo_lsp::server::{read_message, write_message};
+use std::io::BufReader;
+
+const SRC: &str = "fn helper(x: int) -> int {
+    let y = x * 2
+    y + 1
+}
+fn main() {
+    let a = helper(20)
+    let b = a + 1
+}
+@test coro fn waits() {
+    let t = 3
+    wait(0.5)
+    let u = t + 1
+}
+";
+
+struct Editor {
+    w: std::io::PipeWriter,
+    r: BufReader<std::io::PipeReader>,
+    seq: i64,
+    events: Vec<Json>,
+}
+
+impl Editor {
+    fn send(&mut self, command: &str, args: Json) -> i64 {
+        self.seq += 1;
+        write_message(
+            &mut self.w,
+            &obj([
+                ("seq", self.seq.into()),
+                ("type", "request".into()),
+                ("command", command.into()),
+                ("arguments", args),
+            ]),
+        )
+        .unwrap();
+        self.seq
+    }
+    fn req(&mut self, command: &str, args: Json) -> Json {
+        let seq = self.send(command, args);
+        loop {
+            let m = read_message(&mut self.r).unwrap().expect("adapter closed");
+            if m.get("request_seq").and_then(Json::as_i64) == Some(seq) {
+                return m;
+            }
+            self.events.push(m);
+        }
+    }
+    fn event(&mut self, name: &str) -> Json {
+        if let Some(i) = self
+            .events
+            .iter()
+            .position(|e| e.get("event").and_then(Json::as_str) == Some(name))
+        {
+            return self.events.remove(i);
+        }
+        loop {
+            let m = read_message(&mut self.r).unwrap().expect("adapter closed");
+            if m.get("event").and_then(Json::as_str) == Some(name) {
+                return m;
+            }
+            self.events.push(m);
+        }
+    }
+    fn top(&mut self, tid: i64) -> (String, i64) {
+        let st = self.req("stackTrace", obj([("threadId", tid.into())]));
+        let f = &st
+            .path("body.stackFrames")
+            .and_then(Json::as_array)
+            .unwrap()[0];
+        (
+            f.get("name").and_then(Json::as_str).unwrap().to_string(),
+            f.get("line").and_then(Json::as_i64).unwrap(),
+        )
+    }
+}
+
+fn launch(launch_args: Json) -> (Editor, std::thread::JoinHandle<i32>) {
+    let dir = std::env::temp_dir().join(format!(
+        "gobo-dap-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("s.gobo");
+    std::fs::write(&file, SRC).unwrap();
+    let (adapter_in, client_w) = std::io::pipe().unwrap();
+    let (client_r, adapter_out) = std::io::pipe().unwrap();
+    let t = std::thread::spawn(move || standalone::run(adapter_in, adapter_out));
+    let mut ed = Editor {
+        w: client_w,
+        r: BufReader::new(client_r),
+        seq: 0,
+        events: Vec::new(),
+    };
+    ed.req("initialize", obj([("adapterID", "gobo".into())]));
+    let mut a = launch_args;
+    a.set("program", file.to_string_lossy().to_string().into());
+    let r = ed.req("launch", a);
+    assert_eq!(r.get("success"), Some(&Json::Bool(true)), "{r}");
+    (ed, t)
+}
+
+fn breakpoints(ed: &mut Editor, lines: &[u32]) {
+    let b = lines.iter().map(|l| obj([("line", (*l).into())])).collect();
+    ed.req("setBreakpoints", obj([("breakpoints", Json::Arr(b))]));
+    ed.req("configurationDone", obj([]));
+}
+
+#[test]
+fn launching_a_function_stops_at_a_breakpoint_inside_a_call_and_runs_to_the_end() {
+    let (mut ed, t) = launch(obj([("entry", "main".into())]));
+    breakpoints(&mut ed, &[3]);
+    let s = ed.event("stopped");
+    let tid = s.path("body.threadId").and_then(Json::as_i64).unwrap();
+    assert_eq!(ed.top(tid), ("helper".to_string(), 3));
+    // two frames: helper called from main
+    let st = ed.req("stackTrace", obj([("threadId", tid.into())]));
+    assert_eq!(
+        st.path("body.stackFrames")
+            .and_then(Json::as_array)
+            .unwrap()
+            .len(),
+        2
+    );
+    let c = ed.req("continue", obj([("threadId", tid.into())]));
+    assert_eq!(c.get("success"), Some(&Json::Bool(true)));
+    let ex = ed.event("exited");
+    assert_eq!(ex.path("body.exitCode").and_then(Json::as_i64), Some(0));
+    ed.event("terminated");
+    ed.req("disconnect", obj([]));
+    assert_eq!(t.join().unwrap(), 0);
+}
+
+#[test]
+fn launching_a_coroutine_test_steps_over_a_wait() {
+    let (mut ed, t) = launch(obj([("test", "waits".into())]));
+    breakpoints(&mut ed, &[11]);
+    let s = ed.event("stopped");
+    let tid = s.path("body.threadId").and_then(Json::as_i64).unwrap();
+    assert_eq!(ed.top(tid), ("waits".to_string(), 11));
+    // over the wait: the task suspends, the step ends on the next line when it resumes
+    ed.req("next", obj([("threadId", tid.into())]));
+    let s = ed.event("stopped");
+    assert_eq!(s.path("body.reason").and_then(Json::as_str), Some("step"));
+    assert_eq!(ed.top(tid).1, 12);
+    // the last line: stepping off it ends the test
+    ed.req("next", obj([("threadId", tid.into())]));
+    let ex = ed.event("exited");
+    assert_eq!(ex.path("body.exitCode").and_then(Json::as_i64), Some(0));
+    ed.event("terminated");
+    ed.req("disconnect", obj([]));
+    assert_eq!(t.join().unwrap(), 0);
+}
+
+#[test]
+fn a_launch_that_cannot_run_says_why_and_ends() {
+    let (mut ed, t) = launch(obj([("entry", "nope".into())]));
+    let o = ed.event("output");
+    assert!(
+        o.path("body.output")
+            .and_then(Json::as_str)
+            .unwrap()
+            .contains("`nope` is not defined"),
+        "{o}"
+    );
+    ed.event("terminated");
+    drop(ed);
+    assert_eq!(t.join().unwrap(), 1);
+}

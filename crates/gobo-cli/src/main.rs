@@ -7,6 +7,7 @@
 //! gobo validate FILE TYPE INSTANCE     run the type's validator on a .data.ron instance
 //! gobo repl                            read-eval-print loop (`:help` inside)
 //! gobo fmt [--check] FILE...           format in place (`--check`: list the files that would change)
+//! gobo dap                      a debug adapter over stdio that runs a script or a test (VS Code)
 //! gobo test FILE [FILTER] [--junit F] [--json]  run `test "..." { }` blocks and `@test` functions
 //! gobo disasm FILE [FN]                the bytecode of the file's functions (or of FN)
 //! gobo lsp                             the language server over stdio (the same as `gobo-lsp`)
@@ -351,6 +352,7 @@ fn main() -> ExitCode {
         Some("lsp") => ExitCode::from(gobo_lsp::server::run_stdio() as u8),
         Some("fmt") => fmt_cmd(&args[1..]),
         Some("test") => test_cmd(&args[1..]),
+        Some("dap") => ExitCode::from(gobo_dap::standalone::run_stdio() as u8),
         _ => fail(
             "usage: gobo check|schema|run|validate|repl|fmt|test ... (see the crate docs)".into(),
         ),

@@ -78,6 +78,11 @@ impl Bridge {
         }
     }
 
+    /// Send an event or message of the host's own (`terminated`, `exited`).
+    pub fn emit(&mut self, j: Json) {
+        self.send(j);
+    }
+
     /// Say something on the editor's debug console.
     pub fn console(&mut self, text: &str) {
         self.send(output_event("console", text));
