@@ -166,3 +166,47 @@ fn schemas_are_read_from_the_project_and_reloaded_when_the_file_changes() {
     assert!(codes(&ds).iter().any(|k| k == "E0103"), "{ds:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn every_test_has_run_and_debug_lenses() {
+    let mut c = Client::new();
+    let src = "test \"adds\" { assert_eq(1 + 1, 2) }\n@test coro fn waits() {\n    wait(0.5)\n}\nfn plain() {}\n";
+    c.open(URI, src);
+    let lenses = c.request(
+        "textDocument/codeLens",
+        gobo_lsp::json::obj([("textDocument", gobo_lsp::json::obj([("uri", URI.into())]))]),
+    );
+    let items = lenses.as_array().unwrap();
+    let cmds: Vec<(String, String)> = items
+        .iter()
+        .filter_map(|l| {
+            let cmd = l.get("command")?;
+            let args = cmd.get("arguments")?.as_array()?;
+            Some((
+                cmd.get("command")?.as_str()?.to_string(),
+                args.get(1)?.as_str()?.to_string(),
+            ))
+        })
+        .filter(|(c, _)| c.starts_with("gobo.runTest") || c.starts_with("gobo.debugTest"))
+        .collect();
+    for name in ["adds", "waits"] {
+        assert!(
+            cmds.contains(&("gobo.runTest".to_string(), name.to_string())),
+            "{cmds:?}"
+        );
+        assert!(
+            cmds.contains(&("gobo.debugTest".to_string(), name.to_string())),
+            "{cmds:?}"
+        );
+    }
+    assert_eq!(cmds.len(), 4, "{cmds:?}");
+    // the titles the editor shows
+    let titles: Vec<&str> = items
+        .iter()
+        .filter_map(|l| l.path("command.title").and_then(Json::as_str))
+        .collect();
+    assert!(
+        titles.contains(&"Run test") && titles.contains(&"Debug test"),
+        "{titles:?}"
+    );
+}

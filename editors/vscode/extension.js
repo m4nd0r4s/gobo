@@ -33,6 +33,20 @@ function settings() {
   };
 }
 
+// the `gobo` executable: `gobo dap` is the debug adapter for launch, `gobo test` runs tests
+function cliCommand() {
+  const configured = vscode.workspace.getConfiguration('gobo').get('cli.path');
+  if (configured) return configured;
+  const exe = process.platform === 'win32' ? 'gobo.exe' : 'gobo';
+  for (const folder of vscode.workspace.workspaceFolders || []) {
+    for (const profile of ['release', 'debug', 'editor']) {
+      const candidate = path.join(folder.uri.fsPath, 'target', profile, exe);
+      if (fs.existsSync(candidate)) return candidate;
+    }
+  }
+  return exe;
+}
+
 async function start(context) {
   const command = serverCommand();
   const serverOptions = { command, args: [], transport: TransportKind.stdio };
@@ -81,6 +95,33 @@ async function activate(context) {
         detail: t.stack.map((f) => `${f.function}:${f.line}`).join(' < '),
       }));
       vscode.window.showQuickPick(items, { title: `${behaviour}.${name}: ${tasks.length} tasks` });
+    }),
+    // the lenses above a test: run it in a terminal, or debug it (launch through `gobo dap`)
+    vscode.commands.registerCommand('gobo.runTest', (uri, name) => {
+      const file = vscode.Uri.parse(uri).fsPath;
+      const term = vscode.window.createTerminal('Gobo test');
+      term.show();
+      term.sendText(`${JSON.stringify(cliCommand())} test ${JSON.stringify(file)} ${JSON.stringify(name)}`);
+    }),
+    vscode.commands.registerCommand('gobo.debugTest', (uri, name) => {
+      const file = vscode.Uri.parse(uri).fsPath;
+      vscode.debug.startDebugging(vscode.workspace.getWorkspaceFolder(vscode.Uri.parse(uri)), {
+        type: 'gobo',
+        request: 'launch',
+        name: `Gobo: debug ${name}`,
+        program: file,
+        test: name,
+      });
+    }),
+    // launch: the stand-alone adapter (`gobo dap`); attach: the game's own debug port
+    vscode.debug.registerDebugAdapterDescriptorFactory('gobo', {
+      createDebugAdapterDescriptor(session) {
+        const c = session.configuration;
+        if (c.request === 'attach') {
+          return new vscode.DebugAdapterServer(c.port || 4711, c.host || '127.0.0.1');
+        }
+        return new vscode.DebugAdapterExecutable(cliCommand(), ['dap']);
+      },
     }),
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration('gobo') && client) {

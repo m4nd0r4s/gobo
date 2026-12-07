@@ -6,28 +6,54 @@
   "publisher": "m4nd0r4s",
   "private": true,
   "license": "MIT OR Apache-2.0",
-  "engines": { "vscode": "^1.82.0" },
-  "categories": ["Programming Languages"],
-  "activationEvents": ["onLanguage:gobo", "onLanguage:goboi"],
+  "engines": {
+    "vscode": "^1.82.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "activationEvents": [
+    "onLanguage:gobo",
+    "onLanguage:goboi",
+    "onDebugResolve:gobo"
+  ],
   "main": "./extension.js",
   "contributes": {
     "languages": [
       {
         "id": "gobo",
-        "aliases": ["Gobo", "gobo"],
-        "extensions": [".gobo"],
+        "aliases": [
+          "Gobo",
+          "gobo"
+        ],
+        "extensions": [
+          ".gobo"
+        ],
         "configuration": "./language-configuration.json"
       },
       {
         "id": "goboi",
-        "aliases": ["Gobo interface", "goboi"],
-        "extensions": [".goboi"],
+        "aliases": [
+          "Gobo interface",
+          "goboi"
+        ],
+        "extensions": [
+          ".goboi"
+        ],
         "configuration": "./language-configuration.json"
       }
     ],
     "grammars": [
-      { "language": "gobo", "scopeName": "source.gobo", "path": "./syntaxes/gobo.tmLanguage.json" },
-      { "language": "goboi", "scopeName": "source.gobo", "path": "./syntaxes/gobo.tmLanguage.json" }
+      {
+        "language": "gobo",
+        "scopeName": "source.gobo",
+        "path": "./syntaxes/gobo.tmLanguage.json"
+      },
+      {
+        "language": "goboi",
+        "scopeName": "source.gobo",
+        "path": "./syntaxes/gobo.tmLanguage.json"
+      }
     ],
     "configuration": {
       "title": "Gobo",
@@ -37,27 +63,184 @@
           "default": "",
           "description": "The gobo-lsp executable. Empty: look for target/editor/gobo-lsp, target/release/gobo-lsp and target/debug/gobo-lsp in the workspace, then gobo-lsp on the PATH."
         },
-        "gobo.hints.types": { "type": "boolean", "default": true, "description": "Inlay hints for inferred types (let x: float)." },
-        "gobo.hints.parameters": { "type": "boolean", "default": true, "description": "Inlay hints for parameter names in calls." },
-        "gobo.hints.mutation": { "type": "boolean", "default": true, "description": "A `var` hint where a method call changes its receiver." },
-        "gobo.hints.suspends": { "type": "boolean", "default": false, "description": "A hint after a call that may suspend (a coroutine)." },
-        "gobo.rename.addWas": { "type": "boolean", "default": true, "description": "Renaming an export or an enum variant adds @was(\"old\") so scenes and assets migrate." },
-        "gobo.assetsRoot": { "type": "string", "default": "", "description": "The folder whose files complete `use asset \"...\"` (default: assets/ or the workspace)." },
-        "gobo.trace.server": { "type": "string", "enum": ["off", "messages", "verbose"], "default": "off", "description": "Trace the messages between VS Code and gobo-lsp." }
+        "gobo.hints.types": {
+          "type": "boolean",
+          "default": true,
+          "description": "Inlay hints for inferred types (let x: float)."
+        },
+        "gobo.hints.parameters": {
+          "type": "boolean",
+          "default": true,
+          "description": "Inlay hints for parameter names in calls."
+        },
+        "gobo.hints.mutation": {
+          "type": "boolean",
+          "default": true,
+          "description": "A `var` hint where a method call changes its receiver."
+        },
+        "gobo.hints.suspends": {
+          "type": "boolean",
+          "default": false,
+          "description": "A hint after a call that may suspend (a coroutine)."
+        },
+        "gobo.rename.addWas": {
+          "type": "boolean",
+          "default": true,
+          "description": "Renaming an export or an enum variant adds @was(\"old\") so scenes and assets migrate."
+        },
+        "gobo.assetsRoot": {
+          "type": "string",
+          "default": "",
+          "description": "The folder whose files complete `use asset \"...\"` (default: assets/ or the workspace)."
+        },
+        "gobo.trace.server": {
+          "type": "string",
+          "enum": [
+            "off",
+            "messages",
+            "verbose"
+          ],
+          "default": "off",
+          "description": "Trace the messages between VS Code and gobo-lsp."
+        },
+        "gobo.cli.path": {
+          "type": "string",
+          "default": "",
+          "description": "The gobo executable (runs `gobo dap` to debug a script or a test, and `gobo test`). Empty: target/release/gobo or target/debug/gobo in the workspace, then gobo on the PATH."
+        }
       }
     },
     "commands": [
-      { "command": "gobo.restartServer", "title": "Gobo: Restart the language server" },
-      { "command": "gobo.showTasks", "title": "Gobo: Show tasks" },
-      { "command": "gobo.reloadPolicy", "title": "Gobo: What a reload does with this coroutine" }
+      {
+        "command": "gobo.restartServer",
+        "title": "Gobo: Restart the language server"
+      },
+      {
+        "command": "gobo.showTasks",
+        "title": "Gobo: Show tasks"
+      },
+      {
+        "command": "gobo.reloadPolicy",
+        "title": "Gobo: What a reload does with this coroutine"
+      },
+      {
+        "command": "gobo.runTest",
+        "title": "Gobo: Run test"
+      },
+      {
+        "command": "gobo.debugTest",
+        "title": "Gobo: Debug test"
+      }
     ],
     "semanticTokenScopes": [
       {
         "language": "gobo",
         "scopes": {
-          "function.async": ["entity.name.function.coroutine.gobo"],
-          "decorator": ["entity.other.attribute-name.gobo"]
+          "function.async": [
+            "entity.name.function.coroutine.gobo"
+          ],
+          "decorator": [
+            "entity.other.attribute-name.gobo"
+          ]
         }
+      }
+    ],
+    "breakpoints": [
+      {
+        "language": "gobo"
+      }
+    ],
+    "debuggers": [
+      {
+        "type": "gobo",
+        "label": "Gobo",
+        "languages": [
+          "gobo"
+        ],
+        "configurationAttributes": {
+          "launch": {
+            "properties": {
+              "program": {
+                "type": "string",
+                "description": "The .gobo file to run.",
+                "default": "${file}"
+              },
+              "entry": {
+                "type": "string",
+                "description": "A function without parameters to run (default `main`). A coroutine runs in simulated time.",
+                "default": "main"
+              },
+              "test": {
+                "type": "string",
+                "description": "Run this test (its name, or the function of an `@test`) instead of `entry`."
+              }
+            },
+            "required": [
+              "program"
+            ]
+          },
+          "attach": {
+            "properties": {
+              "host": {
+                "type": "string",
+                "default": "127.0.0.1",
+                "description": "Where the game listens (GoboDebugPlugin)."
+              },
+              "port": {
+                "type": "number",
+                "default": 4711,
+                "description": "The game's debug port."
+              },
+              "scriptPath": {
+                "type": "string",
+                "default": "${file}",
+                "description": "The script the game loaded, as the editor has it open (breakpoints and stack frames use it)."
+              }
+            }
+          }
+        },
+        "initialConfigurations": [
+          {
+            "type": "gobo",
+            "request": "launch",
+            "name": "Gobo: run this file",
+            "program": "${file}",
+            "entry": "main"
+          },
+          {
+            "type": "gobo",
+            "request": "attach",
+            "name": "Gobo: attach to the game",
+            "host": "127.0.0.1",
+            "port": 4711,
+            "scriptPath": "${file}"
+          }
+        ],
+        "configurationSnippets": [
+          {
+            "label": "Gobo: debug a test",
+            "description": "Run one test under the debugger",
+            "body": {
+              "type": "gobo",
+              "request": "launch",
+              "name": "Gobo: debug a test",
+              "program": "^\"\\${file}\"",
+              "test": "${1:name of the test}"
+            }
+          },
+          {
+            "label": "Gobo: attach to the game",
+            "description": "Attach to a Bevy game running GoboDebugPlugin",
+            "body": {
+              "type": "gobo",
+              "request": "attach",
+              "name": "Gobo: attach to the game",
+              "host": "127.0.0.1",
+              "port": 4711,
+              "scriptPath": "^\"\\${file}\""
+            }
+          }
+        ]
       }
     ]
   },
@@ -65,6 +248,10 @@
     "check": "node check.js",
     "package": "vsce package"
   },
-  "dependencies": { "vscode-languageclient": "^9.0.1" },
-  "devDependencies": { "@vscode/vsce": "^3.0.0" }
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  },
+  "devDependencies": {
+    "@vscode/vsce": "^3.0.0"
+  }
 }

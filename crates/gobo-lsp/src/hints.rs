@@ -450,5 +450,36 @@ pub fn code_lenses(ws: &Workspace, doc: &Document, a: &FileAnalysis) -> Json {
             ]));
         }
     }
+    // above every test: Run test | Debug test (the client runs `gobo test FILE NAME --json`, or
+    // launches `gobo dap` with `test: NAME`)
+    for it in &doc.parsed.module.items {
+        let (name, at) = match it {
+            gobo_syntax::ast::Item::Test(t) => (t.name.clone(), t.span),
+            gobo_syntax::ast::Item::Fn(f) if f.attrs.iter().any(|a| a.name.name == "test") => {
+                (f.name.name.clone(), f.name.span)
+            }
+            _ => continue,
+        };
+        let range = range_json(doc, Span::new(at.start, at.start));
+        for (title, command) in [
+            ("Run test", "gobo.runTest"),
+            ("Debug test", "gobo.debugTest"),
+        ] {
+            out.push(obj([
+                ("range", range.clone()),
+                (
+                    "command",
+                    obj([
+                        ("title", title.into()),
+                        ("command", command.into()),
+                        (
+                            "arguments",
+                            Json::Arr(vec![doc.uri.clone().into(), name.clone().into()]),
+                        ),
+                    ]),
+                ),
+            ]));
+        }
+    }
     Json::Arr(out)
 }

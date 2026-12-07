@@ -27,3 +27,30 @@ To make an installable file: `npx vsce package` (creates `gobo-0.0.1.vsix`; inst
 
 `node check.js` validates the extension's files and that the grammar knows every keyword of the lexer; it
 needs no `npm install` and runs in `scripts/ci.sh`.
+
+## Debugging (L4b)
+
+The extension contributes a `gobo` debug type and a debug adapter. Two ways to use it:
+
+**Launch a script or a test** (no game): the adapter is `gobo dap`, which runs a function or a test
+under the debugger; a `coro` runs in simulated time and every task is a thread.
+
+```sh
+cargo build --release -p gobo-cli                       # -> target/release/gobo (gobo.cli.path overrides)
+code --extensionDevelopmentPath="$PWD/editors/vscode" editors/vscode/examples/debug
+```
+
+1. Open `brain.gobo`, click in the gutter next to `distance = approach_step(...)` (a breakpoint).
+2. *Run and Debug* (Ctrl+Shift+D), pick **Gobo: debug the chase test**, press F5. The editor stops on the line:
+   the Variables panel shows `distance` and `steps`, the Call Stack `chase` <- ..., the Watch panel evaluates
+   `distance * 2.0` under fuel (read-only), the Debug Console is a REPL for the frame (`steps + 1`).
+3. Step over (F10) the `wait(0.25)`: the next stop is the line after it, when that task resumes. Step in (F11)
+   goes into `approach_step`. *Pause* stops a task that is waiting at its next resume.
+4. Tick **Traps** under *Breakpoints* to stop on a trap with the stack.
+
+The code lenses *Run test | Debug test* above every `test` and `@test` do the same (`gobo.runTest`,
+`gobo.debugTest`).
+
+**Attach to a running game**: a Bevy app with `GoboDebugPlugin::new("127.0.0.1:4711")` listens on that port;
+choose **Gobo: attach to the game**. A breakpoint freezes the game and not VS Code; the Debug Console evaluates
+against the live world (`res<Score>().points`, `entity::named("door_hall")`).
