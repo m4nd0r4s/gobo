@@ -1419,3 +1419,25 @@ Guide: [std](guide/std.md) (the reference of every method).
 | generics | `var` parameters were refused in generic functions | allowed for values that are not heap values (E0126 otherwise), written back like any `var` | `tests/ecs.rs` (`Timer::tick`) |
 
 **Not done** (beads, label `l4h-followup`): `spawn(Ship { speed: 12.0 }, ..)` (needs a host op that carries the export values: the design is in the bead), `remove_res<R>()` (script resources always exist; removal needs an optional-resource design), the generic host-function mechanism (`.117`).
+
+## Deviations (L4i)
+
+Findings of the L4i session ([language-l4i.md](language-l4i.md), 2026-12-07): the design items of the review of 2026-12-07
+(section C), the behaviour literal and optional resources, and the first step of the generic host mechanism.
+Guides: [behaviours](guide/behaviours.md), [spawning](guide/spawning.md), [host-modules](guide/host-modules.md).
+
+| Where | The proposal / L4h said | L4i found, and the design now is | Why (measured or tested) |
+|---|---|---|---|
+| §3.5 `may_yield` | inferred over the call graph: a plain `fn` that waits is a coroutine, no `async` colouring | **mandatory marking**: a function that waits, calls a `coro`, or holds `race`/`all`/`wait_until` is declared `coro fn`; a plain `fn` is `E0232` (one per function, quick fix *Declare `f` as `coro`*, `gobo migrate` writes it). A hook, system, closure, `validate` and `@test` still cannot wait (`E0230`) | the author prefers explicit over magic, and an inferred colour changes when a callee three files away is edited; the cost is one word per coroutine. `tests/coro.rs`, LSP `protocol.rs` |
+| §3.8 `wait_until(pred)` | a prelude coroutine for a function value; a closure literal rewritten in place | **`wait_until { cond }`, a keyword block** like `race` and `all` (no import; it reads the live instance, which is why it is not a closure); `wait_until(..)` is `E0261` (closure literal and function value are migrated) and leaves the `time` module | a closure captures by value (`.37`); one spelling per concept. `tests/coro.rs` |
+| §4 `race`/`all` | keywords (block form) | **stay keywords**; `xs.all(..)` is the list method, a local named `all` works | the branches are statements that suspend, which a closure cannot be (`E0230`); the parser only reads them at the start of an expression before `{` |
+| §3.8 `tween` | `tween(place, to, secs, ease)` mutated the place | **`tween(var place, ..)`** and `tween_from(var place, ..)`; the old form is `E0261`, migrated | mutation is always marked. `tests/coro.rs`, `bevy/tests/coro.rs` |
+| §6.3 queries in behaviours | **only in a `system`** (L2 limit) | a query works in a system, a hook, a coroutine and a plain function; `removed<C>()` and `despawn_all<C>()` stay system commands; a `mut` query cannot wait in its loop (`E0269`); the access set of a hook is not part of the schedule analysis (a hook runs in the exclusive stage) | `bevy/tests/coro.rs`; Volley's `Fire` resource is gone |
+| §6.4 `spawn` | behaviours attach with their default exports | **`spawn(Ship { speed: 12.0 }, ..)` and `e.insert(Ship { .. })`**: the plain `export` fields of the behaviour (the hidden struct `Ship$init`) travel as the payload of `OP_ATTACH` and the host lays them over the defaults; `var` fields, strings and lists are `E0270` | `bevy/tests/spawn.rs` |
+| §6.4 `res<R>()` | script resources always exist | **`has_res<R>()` and `remove_res<R>()`** (`OP_REMOVE_RES`, a presence flag per resource kept across reloads); `insert_res` puts one back; reading a removed one traps | `bevy/tests/spawn.rs` |
+| §5.1 host binding | a `.goboi` generic with bounds and a variadic pack, a Rust callback per call site | **partly**: the `Lowering` and `HostInfo` traits (`gobo_core::lowering`) are the seam; the pipeline, `may_yield` and the type table go through them. **Not done:** `ecs.rs` is still in `gobo-core`, the parser still reads the shapes `query<..>`/`res<..>()`/.., `Hir::ecs`/`Program::ecs` is typed, and no declared generics or per-call-site callback exist | the exact list of what stays and why is in the host-modules guide; bead `gobo-lb8` |
+| tooling | the language server showed the checker's errors | it also shows the `E0261` spellings `gobo migrate` rewrites, with the whole migration as the quick fix; rename puts `@was("old")` after the modifier (`export @was("old") name`) | `protocol.rs` |
+| `var` parameters of heap values | `E0126` | **unchanged** (bead `.145`): lifting it needs a move-in, move-out call convention in the VM (the callee's final `rc` register would have to travel back through the return) | see the report, section 4 |
+
+**Not done** (beads, label `l4i-followup`): the crate move and declared generics (`gobo-lb8`), heap `var` parameters (`.145`), the
+keystroke cost in `ecs::desugar` (`.146`, measured: it is the behaviours, not the plain functions).

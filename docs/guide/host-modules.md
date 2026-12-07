@@ -145,7 +145,7 @@ items as AST nodes (`ExprKind::Query`, `ExprKind::Access`, `Item::Behaviour`), s
 (`suggest_name`, `hostmod`) and the AST. (4) A `.goboi` cannot declare `fn spawn<..C: Component>(..C) -> Entity` with a
 bound and a variadic pack, and a Rust callback per call site does not exist: the call sites are rewritten by the lowering
 pass before the checker, which is what the callback would do after it. Moving (3) into its own crate and replacing (1) by
-declared generics is the remaining work (bead `l4i-followup`: `.150`).
+declared generics is the remaining work (bead `l4i-followup`: `gobo-lb8`).
 
 ## Attribute syntax: one attribute with arguments
 
