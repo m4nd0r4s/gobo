@@ -540,6 +540,23 @@ impl<'a> FnCompiler<'a> {
             }
             HKind::Local(_) => unreachable!("rc local in prim context"),
             HKind::Field(base, off) => {
+                // `list[i].a.b`: read only the words of the field, not the whole element (a
+                // query's `row.cell` is exactly this)
+                if let Some((list, idx, foff)) = flat_elem_field(base, *off) {
+                    let (rmark, mark) = (self.rc_next, self.next);
+                    let (lr, temp) = self.rc_operand(list);
+                    let ir = self.expr_reg(idx);
+                    let ew = self.width(base_elem_ty(base));
+                    let wb = self.word_base(ir, ew);
+                    for k in 0..w {
+                        let wi = self.word_at(wb, foff + k);
+                        self.emit(abc(Op::ListGetP, dst + k as u8, lr, wi));
+                    }
+                    self.release_temp(lr, temp);
+                    self.next = mark;
+                    self.rc_next = rmark;
+                    return;
+                }
                 let mark = self.next;
                 let r = self.expr_reg(base);
                 self.move_n(dst, r + *off as u8, w);
@@ -2215,5 +2232,25 @@ impl<'a> FnCompiler<'a> {
             }
         }
         self.next = mark;
+    }
+}
+
+/// `base` is `list[i]` possibly under more flat field selections: the list, the index and the
+/// word offset of the selected field inside the element (`off` added to the selections of
+/// `base`).
+fn flat_elem_field(base: &HExpr, off: u16) -> Option<(&HExpr, &HExpr, u16)> {
+    match &base.kind {
+        HKind::Index(list, idx) => Some((list, idx, off)),
+        HKind::Field(inner, o) => flat_elem_field(inner, o + off),
+        _ => None,
+    }
+}
+
+/// The element type of the list a [`flat_elem_field`] chain starts from.
+fn base_elem_ty(base: &HExpr) -> Ty {
+    match &base.kind {
+        HKind::Index(_, _) => base.ty,
+        HKind::Field(inner, _) => base_elem_ty(inner),
+        _ => base.ty,
     }
 }
