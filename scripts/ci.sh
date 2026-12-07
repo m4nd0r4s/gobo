@@ -105,7 +105,7 @@ cargo test -p gobo-core --release --test debug --test assets --test testrunner -
 ./target/editor/gobo run editors/vscode/examples/debug/brain.gobo main 2>/dev/null | grep -q 'main: total = 7.5'
 ./target/editor/gobo test editors/vscode/examples/debug/brain.gobo --show-output | grep -q 'chase starts 10.0 m away'
 # L4d: a project is a directory with a gobo.toml; its files are modules that `use` each other
-cargo test -p gobo-core --release --test project
+cargo test -p gobo-core --release --test project --test project_fuzz
 ./target/editor/gobo check editors/vscode/examples/project | grep -q '(3 files)'
 ./target/editor/gobo test editors/vscode/examples/project | grep -q '3 passed; 0 failed'
 ./target/editor/gobo run editors/vscode/examples/project main 2>/dev/null | grep -q '^50.0$'
