@@ -418,3 +418,44 @@ fn playing() -> bool { res<Game>().playing }
     frames(&mut app, 3);
     assert_eq!(ticks(&app), Some(3), "stopped while playing is false");
 }
+
+#[test]
+fn spawn_takes_a_behaviour_literal_with_export_values() {
+    let src = r#"
+use ecs::{spawn, query, Entity, @behaviour, @on, @system, @component}
+use math::Vec3
+
+@behaviour
+struct Ship {
+    export speed: float = 9.0
+    export lives: int = 3
+    export home: Vec3 = Vec3::new(0.0, 0.0, 0.0)
+    var cd: float = 0.5
+}
+impl Ship {
+    @on(update) fn update(var self, dt: float) { self.cd += dt }
+}
+
+@component struct Spawner { }
+@system(Update) fn go() {
+    var n = 0
+    for e in query<Entity>(with: Spawner) { n += 1 }
+    if n == 0 {
+        spawn(Ship { speed: 12.0, home: Vec3::new(1.0, 2.0, 3.0) }, Spawner {})
+        spawn(Ship {}, Spawner {})
+    }
+}
+"#;
+    let mut app = app();
+    load(&mut app, src);
+    frames(&mut app, 3);
+    let mut seen = Vec::new();
+    for e in app.world_mut().query::<Entity>().iter(app.world()).collect::<Vec<_>>() {
+        if let Some(Value::Struct(fs)) = app.world().behaviour_value(e, "Ship") {
+            let get = |n: &str| fs.iter().find(|(k, _)| k == n).map(|(_, v)| v.clone()).unwrap();
+            seen.push((get("speed").as_f64().unwrap(), get("lives").as_i64().unwrap()));
+        }
+    }
+    seen.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    assert_eq!(seen, vec![(9.0, 3), (12.0, 3)], "the literal sets speed, the rest keep defaults");
+}

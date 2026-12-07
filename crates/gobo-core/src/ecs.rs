@@ -34,6 +34,9 @@ pub const OP_REMOVE: i64 = 4;
 /// `set_res(R { .. })`
 pub const OP_SET_RES: i64 = 5;
 /// `spawn(.., Ship)` / `insert(e, Ship)`: attach a behaviour with its default exports (after the stage).
+/// `spawn(Ship { speed: 12.0 })` carries the literal as the payload: the words of the hidden struct
+/// [`init_struct_name`] (the plain `export` fields of the behaviour, in order), which the host lays
+/// over the defaults.
 pub const OP_ATTACH: i64 = 6;
 pub const OP_SHIFT: u32 = 20;
 
@@ -253,6 +256,12 @@ pub struct RcSlot {
 /// attributes and the type table): `Guard$rc`.
 pub fn rc_struct_name(behaviour: &str) -> String {
     format!("{behaviour}$rc")
+}
+
+/// The hidden struct of a behaviour's plain (flat) `export` fields, in declaration order, with
+/// their defaults: the type of the literal `Ship { speed: 12.0 }` carried by `spawn`/`insert`.
+pub fn init_struct_name(behaviour: &str) -> String {
+    format!("{behaviour}$init")
 }
 
 /// Does this written type need a heap object (so it cannot live in the flat instance)?
@@ -872,6 +881,8 @@ struct Pass {
     /// Functions that may suspend (`coro`s of the program), for the write-back rule.
     coro_fns: HashSet<String>,
     n_wb: u32,
+    /// Behaviours that have an init struct (a literal can set exports), with the field names.
+    inits: HashMap<String, Vec<String>>,
 }
 
 /// The result of [`desugar`].
@@ -908,6 +919,7 @@ pub fn desugar(module: Module, skip: usize) -> Desugared {
         markers: HashSet::new(),
         coro_fns: HashSet::new(),
         n_wb: 0,
+        inits: HashMap::new(),
     };
     p.diags.extend(crate::ecs_bare::diagnostics(&module, skip));
     for it in &module.items {
@@ -929,7 +941,18 @@ pub fn desugar(module: Module, skip: usize) -> Desugared {
     }
     for it in module.items.iter().skip(skip) {
         match it {
-            Item::Behaviour(d) => p.behaviours.push(d.name.name.clone()),
+            Item::Behaviour(d) => {
+                p.behaviours.push(d.name.name.clone());
+                let flat: Vec<String> = d
+                    .fields
+                    .iter()
+                    .filter(|f| f.export && !is_rc_type(&f.ty))
+                    .map(|f| f.name.name.clone())
+                    .collect();
+                if !flat.is_empty() {
+                    p.inits.insert(d.name.name.clone(), flat);
+                }
+            }
             Item::Fn(f) => {
                 p.user_fns.insert(f.name.name.clone());
                 if f.coro {
@@ -1338,7 +1361,7 @@ impl Pass {
         hook == "change"
     }
 
-    fn behaviour(&mut self, b: BehaviourDecl, out: &mut Vec<Item>) {
+    fn behaviour(&mut self, mut b: BehaviourDecl, out: &mut Vec<Item>) {
         let span = b.span;
         let name = b.name.name.clone();
         // the struct: entity, the required components, then the declared fields
@@ -1449,6 +1472,26 @@ impl Pass {
             attrs: vec![],
             doc: b.doc.clone(),
         }));
+        // the literal `Ship { speed: 12.0 }`: only exports of flat types can be set at spawn
+        let init_fields: Vec<FieldDecl> = fields
+            .iter()
+            .filter(|f| f.export)
+            .map(|f| FieldDecl {
+                export: false,
+                state: false,
+                ..f.clone()
+            })
+            .collect();
+        if !init_fields.is_empty() {
+            out.push(Item::Struct(StructDecl {
+                name: ident(&init_struct_name(&name), span),
+                fields: init_fields,
+                span,
+                data: true,
+                attrs: vec![],
+                doc: String::new(),
+            }));
+        }
         if !rc_decls.is_empty() {
             out.push(Item::Struct(StructDecl {
                 name: ident(&rc_struct_name(&name), span),
@@ -1499,7 +1542,10 @@ impl Pass {
         let mut methods: Vec<FnDecl> = Vec::new();
         let mut hooks: Vec<HookInfo> = Vec::new();
         let mut seen: HashSet<String> = HashSet::new();
-        for h in &b.hooks {
+        for h in &mut b.hooks {
+            // the body moves into the method (cloning every hook body was a visible part of a
+            // language-server keystroke)
+            let mut hook_body = Some(std::mem::replace(&mut h.body, empty_block(h.span)));
             // L4f: `self` and the parameters the host injects (`e: Entity`, `var t: Transform` of
             // a required component) are not hook arguments; the names stand for `self.entity`
             // and `self.<component>`
@@ -1679,7 +1725,7 @@ impl Pass {
                 );
                 continue;
             }
-            let mut body = h.body.clone();
+            let mut body = hook_body.take().unwrap_or_else(|| empty_block(h.span));
             let mut sub = new_subst(&hmap);
             sub.push(
                 ps.iter()
@@ -1723,8 +1769,10 @@ impl Pass {
             });
         }
         let mut coros: Vec<CoroInfo> = Vec::new();
-        for f in &b.fns {
+        for f in &mut b.fns {
+            let body = std::mem::replace(&mut f.body, empty_block(f.span));
             let mut f = f.clone();
+            f.body = body;
             if f.coro && !f.params.iter().any(|p| p.name.name == "self") {
                 // a coroutine of a behaviour is a method: `self` is implicit
                 f.params.insert(
@@ -2367,6 +2415,16 @@ impl Pass {
                     _ => return,
                 },
                 (ExprKind::Path(f), 2) if f == "insert" && !shadowed("insert", self) => {
+                    // `insert(e, Ship { speed: 12.0 })`: a behaviour with export values
+                    if let Some(ExprKind::StructLit { name, fields, .. }) =
+                        args.get(1).map(|a| &a.expr.kind)
+                        && self.behaviours.contains(&name.name)
+                    {
+                        let (bn, fs, target) =
+                            (name.name.clone(), fields.clone(), args[0].expr.clone());
+                        *e = self.attach_with(target, &bn, fs, span);
+                        return;
+                    }
                     match args.get(1).and_then(|a| lit_name(&a.expr)) {
                         Some(n) if self.components.contains(&n) => (
                             OP_INSERT,
@@ -2410,6 +2468,76 @@ impl Pass {
                 _ => return,
             };
         *e = self.cmd_call(op, target, payload, &ty, span);
+    }
+
+    /// `insert(e, Ship { speed: 12.0 })`: attach the behaviour with its exports set. The literal
+    /// becomes one of the hidden init struct, which travels as the command's payload.
+    fn attach_with(
+        &mut self,
+        target: Expr,
+        behaviour: &str,
+        fields: Vec<(Ident, Expr)>,
+        span: Span,
+    ) -> Expr {
+        let Some(known) = self.inits.get(behaviour).cloned() else {
+            // no plain export to set: `Ship {}` is `Ship`
+            if let Some((bad, _)) = fields.first() {
+                self.err(
+                    "E0270",
+                    format!("`{}` is not an `export` field of `{behaviour}` that a spawn can set", bad.name),
+                    bad.span,
+                    "only `export` fields of plain types (numbers, `bool`, `Vec3`, enums, structs) are set in a literal; set the others in `on start`",
+                );
+            }
+            return self.cmd_call(OP_ATTACH, Some(target), None, behaviour, span);
+        };
+        for (n, _) in &fields {
+            if !known.contains(&n.name) {
+                self.err(
+                    "E0270",
+                    format!("`{}` is not an `export` field of `{behaviour}` that a spawn can set", n.name),
+                    n.span,
+                    "only `export` fields of plain types (numbers, `bool`, `Vec3`, enums, structs) are set in a literal; set the others in `on start`",
+                );
+            }
+        }
+        let init = init_struct_name(behaviour);
+        let lit = Expr {
+            kind: ExprKind::StructLit {
+                name: ident(&init, span),
+                fields,
+            },
+            span,
+        };
+        let idx = self.behaviours.iter().position(|n| n == behaviour).unwrap_or(0);
+        let code = (OP_ATTACH << OP_SHIFT) | idx as i64;
+        let fname = format!("cmd_{OP_ATTACH}_{init}");
+        if self.cmds.insert(fname.clone()) {
+            self.declare_host(vec![host_fn(
+                &fname,
+                vec![
+                    param("code", named("int", span), span),
+                    param("target", named("Entity", span), span),
+                    param("payload", list_of(named(&init, span)), span),
+                ],
+                None,
+                span,
+            )]);
+        }
+        Expr {
+            kind: ExprKind::Call {
+                callee: Box::new(path(&format!("{QUERY_MODULE}::{fname}"), span)),
+                args: vec![
+                    Arg { var: false, expr: int(code, span) },
+                    Arg { var: false, expr: target },
+                    Arg {
+                        var: false,
+                        expr: Expr { kind: ExprKind::List(vec![lit]), span },
+                    },
+                ],
+            },
+            span,
+        }
     }
 
     /// The call of the `cmd_*` host function for operation `op` on type `ty` (declared on first use).

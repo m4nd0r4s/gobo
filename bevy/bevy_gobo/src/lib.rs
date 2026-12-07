@@ -69,6 +69,39 @@ impl Plugin for GoboPlugin {
     }
 }
 
+/// `add_behaviour`, with the words of a spawn literal laid over the instance (see `OP_ATTACH`).
+fn add_behaviour_init(
+    world: &mut World,
+    e: Entity,
+    name: &str,
+    scene_ron: Option<&str>,
+    init: &[u64],
+) -> Result<(), String> {
+    let (mut words, cid) = {
+        let rt = world.resource::<GoboRuntime>();
+        (
+            rt.instance_words(name, scene_ron)?,
+            rt.behaviour_component(name)?,
+        )
+    };
+    if !init.is_empty() {
+        world
+            .resource::<GoboRuntime>()
+            .overlay_init(name, &mut words, init);
+    }
+    let rc_values = world
+        .resource::<GoboRuntime>()
+        .instance_rc(name, scene_ron)?;
+    let mut rt = world.resource_mut::<GoboRuntime>();
+    rt.stash_blob(e, name, words);
+    rt.stash_rc(e, name, rc_values);
+    let mut em = world
+        .get_entity_mut(e)
+        .map_err(|_| format!("{e} does not exist"))?;
+    codec::insert_words(&mut em, cid, &[0]);
+    Ok(())
+}
+
 /// Run `f` with the runtime taken out of the world (scripts get `&mut World`), then despawn what
 /// scripts asked to despawn **with the runtime back in the world**, so that the behaviour
 /// components' own hooks see it.
@@ -79,9 +112,9 @@ fn stage(world: &mut World, f: impl FnOnce(&mut GoboRuntime, &mut World)) {
         (rt.take_attaches(), rt.take_despawns())
     });
     // behaviours a script spawned or inserted attach now, with the runtime back in the world
-    for (e, name) in attaches {
+    for (e, name, init) in attaches {
         if world.get_entity(e).is_ok()
-            && let Err(why) = world.add_behaviour(e, &name, None)
+            && let Err(why) = add_behaviour_init(world, e, &name, None, &init)
         {
             warn!("could not attach {name} to {e}: {why}");
         }
@@ -380,24 +413,7 @@ impl GoboWorld for World {
         name: &str,
         scene_ron: Option<&str>,
     ) -> Result<(), String> {
-        let (words, cid) = {
-            let rt = self.resource::<GoboRuntime>();
-            (
-                rt.instance_words(name, scene_ron)?,
-                rt.behaviour_component(name)?,
-            )
-        };
-        let rc_values = self
-            .resource::<GoboRuntime>()
-            .instance_rc(name, scene_ron)?;
-        let mut rt = self.resource_mut::<GoboRuntime>();
-        rt.stash_blob(e, name, words);
-        rt.stash_rc(e, name, rc_values);
-        let mut em = self
-            .get_entity_mut(e)
-            .map_err(|_| format!("{e} does not exist"))?;
-        codec::insert_words(&mut em, cid, &[0]);
-        Ok(())
+        add_behaviour_init(self, e, name, scene_ron, &[])
     }
 
     fn remove_behaviour(&mut self, e: Entity, name: &str) -> bool {

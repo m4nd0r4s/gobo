@@ -2782,14 +2782,28 @@ impl GoboRuntime {
     }
 
     /// The behaviours scripts asked to attach (`spawn(.., Ship)`), by name.
-    pub(crate) fn take_attaches(&mut self) -> Vec<(Entity, String)> {
+    pub(crate) fn take_attaches(&mut self) -> Vec<(Entity, String, Vec<u64>)> {
         let Some(l) = self.loaded.as_mut() else {
             return Vec::new();
         };
         std::mem::take(&mut l.q.attach)
             .into_iter()
-            .filter_map(|(e, i)| Some((e, l.q.behaviour_names.get(i)?.clone())))
+            .filter_map(|(e, i, init)| Some((e, l.q.behaviour_names.get(i)?.clone(), init)))
             .collect()
+    }
+
+    /// Lay the words of a spawn literal (`Ship { speed: 12.0 }`, see `OP_ATTACH`) over the
+    /// instance words: they are the plain `export` fields, in declaration order.
+    pub(crate) fn overlay_init(&self, name: &str, words: &mut [u64], init: &[u64]) {
+        let Some(bt) = self.btype(name) else { return };
+        let mut at = 0usize;
+        for f in bt.fields.iter().filter(|f| f.export) {
+            if at + f.w > init.len() {
+                break;
+            }
+            words[f.off..f.off + f.w].copy_from_slice(&init[at..at + f.w]);
+            at += f.w;
+        }
     }
 
     pub(crate) fn take_despawns(&mut self) -> Vec<Entity> {

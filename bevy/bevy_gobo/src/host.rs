@@ -170,7 +170,8 @@ pub(crate) struct QState {
     /// The script's behaviours by index (what `OP_ATTACH` carries).
     pub behaviour_names: Vec<String>,
     /// `spawn(.., Ship)` and `insert(e, Ship)`: attached after the stage, when the runtime is back in the world.
-    pub attach: Vec<(Entity, usize)>,
+    /// The third part is the payload of a literal (`Ship { speed: 12.0 }`): the words of its plain exports.
+    pub attach: Vec<(Entity, usize, Vec<u64>)>,
     pub dt: f64,
     pub elapsed: f64,
     pub last_run: Tick,
@@ -596,7 +597,7 @@ pub(crate) unsafe fn command(ctx: *mut (), args: *const u64, payload: &[u64]) ->
         }),
         OP_ATTACH => {
             let target = Entity::from_bits(unsafe { *args.add(1) });
-            q.attach.push((target, ty));
+            q.attach.push((target, ty, payload.to_vec()));
         }
         OP_TRIGGER => {
             let target = Entity::from_bits(unsafe { *args.add(1) });

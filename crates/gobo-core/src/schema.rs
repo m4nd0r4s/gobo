@@ -319,7 +319,7 @@ impl TypeTable {
             .iter()
             .filter(|d| (d.sid as usize) >= hir.prelude_structs)
             // the hidden struct of a behaviour's reference-counted fields is listed with it
-            .filter(|d| !d.name.ends_with("$rc"))
+            .filter(|d| !d.name.ends_with("$rc") && !d.name.ends_with("$init"))
             .map(|d| TypeDesc {
                 name: d.name.clone(),
                 data: d.data,
