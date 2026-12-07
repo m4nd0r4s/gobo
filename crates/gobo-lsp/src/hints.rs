@@ -413,8 +413,7 @@ pub fn code_lenses(ws: &Workspace, doc: &Document, a: &FileAnalysis) -> Json {
                 d.origin == Origin::User
                     && d.kind == DefKind::CoroMethod
                     && d.name == c.name
-                    && d.parent
-                        .is_some_and(|p| a.index.defs[p].is_named(&b.name))
+                    && d.parent.is_some_and(|p| a.index.defs[p].is_named(&b.name))
             }) else {
                 continue;
             };

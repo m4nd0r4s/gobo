@@ -177,8 +177,7 @@ fn lints(doc: &Document, a: &FileAnalysis) -> Vec<Shown> {
                 d.origin == Origin::User
                     && d.kind == DefKind::CoroMethod
                     && d.name == c.name
-                    && d.parent
-                        .is_some_and(|p| a.index.defs[p].is_named(&b.name))
+                    && d.parent.is_some_and(|p| a.index.defs[p].is_named(&b.name))
             }) else {
                 continue;
             };
@@ -348,8 +347,7 @@ pub fn coroutines(ws: &Workspace, doc: &Document) -> Json {
                 d.origin == Origin::User
                     && d.kind == DefKind::CoroMethod
                     && d.name == c.name
-                    && d.parent
-                        .is_some_and(|p| a.index.defs[p].is_named(&b.name))
+                    && d.parent.is_some_and(|p| a.index.defs[p].is_named(&b.name))
             });
             let Some(def) = def else { continue };
             let Some(f) = hir.fns.iter().find(|f| f.name == c.func) else {
