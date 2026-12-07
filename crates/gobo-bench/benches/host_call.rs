@@ -47,7 +47,7 @@ fn main() {
                  fn empty(n: int) -> int { var i = 0\n var acc = 0.0\n while i < n { acc = acc + 2.0\n i += 1 }\n i }\n\
                  fn host_loop(n: int) -> float { var i = 0\n var acc = 0.0\n while i < n { acc = add_scaled(acc, 2.0)\n i += 1 }\n acc }\n\
                  fn nop_loop(n: int) -> int { var i = 0\n while i < n { nop()\n i += 1 }\n i }\n\
-                 fn wind_loop(n: int) -> float { var i = 0\n var acc = Vec3(0, 0, 0)\n while i < n { acc = acc + wind()\n i += 1 }\n acc.x }\n\
+                 fn wind_loop(n: int) -> float { var i = 0\n var acc = Vec3::new(0, 0, 0)\n while i < n { acc = acc + wind()\n i += 1 }\n acc.x }\n\
                  fn nop_base(n: int) -> int { var i = 0\n while i < n { i += 1 }\n i }",
             )
             .unwrap();

@@ -350,6 +350,10 @@ pub fn signature_help(ws: &Workspace, doc: &Document, a: &FileAnalysis, offset: 
         ty.and_then(|t| {
             ix.methods
                 .get(&(t.trim_end_matches('?').to_string(), name.to_string()))
+                .or_else(|| {
+                    crate::complete::method_owner(&t)
+                        .and_then(|o| ix.methods.get(&(o.to_string(), name.to_string())))
+                })
                 .copied()
         })
     } else {

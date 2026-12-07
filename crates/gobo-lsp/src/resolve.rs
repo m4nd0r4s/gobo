@@ -620,8 +620,11 @@ impl Resolver<'_> {
                     }
                 }
                 Item::Impl(i) => {
+                    // `impl<T> [T]` and `impl<T> T?` of the prelude: the methods of the built-in lists and options
                     let ty = match &i.ty.kind {
                         TypeKind::Named(n) | TypeKind::Generic(n, _) => n.clone(),
+                        TypeKind::List(_) => "[]".to_string(),
+                        TypeKind::Option(_) => "?".to_string(),
                         _ => continue,
                     };
                     let parent = self.globals.get(&ty).copied();

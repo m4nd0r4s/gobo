@@ -1067,3 +1067,64 @@ fn hover_comes_from_the_host_registry_for_attributes_functions_and_entity_method
         "{v}"
     );
 }
+
+#[test]
+fn the_new_methods_are_known_to_completion_hover_and_signature_help() {
+    let (mut c, uri) = setup();
+    let body = |line: &str| {
+        format!(
+            "use math::Vec3\nfn f(xs: [int], s: string, o: int?, v: Vec3) {{\n    {line}\n}}\n"
+        )
+    };
+    let members = |c: &mut Client, v: i64, line: &str, at: &str| {
+        let src = body(line);
+        c.edit(uri, v, None, &src);
+        let (l, ch) = find(&src, at, at.trim_end_matches('\n').len());
+        labels(&c.at("textDocument/completion", uri, l, ch))
+    };
+    let src = body("");
+    c.open(uri, &src);
+    // lists: the in-place methods (built in) and the prelude's `impl<T> [T]`
+    let items = members(&mut c, 2, "xs.", "xs.\n");
+    for n in [
+        "len", "push", "pop", "insert", "remove", "clear", "truncate", "sort", "sort_by", "reverse", "map",
+        "filter", "first", "last", "is_empty", "slice", "sorted", "sorted_by", "reversed", "sum", "contains", "join",
+    ] {
+        if n == "join" {
+            continue; // `join` is a method of `[string]` only, and `xs` is `[int]` (it is still offered)
+        }
+        assert!(items.contains(&n.to_string()), "{n} in {items:?}");
+    }
+    // strings
+    let items = members(&mut c, 3, "s.", "s.\n");
+    for n in [
+        "len", "contains", "starts_with", "ends_with", "trim", "upper", "lower", "split", "replace", "slice",
+        "parse_int", "parse_float", "chars", "repeat", "to_string",
+    ] {
+        assert!(items.contains(&n.to_string()), "{n} in {items:?}");
+    }
+    // options
+    let items = members(&mut c, 4, "o.", "o.\n");
+    for n in ["is_some", "unwrap", "unwrap_or", "map", "and_then", "ok_or"] {
+        assert!(items.contains(&n.to_string()), "{n} in {items:?}");
+    }
+    // vectors: components, swizzles and methods; numbers have no `abs`
+    let items = members(&mut c, 5, "v.", "v.\n");
+    for n in ["x", "xy", "xz", "length", "dot", "normalize", "cross", "distance", "lerp", "length_squared"] {
+        assert!(items.contains(&n.to_string()), "{n} in {items:?}");
+    }
+    // hover and signature help on a prelude method
+    let src = body("let t = s.split(\",\")");
+    c.edit(uri, 6, None, &src);
+    let (l, ch) = find(&src, "split(", 2);
+    let v = str_of(&c.at("textDocument/hover", uri, l, ch), "contents.value").to_string();
+    assert!(v.contains("fn split(self, sep: string) -> [string]"), "{v}");
+    assert!(v.contains("pieces between"), "{v}");
+    let (l, ch) = find(&src, "split(", 6);
+    let r = c.at("textDocument/signatureHelp", uri, l, ch);
+    let label = r
+        .get("signatures")
+        .and_then(Json::as_array)
+        .map(|a| str_of(&a[0], "label").to_string());
+    assert!(label.as_deref().is_some_and(|l| l.contains("fn split(") && l.contains("sep: string")), "{label:?}");
+}

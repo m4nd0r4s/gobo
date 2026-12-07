@@ -169,11 +169,36 @@ const BUILTIN_TYPES: &[&str] = &[
     "int", "float", "bool", "string", "Vec3", "Entity", "Option", "Result", "Map", "Set", "Asset",
 ];
 
-/// Methods the language gives its own types.
+/// The key the prelude's `impl` blocks of a built-in type are filed under (`[]` for lists, `?` for options).
+pub fn method_owner(ty: &str) -> Option<&'static str> {
+    let t = ty.trim();
+    if t.starts_with('[') {
+        Some("[]")
+    } else if t.ends_with('?') {
+        Some("?")
+    } else {
+        None
+    }
+}
+
+/// Methods the language itself gives its own types: the ones the checker builds in (the in-place list
+/// methods, `len`, the map and set methods). The rest (`map`, `first`, `trim`, `unwrap_or`, ..) are
+/// `impl` blocks of the prelude and come from the index.
 fn builtin_members(ty: &str) -> Vec<(&'static str, &'static str)> {
     let t = ty.trim();
     if t.starts_with('[') {
-        vec![("len", "fn len() -> int"), ("push", "fn push(x: T)")]
+        vec![
+            ("len", "fn len() -> int"),
+            ("push", "fn push(x: T)"),
+            ("pop", "fn pop() -> T?"),
+            ("insert", "fn insert(i: int, x: T)"),
+            ("remove", "fn remove(i: int) -> T"),
+            ("clear", "fn clear()"),
+            ("truncate", "fn truncate(n: int)"),
+            ("sort", "fn sort()"),
+            ("sort_by", "fn sort_by(key: fn(T) -> K)"),
+            ("reverse", "fn reverse()"),
+        ]
     } else if t == "string" {
         vec![("len", "fn len() -> int")]
     } else if t.ends_with('?') {
@@ -205,18 +230,19 @@ fn builtin_members(ty: &str) -> Vec<(&'static str, &'static str)> {
             ("is_ok", "fn is_ok() -> bool"),
             ("is_err", "fn is_err() -> bool"),
             ("unwrap", "fn unwrap() -> T"),
+            ("unwrap_or", "fn unwrap_or(default: T) -> T"),
         ]
     } else if t == "Vec3" {
         vec![
             ("x", "float"),
             ("y", "float"),
             ("z", "float"),
+            ("xy", "Vec2"),
+            ("xz", "Vec2"),
+            ("yz", "Vec2"),
             ("length", "fn length() -> float"),
+            ("dot", "fn dot(o: Vec3) -> float"),
         ]
-    } else if t == "float" {
-        vec![("abs", "fn abs() -> float"), ("sqrt", "fn sqrt() -> float")]
-    } else if t == "int" {
-        vec![("abs", "fn abs() -> int")]
     } else {
         vec![]
     }
@@ -719,9 +745,14 @@ fn members(cx: &Cx<'_>, it: &mut Items, dot: u32) {
             );
         }
     }
+    // the prelude's `impl<T> [T]` and `impl<T> T?` blocks are keyed `[]` and `?`
+    let builtin_owner = method_owner(&ty);
     for ((owner, m), id) in &ix.methods {
         let d = &ix.defs[*id];
-        if *owner == name && matches!(d.kind, DefKind::Method | DefKind::CoroMethod) {
+        if (*owner == name || builtin_owner.is_some_and(|o| *owner == o))
+            && matches!(d.kind, DefKind::Method | DefKind::CoroMethod)
+            && !m.contains("__")
+        {
             it.add(m, kind::METHOD, &d.detail, &d.doc, "1");
         }
     }

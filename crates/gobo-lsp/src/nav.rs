@@ -143,17 +143,13 @@ pub fn details_line(detail: &str, attrs: &[String]) -> String {
 const INTRINSIC_DOCS: &[(&str, &str, &str)] = &[
     (
         "Vec3",
-        "fn Vec3(x: float, y: float, z: float) -> Vec3",
-        "A three-component vector; integer literals are accepted for the components.",
+        "Vec3 { x: float, y: float, z: float }  /  Vec3::new(x, y, z) -> Vec3",
+        "A three-component vector (f32 components); write `Vec3 { x: 1.0, y: 2.0, z: 0.0 }` or `Vec3::new(1.0, 2.0, 0.0)`; integer literals are accepted for the components.",
     ),
-    (
-        "dot",
-        "fn dot(a: Vec3, b: Vec3) -> float",
-        "The dot product.",
-    ),
+    ("dot", "fn dot(self, o: Vec3) -> float", "The dot product."),
     (
         "length",
-        "fn length(v: Vec3) -> float",
+        "fn length(self) -> float",
         "The length of a vector.",
     ),
     (

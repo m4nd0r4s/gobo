@@ -125,9 +125,9 @@ fn structs_and_enums_cross_through_values() {
 use math::Vec3
 
 fn go() -> int {
-    let hit = game::spawn(Vec3(3, 0, 0), Team::Red)
+    let hit = game::spawn(Vec3::new(3, 0, 0), Team::Red)
     let team = game::team_of(hit)
-    let blue = game::team_of(game::spawn(Vec3(1, 0, 0), Team::Blue))
+    let blue = game::team_of(game::spawn(Vec3::new(1, 0, 0), Team::Blue))
     let t = match team { Team::Red => 1, Team::Blue => 2 }
     let b = match blue { Team::Red => 10, Team::Blue => 20 }
     hit.entity * 100 + t + b + hit.label.len() * 1000

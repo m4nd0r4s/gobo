@@ -275,7 +275,7 @@ struct PlayerMove {
 
 impl PlayerMove {
     @on(fixed_update) fn fixed_update(var self, dt: float) {
-        self.transform.translation = self.transform.translation + Vec3(self.input.x * self.speed * dt, 0.0, self.input.y * self.speed * dt)
+        self.transform.translation = self.transform.translation + Vec3::new(self.input.x * self.speed * dt, 0.0, self.input.y * self.speed * dt)
     }
 }
 

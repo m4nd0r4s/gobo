@@ -70,7 +70,7 @@ use math::Vec3
 @system(Update) fn fire() {
     let w = res<Wave>()
     if w.n < 3 {
-        let e = spawn(Bullet { vy: 14.0 }, Transform { translation: Vec3(1.0, 1.0, 0.0) }, Hp { cur: 5.0, max: 9.0 })
+        let e = spawn(Bullet { vy: 14.0 }, Transform { translation: Vec3::new(1.0, 1.0, 0.0) }, Hp { cur: 5.0, max: 9.0 })
         insert_res(Wave { n: w.n + 1, last: Some(e) })
     }
 }

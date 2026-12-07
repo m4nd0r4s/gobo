@@ -443,7 +443,7 @@ struct Spin {
 }
 
 impl Spin {
-    @on(update) fn update(var self, dt: float) { self.transform.translation = self.transform.translation + Vec3(self.speed * dt, 0.0, 0.0) }
+    @on(update) fn update(var self, dt: float) { self.transform.translation = self.transform.translation + Vec3::new(self.speed * dt, 0.0, 0.0) }
 }
 "#,
     );
@@ -514,7 +514,7 @@ use math::Vec3
         hp.cur = math::min(hp.max, hp.cur + 30.0 * dt)
         if hp.cur >= hp.max { s.boost = true }
         s.value += 1.0
-        s.at = s.at + Vec3(1.0, 0.0, 0.0)
+        s.at = s.at + Vec3::new(1.0, 0.0, 0.0)
     }
 }
 "#,

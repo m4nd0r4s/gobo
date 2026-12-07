@@ -13,7 +13,7 @@ fn generate(lines: usize) -> String {
     let mut i = 0;
     while s.lines().count() < lines {
         s += &format!(
-            "use math::Vec3\nfn step_{i}(var b: Body, dt: float) {{\n    // integrate\n    b.pos = b.pos + b.vel * dt\n    b.vel = b.vel * 0.99 - Vec3(0, 9.8, 0) * dt\n    if b.pos.y < 0.0 {{\n        b.pos.y = -b.pos.y\n        b.vel.y = -b.vel.y * 0.8\n        b.hits += 1\n    }}\n}}\n\n\
+            "use math::Vec3\nfn step_{i}(var b: Body, dt: float) {{\n    // integrate\n    b.pos = b.pos + b.vel * dt\n    b.vel = b.vel * 0.99 - Vec3::new(0, 9.8, 0) * dt\n    if b.pos.y < 0.0 {{\n        b.pos.y = -b.pos.y\n        b.vel.y = -b.vel.y * 0.8\n        b.hits += 1\n    }}\n}}\n\n\
              fn energy_{i}(b: Body) -> float {{\n    var e = 0.5 * b.mass * dot(b.vel, b.vel)\n    var k = 0\n    while k < 3 {{\n        e += b.mass * 9.8 * b.pos.y\n        k += 1\n    }}\n    e\n}}\n\n"
         );
         i += 1;

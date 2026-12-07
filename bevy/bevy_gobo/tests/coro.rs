@@ -80,7 +80,7 @@ fn a_run_coroutine_starts_after_start_and_waits_in_game_time() {
 fn tasks_resume_after_every_update_hook_so_they_see_this_frames_state() {
     let src = r#"
 use ecs::{@behaviour, @on}
-use time::yield_frame
+use time::next_frame
 @behaviour
 struct Probe {
     var tick: int = 0
@@ -92,7 +92,7 @@ impl Probe {
     @on(update) fn update(var self, dt: float) { self.tick += 1 }
     @on(run) coro run(var self) {
         loop {
-            yield_frame()
+            next_frame()
             self.seen = self.tick
             self.late += 1
         }
@@ -394,7 +394,7 @@ struct Slider {
 impl Slider {
     @on(run) coro run(var self) {
         tween(self.width, 5.0, 1.0, ease::linear)
-        tween(self.transform.translation, Vec3(4.0, 0.0, 0.0), 0.5, ease::in_out_cubic)
+        tween(self.transform.translation, Vec3::new(4.0, 0.0, 0.0), 0.5, ease::in_out_cubic)
         self.done = true
     }
 }
@@ -510,7 +510,7 @@ use math::Vec3
 @behaviour(requires: [Transform])
 struct Guard {
     export title: string = "guard"
-    export route: [Vec3] = [Vec3(0.0, 0.0, 0.0), Vec3(4.0, 0.0, 0.0)]
+    export route: [Vec3] = [Vec3::new(0.0, 0.0, 0.0), Vec3::new(4.0, 0.0, 0.0)]
     var log: [int] = []
     var n: int = 0
 }
@@ -520,13 +520,13 @@ impl Guard {
         self.n += 1
         self.log.push(self.n)
         self.title = self.title + "!"
-        self.route[0] = Vec3(1.0, 2.0, 3.0)
+        self.route[0] = Vec3::new(1.0, 2.0, 3.0)
         if self.log.len() > 3 { self.log = [] }
     }
     @on(run) coro run(var self) {
         wait(0.25)
         self.title = "from the coroutine"
-        self.route.push(Vec3(9.0, 9.0, 9.0))
+        self.route.push(Vec3::new(9.0, 9.0, 9.0))
     }
 }
 "#;

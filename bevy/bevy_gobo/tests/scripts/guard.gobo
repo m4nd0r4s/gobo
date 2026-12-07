@@ -16,7 +16,7 @@ struct Guard {
     export @unit("m/s") speed: float = 4.0
     export @unit("s") memory: float = 2.0
     /// The patrol route: a list export (a path gizmo in the viewport edits it).
-    export route: [Vec3] = [Vec3(0.0, 0.0, 0.0), Vec3(10.0, 0.0, 0.0)]
+    export route: [Vec3] = [Vec3::new(0.0, 0.0, 0.0), Vec3::new(10.0, 0.0, 0.0)]
     var player: Entity
     var mood: Mood = Mood::Idle
     var leg: int = 0
@@ -27,7 +27,7 @@ struct Guard {
 impl Guard {
     fn sees_player(self) -> bool {
         if let Some(t) = self.player.get<Transform>() {
-            length(t.translation - self.transform.translation) < self.sight
+            (t.translation - self.transform.translation).length() < self.sight
         } else {
             false
         }
@@ -55,14 +55,14 @@ impl Guard {
     }
 
     coro walk_to(p: Vec3) {
-        while length(p - self.transform.translation) > 0.05 {
+        while (p - self.transform.translation).length() > 0.05 {
             self.step_towards(p, next_frame())
         }
     }
 
     fn step_towards(var self, p: Vec3, dt: float) {
         let to = p - self.transform.translation
-        let dist = length(to)
+        let dist = to.length()
         self.transform.translation = self.transform.translation + to / dist * math::min(self.speed * dt, dist)
     }
 
@@ -72,7 +72,7 @@ impl Guard {
         var unseen = 0.0
         while unseen < self.memory {
             if let Some(t) = self.player.get<Transform>() {
-                if length(t.translation - self.transform.translation) > 1.0 {
+                if (t.translation - self.transform.translation).length() > 1.0 {
                     self.step_towards(t.translation, 1.0 / 64.0)
                 }
             }
