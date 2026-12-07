@@ -2,7 +2,7 @@
   "version": "0.2.0",
   "configurations": [
     { "type": "gobo", "request": "launch", "name": "Gobo: run main", "program": "${file}", "entry": "main" },
-    { "type": "gobo", "request": "launch", "name": "Gobo: debug the chase test", "program": "${file}", "test": "the_chase_takes_four_steps" },
+    { "type": "gobo", "request": "launch", "name": "Gobo: debug the chase test", "program": "${file}", "test": "the_chase_takes_four_steps", "logLevel": "debug" },
     { "type": "gobo", "request": "attach", "name": "Gobo: attach to the game", "host": "127.0.0.1", "port": 4711, "scriptPath": "${file}" }
   ]
 }

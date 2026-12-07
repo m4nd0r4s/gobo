@@ -173,6 +173,12 @@
               "test": {
                 "type": "string",
                 "description": "Run this test (its name, or the function of an `@test`) instead of `entry`."
+              },
+              "logLevel": {
+                "type": "string",
+                "enum": ["trace", "debug", "info", "warn", "error", "off"],
+                "description": "The least severe `log::` level shown in the Debug Console (default `info`; `print` is always shown).",
+                "default": "info"
               }
             },
             "required": [

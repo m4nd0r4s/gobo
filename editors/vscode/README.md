@@ -47,6 +47,10 @@ code --extensionDevelopmentPath="$PWD/editors/vscode" editors/vscode/examples/de
 3. Step over (F10) the `wait(0.25)`: the next stop is the line after it, when that task resumes. Step in (F11)
    goes into `approach_step`. *Pause* stops a task that is waiting at its next resume.
 4. Tick **Traps** under *Breakpoints* to stop on a trap with the stack.
+5. `print(...)` and `log::info|warn|...(...)` lines of the script appear in the **Debug Console** (the panel
+   at the bottom), each with its file and line on the right: click one to jump to the call. `warn` and `error`
+   are red. The level shown is `logLevel` of the launch configuration (`trace`, `debug`, `info` by default,
+   `warn`, `error`, `off`; the example sets `debug` for the test); `print` is never filtered.
 
 The code lenses *Run test | Debug test* above every `test` and `@test` do the same (`gobo.runTest`,
 `gobo.debugTest`).

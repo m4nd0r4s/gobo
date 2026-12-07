@@ -1,5 +1,7 @@
 // A script to try the debugger on. Open this folder in the VS Code window that has the extension
-// loaded, set a breakpoint in `chase` (click in the gutter), and press F5 (see README.md).
+// loaded, set a breakpoint in `chase` (click in the gutter), and press F5 (the steps are in
+// editors/vscode/README.md, section "Debugging"). `print` and `log::` lines appear in the Debug
+// Console, each with a link to its line.
 
 /// The distance after one step towards the target.
 fn approach_step(distance: float, speed: float) -> float {
@@ -12,16 +14,21 @@ fn approach_step(distance: float, speed: float) -> float {
 coro fn chase(start: float) {
     var distance = start
     var steps = 0
+    print("chase starts {start} m away")
     while distance > 0.0 {
         distance = approach_step(distance, 2.5)
         steps += 1
+        log::info("step {steps}: {distance} m left")
+        log::debug("shown with \"logLevel\": \"debug\" in the launch configuration")
         wait(0.25)
     }
+    if steps > 4 { log::warn("slow chase: {steps} steps") }
     assert(steps == 4, "it should take four steps")
 }
 
 fn main() {
     let total = approach_step(10.0, 2.5) + approach_step(1.0, 2.5)
+    print("main: total = {total}")
     assert(total == 7.5, "main did its sums")
 }
 
