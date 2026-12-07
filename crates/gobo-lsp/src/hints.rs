@@ -414,7 +414,7 @@ pub fn code_lenses(ws: &Workspace, doc: &Document, a: &FileAnalysis) -> Json {
                     && d.kind == DefKind::CoroMethod
                     && d.name == c.name
                     && d.parent
-                        .is_some_and(|p| a.index.defs[p].qualified() == b.name)
+                        .is_some_and(|p| a.index.defs[p].is_named(&b.name))
             }) else {
                 continue;
             };

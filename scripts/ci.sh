@@ -29,6 +29,11 @@
 #    the DAP output events, `bevy_gobo` through tracing) is covered by the tests of steps 3 and 5 and by
 #    two smoke runs of the debug example here; the cost of the hooks with no debugger attached is measured by
 #    `cargo bench -p gobo-bench --bench debugger` (see docs/language-l4b.md section 3);
+# 6d. multi-file projects (L4d: file = module with `use`, `gobo.toml` script roots): the linker and the
+#    project tests of `gobo-core` (`--test project`), the debugger across files (`gobo-dap`), `bevy_gobo`'s
+#    directory loading, per-file hot reload and `write_interface` (step 5), the language server across files
+#    and its keystroke latency on eight files (step 6b), and smoke runs of `gobo check|test|run` on the
+#    three-file example `editors/vscode/examples/project` below;
 # 7. a short libFuzzer run of every target (parse, pipeline, verify, ron, fmt, interface,
 #    reparse, lsp, asset) when
 #    nightly and cargo-fuzz exist (GOBO_FUZZ_SECS, default 20; set 0 to skip), seeded with the
@@ -99,6 +104,11 @@ cargo test -p gobo-core --release --test debug --test assets --test testrunner -
 # L4c: `print` goes to stdout, `log::*` to stderr; a test's output is captured and shown on request
 ./target/editor/gobo run editors/vscode/examples/debug/brain.gobo main 2>/dev/null | grep -q 'main: total = 7.5'
 ./target/editor/gobo test editors/vscode/examples/debug/brain.gobo --show-output | grep -q 'chase starts 10.0 m away'
+# L4d: a project is a directory with a gobo.toml; its files are modules that `use` each other
+cargo test -p gobo-core --release --test project
+./target/editor/gobo check editors/vscode/examples/project | grep -q '(3 files)'
+./target/editor/gobo test editors/vscode/examples/project | grep -q '3 passed; 0 failed'
+./target/editor/gobo run editors/vscode/examples/project main 2>/dev/null | grep -q '^50.0$'
 
 step "swap seam: rowan differential test"
 if (cd spikes/lossless-tree && cargo test --release --offline >/dev/null 2>&1); then

@@ -149,6 +149,19 @@ pub struct Def {
 }
 
 impl Def {
+    /// Is `name` the name the program gives it (without building that name)?
+    pub fn is_named(&self, name: &str) -> bool {
+        match (self.module.is_empty(), self.origin) {
+            (false, Origin::User | Origin::Project(_)) => {
+                name.len() == self.module.len() + 2 + self.name.len()
+                    && name.starts_with(self.module.as_str())
+                    && name[self.module.len()..].starts_with("::")
+                    && name.ends_with(self.name.as_str())
+            }
+            _ => self.name == name,
+        }
+    }
+
     /// The name the program gives it: `bullets::Bullet` for an item of the module `bullets`.
     pub fn qualified(&self) -> String {
         match (self.module.is_empty(), self.origin) {
