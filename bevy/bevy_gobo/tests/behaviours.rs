@@ -23,21 +23,25 @@ fn frames(app: &mut App, n: usize) {
 }
 
 const DOOR: &str = r#"use math
-event Interacted { by: Entity }
+use ecs::{event, behaviour, on}
+@event struct Interacted { by: Entity }
 
 /// A hinged door.
-behaviour Door requires Transform {
+@behaviour(requires: [Transform])
+struct Door {
     @range(0, 180) export open_angle: float = 90.0
     export locked: bool = false
     var openness: float = 0.0
     var target: float = 0.0
+}
 
-    on update(dt: float) {
+impl Door {
+    @on(update) fn update(var self, dt: float) {
         openness = math::approach(openness, target, 2.0 * dt)
         self.entity.rotation = Quat { x: 0.0, y: openness * open_angle, z: 0.0, w: 1.0 }
     }
 
-    on event(e: Interacted) {
+    @on(event) fn event(var self, e: Interacted) {
         if locked { return }
         target = if target == 0.0 { 1.0 } else { 0.0 }
     }

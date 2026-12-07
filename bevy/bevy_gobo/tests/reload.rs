@@ -21,13 +21,18 @@ fn f(v: &Value, n: &str) -> f64 {
 }
 
 const V1: &str = r#"
-behaviour Door {
+use ecs::{behaviour, on}
+@behaviour
+struct Door {
     @range(0, 180) export open_angle: float = 90.0
     export locked: bool = false
     var openness: float = 0.0
     var hits: int = 0
     var scratch: int = 7
-    on update(dt: float) {
+}
+
+impl Door {
+    @on(update) fn update(var self, dt: float) {
         openness += dt
         hits += 1
     }
@@ -37,18 +42,23 @@ behaviour Door {
 /// Renames `open_angle` (with `@was`), widens `hits` to float, drops `scratch`, adds `speed`
 /// and `on reload`.
 const V2: &str = r#"
-behaviour Door {
+use ecs::{behaviour, on}
+@behaviour
+struct Door {
     @was("open_angle") @range(0, 180) export angle: float = 45.0
     export locked: bool = false
     export speed: float = 4.0
     var openness: float = 0.0
     var hits: float = 0.0
     var reloaded: int = 0
-    on update(dt: float) {
+}
+
+impl Door {
+    @on(update) fn update(var self, dt: float) {
         openness += dt * speed
         hits += 1.0
     }
-    on reload() { reloaded += 1 }
+    @on(reload) fn reload(var self) { reloaded += 1 }
 }
 "#;
 
@@ -131,7 +141,7 @@ fn a_reload_with_an_error_changes_nothing() {
     frames(&mut app, 3);
     let rep = app
         .world_mut()
-        .gobo_load("behaviour Door { var x: int = \"no\" }");
+        .gobo_load("use ecs::behaviour\n\n@behaviour\nstruct Door { var x: int = \"no\" }");
     let why = rep.rejected.expect("rejected");
     assert!(why.contains("error"), "{why}");
     frames(&mut app, 3);
@@ -154,7 +164,7 @@ fn layout_breaking_changes_are_rejected_with_an_explanation() {
     let mut app = app();
     assert!(
         app.world_mut()
-            .gobo_load("component Health { hp: float = 1.0 }\nbehaviour B { var x: int = 0 }")
+            .gobo_load("use ecs::{component, behaviour}\n\n@component struct Health { hp: float = 1.0 }\n@behaviour\nstruct B { var x: int = 0 }")
             .rejected
             .is_none()
     );
@@ -165,7 +175,7 @@ fn layout_breaking_changes_are_rejected_with_an_explanation() {
     // a behaviour that becomes a component
     let r = app
         .world_mut()
-        .gobo_load("component Health { hp: float = 1.0 }\ncomponent B { x: int = 0 }");
+        .gobo_load("use ecs::component\n\n@component struct Health { hp: float = 1.0 }\n@component struct B { x: int = 0 }");
     assert!(
         r.rejected
             .unwrap()
@@ -173,7 +183,7 @@ fn layout_breaking_changes_are_rejected_with_an_explanation() {
     );
     // a component whose layout changes under a live entity
     let r = app.world_mut().gobo_load(
-        "component Health { hp: float = 1.0, max: float = 2.0 }\nbehaviour B { var x: int = 0 }",
+        "use ecs::{component, behaviour}\n\n@component struct Health { hp: float = 1.0, max: float = 2.0 }\n@behaviour\nstruct B { var x: int = 0 }",
     );
     let why = r.rejected.unwrap();
     assert!(
@@ -194,7 +204,7 @@ fn layout_breaking_changes_are_rejected_with_an_explanation() {
 #[test]
 fn a_reload_gives_a_faulted_behaviour_another_chance() {
     let mut app = app();
-    let bad = "behaviour B { var n: int = 0\n on update(dt: float) { n += 1\n let xs = [1]\n let z = xs[3] } }";
+    let bad = "use ecs::{behaviour, on}\n\n@behaviour\nstruct B { var n: int = 0 }\n\nimpl B {\n @on(update) fn update(var self, dt: float) { n += 1\n let xs = [1]\n let z = xs[3] }\n}";
     assert!(app.world_mut().gobo_load(bad).rejected.is_none());
     let e = app.world_mut().spawn_empty().id();
     app.world_mut().add_behaviour(e, "B", None).unwrap();
@@ -203,7 +213,7 @@ fn a_reload_gives_a_faulted_behaviour_another_chance() {
         app.world().resource::<GoboRuntime>().state_of(e, "B"),
         Some(State::Faulted)
     );
-    let good = "behaviour B { var n: int = 0\n on update(dt: float) { n += 1 } }";
+    let good = "use ecs::{behaviour, on}\n\n@behaviour\nstruct B { var n: int = 0 }\n\nimpl B {\n @on(update) fn update(var self, dt: float) { n += 1 }\n}";
     assert!(app.world_mut().gobo_load(good).rejected.is_none());
     frames(&mut app, 4);
     assert_eq!(
@@ -248,26 +258,35 @@ fn player_move_runs_in_fixed_update_and_flag_follows_the_wind() {
         app.world_mut()
             .gobo_load(
                 r#"use math
-component Input { x: float, y: float }
-component Wind { strength: float = 0.0 }
+use ecs::{query, component, system, behaviour, on}
+@component struct Input { x: float, y: float }
+@component struct Wind { strength: float = 0.0 }
 
-behaviour PlayerMove requires Transform, Input {
+@behaviour(requires: [Transform, Input])
+struct PlayerMove {
     @range(0, 20) export speed: float = 4.0
-    on fixed_update(dt: float) {
+}
+
+impl PlayerMove {
+    @on(fixed_update) fn fixed_update(var self, dt: float) {
         self.entity.pos = self.entity.pos + Vec3(input.x * speed * dt, 0.0, input.y * speed * dt)
     }
 }
 
 @schedule(Update)
-system gusts(dt: float) {
+@system fn gusts(dt: float) {
     for var w in query<mut Wind>() { w.strength = math::min(w.strength + dt, 1.0) }
 }
 
-behaviour Flag requires Transform {
+@behaviour(requires: [Transform])
+struct Flag {
     export wind: Entity
     var pull: float = 0.0
-    on change(w: Wind, of: wind) { pull = w.strength }
-    on late_update(dt: float) {
+}
+
+impl Flag {
+    @on(change) fn change(var self, w: Wind, of: wind) { pull = w.strength }
+    @on(late_update) fn late_update(var self, dt: float) {
         self.entity.rotation = Quat { x: 0.0, y: 0.0, z: pull, w: 1.0 }
     }
 }

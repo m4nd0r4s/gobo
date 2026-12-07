@@ -1,4 +1,5 @@
 use log
+use time::wait
 // A script to try the debugger on. Open this folder in the VS Code window that has the extension
 // loaded, set a breakpoint in `chase` (click in the gutter), and press F5 (the steps are in
 // editors/vscode/README.md, section "Debugging"). `print` and `log::` lines appear in the Debug

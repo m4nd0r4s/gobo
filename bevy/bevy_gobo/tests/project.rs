@@ -30,25 +30,31 @@ fn write(d: &std::path::Path, rel: &str, text: &str) {
 }
 
 const BULLETS: &str = r#"
-component Bullet { vx: float = 60.0, x: float = 0.0 }
-resource Score { points: int = 0 }
-event Scored { n: int }
+use ecs::{component, resource, event}
+@component struct Bullet { vx: float = 60.0, x: float = 0.0 }
+@resource struct Score { points: int = 0 }
+@event struct Scored { n: int }
 fn speed_boost() -> float { 2.0 }
 "#;
 
 const PLAYER: &str = r#"
 use bullets::{Bullet, Score}
+use ecs::{query, res, system, behaviour, on}
 
 @schedule(Update)
-system fly(dt: float) {
+@system fn fly(dt: float) {
     for var b in query<mut Bullet>() {
         b.x += b.vx * dt * bullets::speed_boost()
     }
 }
 
-behaviour Counter {
+@behaviour
+struct Counter {
     var ticks: int = 0
-    on update(dt: float) {
+}
+
+impl Counter {
+    @on(update) fn update(var self, dt: float) {
         ticks += 1
         let s = res<Score>()
     }

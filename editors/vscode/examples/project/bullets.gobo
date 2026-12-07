@@ -1,8 +1,10 @@
+use ecs::component
+
 /// How fast a bullet flies.
 enum Kind { Slow, Fast }
 
 /// A bullet in flight (a component: the systems below find it with a query).
-component Bullet {
+@component struct Bullet {
     x: float = 0.0
     speed: float = 10.0
     kind: Kind = Kind::Slow

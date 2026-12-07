@@ -60,11 +60,12 @@ fn app_with_rust_types() -> App {
 }
 
 const SPAWNER: &str = r#"
-component Bullet { vy: float = 1.0, hostile: bool = false }
-resource Wave { n: int = 0, last: Entity? = none }
+use ecs::{query, res, set_res, spawn, component, resource, system}
+@component struct Bullet { vy: float = 1.0, hostile: bool = false }
+@resource struct Wave { n: int = 0, last: Entity? = none }
 
 @schedule(Update)
-system fire() {
+@system fn fire() {
     let w = res<Wave>()
     if w.n < 3 {
         let e = spawn(Bullet { vy: 14.0 }, Transform { translation: Vec3(1.0, 1.0, 0.0) }, Hp { cur: 5.0, max: 9.0 })
@@ -73,7 +74,7 @@ system fire() {
 }
 
 @schedule(Update) @after(fire)
-system fly(dt: float) {
+@system fn fly(dt: float) {
     for (e, var b, var t) in query<Entity, mut Bullet, mut Transform>() {
         t.translation.y += b.vy * dt
         if t.translation.y > 1.5 { e.despawn() }
@@ -113,9 +114,10 @@ fn despawn_waits_for_the_end_of_the_stage() {
     load(
         &mut app,
         r#"use log
-component Mark { n: int = 0 }
+use ecs::{query, component, system}
+@component struct Mark { n: int = 0 }
 @schedule(Update)
-system a() {
+@system fn a() {
     for (e, var m) in query<Entity, mut Mark>() {
         m.n += 1
         e.despawn()
@@ -140,9 +142,10 @@ fn insert_remove_and_optional_get() {
     load(
         &mut app,
         r#"use log
-component Tag { }
+use ecs::{query, component, system}
+@component struct Tag { }
 @schedule(Update)
-system t() {
+@system fn t() {
     for (e, hp) in query<Entity, Hp>() {
         e.insert(Tag {})
         if let Some(h) = e.get<Hp>() { log::info("hp {h.cur}") }
@@ -165,11 +168,12 @@ fn set_res_takes_variables_and_update_syntax() {
     load(
         &mut app,
         r#"
-resource Game { score: int = 0, lives: int = 3, speed: float = 1.0 }
+use ecs::{res, set_res, resource, system}
+@resource struct Game { score: int = 0, lives: int = 3, speed: float = 1.0 }
 fn bumped(g: Game, by: int) -> Game { Game { score: g.score + by, ..g } }
 
 @schedule(Update)
-system s() {
+@system fn s() {
     var g = res<Game>()
     g.lives -= 1
     set_res(g)
@@ -192,7 +196,7 @@ system s() {
 fn a_wrong_value_for_set_res_says_what_it_wanted() {
     let mut app = app();
     let r = app.world_mut().gobo_load(
-        "resource G { n: int = 0 }\nstruct P { x: float }\n@schedule(Update)\nsystem s() {\n    let p = P { x: 1.0 }\n    set_res(p)\n}\n",
+        "use ecs::{set_res, resource, system}\n\n@resource struct G { n: int = 0 }\nstruct P { x: float }\n@schedule(Update)\n@system fn s() {\n    let p = P { x: 1.0 }\n    set_res(p)\n}\n",
     );
     let why = r.rejected.expect("must be rejected");
     assert!(
@@ -203,10 +207,15 @@ fn a_wrong_value_for_set_res_says_what_it_wanted() {
 }
 
 const BURSTS: &str = r#"
-behaviour Boom {
+use ecs::{send, behaviour, on}
+@behaviour
+struct Boom {
     var heard: int = 0
-    on update(dt: float) { if heard < 100 { send(Burst { hue: 7, size: 2.5 }) } }
-    on message(p: Poke) { heard += p.n }
+}
+
+impl Boom {
+    @on(update) fn update(var self, dt: float) { if heard < 100 { send(Burst { hue: 7, size: 2.5 }) } }
+    @on(message) fn message(var self, p: Poke) { heard += p.n }
 }
 "#;
 
@@ -241,13 +250,22 @@ fn a_script_spawns_an_entity_with_a_behaviour() {
     load(
         &mut app,
         r#"
-behaviour Pulse {
+use ecs::{spawn, behaviour, on}
+@behaviour
+struct Pulse {
     var ticks: int = 0
-    on update(dt: float) { ticks += 1 }
 }
-behaviour Maker {
+
+impl Pulse {
+    @on(update) fn update(var self, dt: float) { ticks += 1 }
+}
+@behaviour
+struct Maker {
     var made: bool = false
-    on update(dt: float) {
+}
+
+impl Maker {
+    @on(update) fn update(var self, dt: float) {
         if not made {
             made = true
             spawn(Pulse);
@@ -268,7 +286,7 @@ fn a_changed_export_default_reaches_the_instances_that_still_hold_the_old_one() 
     let mut app = app();
     let v1 = |gap: &str, label: &str| {
         format!(
-            "behaviour Gun {{\n    export gap: float = {gap}\n    export shots: int = 3\n    export tags: [int] = {label}\n    var n: int = 0\n    on update(dt: float) {{ n += 1 }}\n}}\n"
+            "use ecs::{{behaviour, on}}\n\n@behaviour\nstruct Gun {{\n    export gap: float = {gap}\n    export shots: int = 3\n    export tags: [int] = {label}\n    var n: int = 0\n}}\n\nimpl Gun {{\n    @on(update) fn update(var self, dt: float) {{ n += 1 }}\n}}\n"
         )
     };
     load(&mut app, &v1("0.5", "[1]"));

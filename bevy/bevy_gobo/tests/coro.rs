@@ -41,10 +41,16 @@ fn spawn(app: &mut App, b: &str) -> Entity {
 }
 
 const METRONOME: &str = r#"
-message Beat { n: int }
-behaviour Metronome {
+use ecs::{send, message, behaviour, on}
+use time::wait
+@message struct Beat { n: int }
+@behaviour
+struct Metronome {
     var n: int = 0
-    coro run() {
+}
+
+impl Metronome {
+    @on(run) coro run(var self) {
         loop {
             wait(0.5)
             n += 1
@@ -73,12 +79,18 @@ fn a_run_coroutine_starts_after_start_and_waits_in_game_time() {
 #[test]
 fn tasks_resume_after_every_update_hook_so_they_see_this_frames_state() {
     let src = r#"
-behaviour Probe {
+use ecs::{behaviour, on}
+use time::yield_frame
+@behaviour
+struct Probe {
     var tick: int = 0
     var seen: int = 0
     var late: int = 0
-    on update(dt: float) { tick += 1 }
-    coro run() {
+}
+
+impl Probe {
+    @on(update) fn update(var self, dt: float) { tick += 1 }
+    @on(run) coro run(var self) {
         loop {
             yield_frame()
             seen = tick
@@ -138,7 +150,7 @@ fn a_wait_inside_a_hook_does_not_compile() {
     let mut app = app();
     let r = app
         .world_mut()
-        .gobo_load("behaviour B { var n: int = 0\n on update(dt: float) { wait(1.0)\n n += 1 } }");
+        .gobo_load("use ecs::{behaviour, on}\nuse time::wait\n\n@behaviour\nstruct B { var n: int = 0 }\n\nimpl B {\n @on(update) fn update(var self, dt: float) { wait(1.0)\n n += 1 }\n}");
     let why = r.rejected.expect("rejected");
     assert!(
         why.contains("E0230") && why.contains("`on update` cannot wait"),
@@ -147,7 +159,7 @@ fn a_wait_inside_a_hook_does_not_compile() {
     assert!(why.contains("coro run()"), "{why}");
     // calling a coroutine from a hook is the same mistake
     let r = app.world_mut().gobo_load(
-        "behaviour B { var n: int = 0\n on start() { pause() }\n coro pause() { wait(1.0) } }",
+        "use ecs::{behaviour, on}\nuse time::wait\n\n@behaviour\nstruct B { var n: int = 0 }\n\nimpl B {\n @on(start) fn start(var self) { pause() }\n coro pause() { wait(1.0) }\n}",
     );
     let why = r.rejected.expect("rejected");
     assert!(
@@ -160,15 +172,21 @@ fn a_wait_inside_a_hook_does_not_compile() {
 fn race_and_all_run_on_the_live_instance() {
     // the branches read and write the behaviour's own state while hooks change it too
     let src = r#"
-behaviour Guard {
+use ecs::{behaviour, on}
+use time::{wait, wait_until}
+@behaviour
+struct Guard {
     var alarm: bool = false
     var step: int = 0
     var result: int = 0
-    on update(dt: float) {
+}
+
+impl Guard {
+    @on(update) fn update(var self, dt: float) {
         step += 1
         if step == 20 { alarm = true }
     }
-    coro run() {
+    @on(run) coro run(var self) {
         race {
             { wait(10.0); result = 1 }
             { wait_until(|| alarm); result = 2 }
@@ -195,17 +213,27 @@ behaviour Guard {
 #[test]
 fn a_trap_in_a_coroutine_faults_only_its_behaviour() {
     let src = r#"
-behaviour Bad {
+use ecs::{behaviour, on}
+use time::wait
+@behaviour
+struct Bad {
     var after: int = 0
-    coro run() {
+}
+
+impl Bad {
+    @on(run) coro run(var self) {
         wait(0.25)
         let xs: [int] = []
         after = xs[2]
     }
 }
-behaviour Good {
+@behaviour
+struct Good {
     var n: int = 0
-    coro run() { loop { wait(0.25); n += 1 } }
+}
+
+impl Good {
+    @on(run) coro run(var self) { loop { wait(0.25); n += 1 } }
 }
 "#;
     let mut app = app();
@@ -229,7 +257,7 @@ behaviour Good {
 
 #[test]
 fn the_debugger_sees_where_every_task_waits() {
-    let src = "behaviour Guard {\n    var n: int = 0\n    coro run() {\n        patrol()\n    }\n    coro patrol() {\n        loop {\n            wait(1.0)\n            n += 1\n        }\n    }\n}\n";
+    let src = "use ecs::{behaviour, on}\nuse time::wait\n\n@behaviour\nstruct Guard {\n    var n: int = 0\n}\n\nimpl Guard {\n    @on(run) coro run(var self) {\n        patrol()\n    }\n    coro patrol() {\n        loop {\n            wait(1.0)\n            n += 1\n        }\n    }\n}\n";
     let mut app = app();
     load(&mut app, src);
     let e = spawn(&mut app, "Guard");
@@ -238,33 +266,47 @@ fn the_debugger_sees_where_every_task_waits() {
     assert_eq!(t.len(), 1);
     assert_eq!(t[0].entity, Some(e));
     assert_eq!(t[0].behaviour, "Guard");
-    // innermost first: `patrol` waits at line 8, called from `run` at line 4
-    assert_eq!(t[0].stack[0], ("Guard::patrol".to_string(), 8));
-    assert_eq!(t[0].stack[1], ("Guard::run".to_string(), 4));
+    // innermost first: `patrol` waits at line 15, called from `run` at line 11
+    assert_eq!(t[0].stack[0], ("Guard::patrol".to_string(), 15));
+    assert_eq!(t[0].stack[1], ("Guard::run".to_string(), 11));
     assert!(t[0].waiting.starts_with("until"), "{}", t[0].waiting);
 }
 
 const SPIN_V1: &str = r#"
-behaviour Spin {
+use ecs::{behaviour, on}
+use time::wait
+@behaviour
+struct Spin {
     var turns: int = 0
     var code: int = 1
-    coro run() {
+}
+
+impl Spin {
+    @on(run) coro run(var self) {
         loop { wait(0.5); turns += 1; code = 1 }
     }
 }
-behaviour Cutscene {
+@behaviour
+struct Cutscene {
     var beat: int = 0
+}
+
+impl Cutscene {
     @reload(finish)
-    coro run() {
+    @on(run) coro run(var self) {
         wait(1.0); beat = 1
         wait(1.0); beat = 2
         wait(1.0); beat = 3
     }
 }
-behaviour Fragile {
+@behaviour
+struct Fragile {
     var n: int = 0
+}
+
+impl Fragile {
     @reload(abort)
-    coro run() { loop { wait(0.5); n += 1 } }
+    @on(run) coro run(var self) { loop { wait(0.5); n += 1 } }
 }
 "#;
 
@@ -338,10 +380,16 @@ fn finish_is_aborted_when_the_behaviour_changes_shape() {
 #[test]
 fn tween_moves_a_place_and_lands_exactly() {
     let src = r#"
-behaviour Slider requires Transform {
+use ecs::{behaviour, on}
+use time::tween
+@behaviour(requires: [Transform])
+struct Slider {
     var width: float = 1.0
     var done: bool = false
-    coro run() {
+}
+
+impl Slider {
+    @on(run) coro run(var self) {
         tween(width, 5.0, 1.0, ease::linear)
         tween(self.entity.pos, Vec3(4.0, 0.0, 0.0), 0.5, ease::in_out_cubic)
         done = true
@@ -369,14 +417,19 @@ behaviour Slider requires Transform {
 #[test]
 fn scripts_read_other_entities_and_resources() {
     let src = r#"
-component Health { current: float = 10.0 }
-resource Score { points: int = 5 }
-behaviour Watcher {
+use ecs::{res, set_res, component, resource, behaviour, on}
+@component struct Health { current: float = 10.0 }
+@resource struct Score { points: int = 5 }
+@behaviour
+struct Watcher {
     var target: Entity
     var seen: float = -1.0
     var has_h: bool = false
     var pts: int = 0
-    on update(dt: float) {
+}
+
+impl Watcher {
+    @on(update) fn update(var self, dt: float) {
         has_h = target.has<Health>()
         if let Some(h) = target.get<Health>() { seen = h.current } else { seen = -1.0 }
         let s = res<Score>()
@@ -437,7 +490,7 @@ behaviour Watcher {
     // asking for something that is not a component is a compile error (an unknown name is said to
     // be an unknown type, L4d)
     let r = app.world_mut().gobo_load(
-        "behaviour B { var e: Entity\n var ok: bool = false\n on update(dt: float) { ok = e.has<Nope>() } }",
+        "use ecs::{behaviour, on}\n\n@behaviour\nstruct B { var e: Entity\n var ok: bool = false }\n\nimpl B {\n @on(update) fn update(var self, dt: float) { ok = e.has<Nope>() }\n}",
     );
     assert!(r.rejected.unwrap().contains("cannot find type `Nope`"));
 }
@@ -446,19 +499,25 @@ behaviour Watcher {
 fn string_and_list_fields_live_in_behaviours() {
     // reference-counted fields (bead .44) are values the host keeps per instance
     let src = r#"
-behaviour Guard requires Transform {
+use ecs::{behaviour, on}
+use time::wait
+@behaviour(requires: [Transform])
+struct Guard {
     export title: string = "guard"
     export route: [Vec3] = [Vec3(0.0, 0.0, 0.0), Vec3(4.0, 0.0, 0.0)]
     var log: [int] = []
     var n: int = 0
-    on update(dt: float) {
+}
+
+impl Guard {
+    @on(update) fn update(var self, dt: float) {
         n += 1
         log.push(n)
         title = title + "!"
         route[0] = Vec3(1.0, 2.0, 3.0)
         if log.len() > 3 { log = [] }
     }
-    coro run() {
+    @on(run) coro run(var self) {
         wait(0.25)
         title = "from the coroutine"
         route.push(Vec3(9.0, 9.0, 9.0))

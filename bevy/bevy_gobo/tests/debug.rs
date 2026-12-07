@@ -10,30 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-const SRC: &str = "component Health { current: float = 10.0 }
-resource Score { points: int = 0 }
-behaviour Shade {
-    var n: int = 0
-    coro run() {
-        loop {
-            wait(0.5)
-            n += 1
-        }
-    }
-}
-behaviour Talker {
-    var frames: int = 0
-    on update(dt: float) {
-        frames += 1
-        if frames % 8 == 0 {
-            print(\"tick {frames}\")
-            log::warn(\"careful {frames}\")
-            log::debug(\"quiet {frames}\")
-        }
-    }
-}
-use log
-";
+const SRC: &str = "@component struct Health { current: float = 10.0 }\n@resource struct Score { points: int = 0 }\n@behaviour\nstruct Shade {\n    var n: int = 0\n}\n\nimpl Shade {\n    @on(run) coro run(var self) {\n        loop {\n            wait(0.5)\n            n += 1\n        }\n    }\n}\n@behaviour\nstruct Talker {\n    var frames: int = 0\n}\n\nimpl Talker {\n    @on(update) fn update(var self, dt: float) {\n        frames += 1\n        if frames % 8 == 0 {\n            print(\"tick {frames}\")\n            log::warn(\"careful {frames}\")\n            log::debug(\"quiet {frames}\")\n        }\n    }\n}\nuse log\nuse ecs::{component, resource, behaviour, on}\nuse time::wait\n";
 
 struct Game {
     done: Arc<AtomicBool>,
@@ -220,7 +197,10 @@ fn a_breakpoint_in_a_behaviours_coroutine_freezes_the_game_and_not_the_editor() 
     ed.ok("initialize", obj([]));
     let b = ed.ok(
         "setBreakpoints",
-        obj([("breakpoints", Json::Arr(vec![obj([("line", 8u32.into())])]))]),
+        obj([(
+            "breakpoints",
+            Json::Arr(vec![obj([("line", 12u32.into())])]),
+        )]),
     );
     assert_eq!(
         b.path("breakpoints").and_then(Json::as_array).unwrap()[0].get("verified"),
@@ -255,7 +235,7 @@ fn a_breakpoint_in_a_behaviours_coroutine_freezes_the_game_and_not_the_editor() 
     let st = ed.ok("stackTrace", obj([("threadId", tid.into())]));
     let top = &st.get("stackFrames").and_then(Json::as_array).unwrap()[0];
     assert_eq!(top.get("name").and_then(Json::as_str), Some("Shade::run"));
-    assert_eq!(top.get("line").and_then(Json::as_i64), Some(8));
+    assert_eq!(top.get("line").and_then(Json::as_i64), Some(12));
     assert_eq!(
         top.path("source.path").and_then(Json::as_str),
         Some("/game/shade.gobo")
@@ -342,13 +322,13 @@ fn print_and_log_reach_the_editors_console_with_source_and_line() {
         .expect("print");
     assert_eq!(print.0, "stdout");
     assert_eq!(print.2.as_deref(), Some("/game/shade.gobo"));
-    assert_eq!(print.3, Some(17), "{seen:?}");
+    assert_eq!(print.3, Some(25), "{seen:?}");
     let warn = seen
         .iter()
         .find(|s| s.1.starts_with("[warn] careful"))
         .expect("warn");
     assert_eq!(warn.0, "stderr");
-    assert_eq!(warn.3, Some(18));
+    assert_eq!(warn.3, Some(26));
     // `debug` is below the default level: it never reaches the editor
     assert!(!seen.iter().any(|s| s.1.contains("quiet")), "{seen:?}");
     // a REPL line may print too, on the console

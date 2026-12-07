@@ -1,15 +1,20 @@
 // A boss fight in phases. Each phase is a stretch of the coroutine, and what ends a phase is
 // written where the phase is: health thresholds with `wait_until`, a `race` between the attack
 // loop and the threshold, an `all` for the finale.
-component Health { hp: float = 100.0 }
-message AttackLaunched { phase: int, n: int }
+use ecs::{send, component, message, behaviour, on}
+use time::{wait, wait_until}
+@component struct Health { hp: float = 100.0 }
+@message struct AttackLaunched { phase: int, n: int }
 
-behaviour Boss requires Health {
+@behaviour(requires: [Health])
+struct Boss {
     var phase: int = 0
     var attacks: int = 0
     var enraged: bool = false
+}
 
-    coro run() {
+impl Boss {
+    @on(run) coro run(var self) {
         phase = 1
         // phase 1: slow attacks until it is below 60
         while self.health.hp > 60.0 {
@@ -39,10 +44,14 @@ behaviour Boss requires Health {
     }
 }
 
-behaviour Arena {
+@behaviour
+struct Arena {
     var seen: int = 0
     var phase2: int = 0
-    on message(m: AttackLaunched) {
+}
+
+impl Arena {
+    @on(message) fn message(var self, m: AttackLaunched) {
         seen += 1
         if m.phase == 2 { phase2 += 1 }
     }

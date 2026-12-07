@@ -46,19 +46,20 @@ fn give(app: &mut App, e: Entity, name: &str, ron: &str) {
 }
 
 const HEALTH: &str = r#"use math
-component Health { max: float = 100.0, current: float = 100.0 }
-component Regen { per_second: float = 2.0 }
-component Dead { }
+use ecs::{query, insert, component, system}
+@component struct Health { max: float = 100.0, current: float = 100.0 }
+@component struct Regen { per_second: float = 2.0 }
+@component struct Dead { }
 
 @schedule(Update)
-system regenerate(dt: float) {
+@system fn regenerate(dt: float) {
     for (var health, regen) in query<mut Health, Regen>(without: Dead) {
         health.current = math::min(health.max, health.current + regen.per_second * dt)
     }
 }
 
 @schedule(Update) @after(regenerate)
-system reap() {
+@system fn reap() {
     for (e, health) in query<Entity, Health>(without: Dead) {
         if health.current <= 0.0 { insert(e, Dead {}) }
     }
@@ -107,9 +108,10 @@ fn a_changed_filter_sees_only_what_changed_since_the_system_last_ran() {
     load(
         &mut app,
         r#"
-component Hit { count: int = 0 }
-component Log { seen: int = 0 }
-system watch() {
+use ecs::{query, component, system}
+@component struct Hit { count: int = 0 }
+@component struct Log { seen: int = 0 }
+@system fn watch() {
     for (var log, hit) in query<mut Log, Hit>(changed: Hit) { log.seen += 1 }
 }
 "#,
@@ -146,9 +148,10 @@ fn added_and_removed() {
     load(
         &mut app,
         r#"
-component Marker { }
-component Stats { added: int = 0, removed: int = 0 }
-system count() {
+use ecs::{query, removed, component, system}
+@component struct Marker { }
+@component struct Stats { added: int = 0, removed: int = 0 }
+@system fn count() {
     for var s in query<mut Stats>() {
         for e in query<Entity>(added: Marker) { s.added += 1 }
         for e in removed<Marker>() { s.removed += 1 }
@@ -194,13 +197,18 @@ fn health_bar_reacts_to_changes_not_to_frames() {
     load(
         &mut app,
         r#"
-component Health { max: float = 100.0, current: float = 100.0 }
-behaviour HealthBar {
+use ecs::{component, behaviour, on}
+@component struct Health { max: float = 100.0, current: float = 100.0 }
+@behaviour
+struct HealthBar {
     export owner: Entity
     @range(0, 1) export smoothing: float = 0.15
     var shown: float = 0.0
     var changes: int = 0
-    on change(h: Health, of: owner) {
+}
+
+impl HealthBar {
+    @on(change) fn change(var self, h: Health, of: owner) {
         shown = h.current / h.max
         changes += 1
     }
@@ -245,22 +253,31 @@ fn pickups_send_messages_and_despawn_with_a_destroy_hook() {
     load(
         &mut app,
         r#"use log
-event Touched { }
-message Collected { value: int }
+use ecs::{send, message, event, behaviour, on}
+@event struct Touched { }
+@message struct Collected { value: int }
 
-behaviour Pickup {
+@behaviour
+struct Pickup {
     export value: int = 10
-    on event(e: Touched) {
+}
+
+impl Pickup {
+    @on(event) fn event(var self, e: Touched) {
         send(Collected { value: value })
         despawn(self.entity)
     }
-    on destroy() { log::info("pickup destroyed") }
+    @on(destroy) fn destroy(var self) { log::info("pickup destroyed") }
 }
 
-behaviour ScoreBoard {
+@behaviour
+struct ScoreBoard {
     var total: int = 0
     var seen: int = 0
-    on message(m: Collected) {
+}
+
+impl ScoreBoard {
+    @on(message) fn message(var self, m: Collected) {
         total += m.value
         seen += 1
     }
@@ -313,10 +330,15 @@ fn a_trap_disables_only_that_behaviour_and_is_a_problem() {
     load(
         &mut app,
         r#"
-behaviour Boom {
+use ecs::{behaviour, on}
+@behaviour
+struct Boom {
     export explode: bool = false
     var n: int = 0
-    on update(dt: float) {
+}
+
+impl Boom {
+    @on(update) fn update(var self, dt: float) {
         n += 1
         if explode {
             let xs = [1]
@@ -369,13 +391,18 @@ fn lifecycle_order_enable_disable_and_removal() {
     load(
         &mut app,
         r#"use log
-behaviour Life {
+use ecs::{behaviour, on}
+@behaviour
+struct Life {
     var ticks: int = 0
-    on enable() { log::info("enable") }
-    on start() { log::info("start") }
-    on update(dt: float) { ticks += 1 }
-    on disable() { log::info("disable") }
-    on destroy() { log::info("destroy") }
+}
+
+impl Life {
+    @on(enable) fn enable(var self) { log::info("enable") }
+    @on(start) fn start(var self) { log::info("start") }
+    @on(update) fn update(var self, dt: float) { ticks += 1 }
+    @on(disable) fn disable(var self) { log::info("disable") }
+    @on(destroy) fn destroy(var self) { log::info("destroy") }
 }
 "#,
     );
@@ -404,9 +431,14 @@ fn requires_inserts_the_required_components_and_writes_only_real_changes() {
     load(
         &mut app,
         r#"
-behaviour Spin requires Transform {
+use ecs::{behaviour, on}
+@behaviour(requires: [Transform])
+struct Spin {
     export speed: float = 0.0
-    on update(dt: float) { self.entity.pos = self.entity.pos + Vec3(speed * dt, 0.0, 0.0) }
+}
+
+impl Spin {
+    @on(update) fn update(var self, dt: float) { self.entity.pos = self.entity.pos + Vec3(speed * dt, 0.0, 0.0) }
 }
 "#,
     );
@@ -470,7 +502,8 @@ fn rust_components_work_in_scripts_by_derive_and_by_reflection() {
     load(
         &mut app,
         r#"use math
-system heal(dt: float) {
+use ecs::{query, system}
+@system fn heal(dt: float) {
     for (var hp, var s) in query<mut Hp, mut Speed>() {
         hp.cur = math::min(hp.max, hp.cur + 30.0 * dt)
         if hp.cur >= hp.max { s.boost = true }
@@ -552,17 +585,22 @@ fn sparse_set_components_and_many_archetypes_take_the_same_paths() {
     load(
         &mut app,
         r#"
-system charge(dt: float) {
+use ecs::{query, system, behaviour, on}
+@system fn charge(dt: float) {
     for (var hp, var c) in query<mut Hp, mut Charge>() {
         c.level = c.level + 1.0
         hp.cur = hp.cur + c.level
     }
 }
-system only_hp() {
+@system fn only_hp() {
     for var hp in query<mut Hp>(changed: Hp) { hp.max = hp.max + 1.0 }
 }
-behaviour Pump requires Charge {
-    on update(dt: float) { charge.level = charge.level + 10.0 }
+@behaviour(requires: [Charge])
+struct Pump {
+}
+
+impl Pump {
+    @on(update) fn update(var self, dt: float) { charge.level = charge.level + 10.0 }
 }
 "#,
     );

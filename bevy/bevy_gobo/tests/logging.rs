@@ -6,22 +6,7 @@ use bevy::prelude::*;
 use bevy_gobo::*;
 use std::sync::{Arc, Mutex};
 
-const SRC: &str = "fn boom() -> string {
-    fail(\"built although filtered\")
-    \"never\"
-}
-behaviour Chatty {
-    var frames: int = 0
-    on update(dt: float) {
-        frames += 1
-        print(\"hello {frames}\")
-        log::info(\"frame {frames}\")
-        log::debug(\"debug {boom()}\")
-        log::error(\"bad\")
-    }
-}
-use log
-";
+const SRC: &str = "fn boom() -> string {\n    fail(\"built although filtered\")\n    \"never\"\n}\n@behaviour\nstruct Chatty {\n    var frames: int = 0\n}\n\nimpl Chatty {\n    @on(update) fn update(var self, dt: float) {\n        frames += 1\n        print(\"hello {frames}\")\n        log::info(\"frame {frames}\")\n        log::debug(\"debug {boom()}\")\n        log::error(\"bad\")\n    }\n}\nuse log\nuse ecs::{behaviour, on}\n";
 
 fn app() -> App {
     let mut app = App::new();
@@ -62,10 +47,10 @@ fn captured_records_carry_level_place_and_function() {
     assert_eq!(
         shown,
         vec![
-            ("info", true, "hello 1", 9),
-            ("info", false, "frame 1", 10),
-            ("error", false, "bad", 12),
-            ("info", true, "hello 2", 9),
+            ("info", true, "hello 1", 13),
+            ("info", false, "frame 1", 14),
+            ("error", false, "bad", 16),
+            ("info", true, "hello 2", 13),
         ]
     );
     assert_eq!(recs[1].file.as_ref(), "chatty.gobo");
@@ -127,7 +112,7 @@ fn scripts_log_through_tracing_with_target_gobo_and_follow_its_level() {
     assert_eq!(gobo[0].1, "hello 1");
     assert_eq!(gobo[1].0, "INFO gobo");
     assert_eq!(gobo[1].1, "frame 1");
-    assert!(gobo[1].2.contains("script=chatty.gobo:10"), "{}", gobo[1].2);
+    assert!(gobo[1].2.contains("script=chatty.gobo:14"), "{}", gobo[1].2);
     assert!(gobo[1].2.contains("function=Chatty"), "{}", gobo[1].2);
     assert_eq!(gobo[2].0, "ERROR gobo");
 }
