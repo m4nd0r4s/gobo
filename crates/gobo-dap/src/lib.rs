@@ -17,6 +17,6 @@ pub mod eval;
 pub mod session;
 pub mod standalone;
 
-pub use bridge::{Bridge, Shared, Transport, attach, channel_pair, listen, poll};
+pub use bridge::{Bridge, DapLogSink, Shared, Transport, attach, channel_pair, listen, poll};
 pub use eval::{Ctx, EvalScope, Evaluator, ProgramEvaluator, Tier};
 pub use session::Session;

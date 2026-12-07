@@ -14,6 +14,7 @@ use gobo_lsp::json::{Json, obj};
 use gobo_lsp::server::{read_message, write_message};
 use std::io::BufReader;
 use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -23,7 +24,7 @@ pub struct Bridge {
     pub session: Session,
     rx: Receiver<Json>,
     tx: Sender<Json>,
-    seq: i64,
+    seq: Arc<AtomicI64>,
     pub connected: bool,
 }
 
@@ -61,14 +62,13 @@ impl Bridge {
             session: Session::new(eval, path),
             rx,
             tx,
-            seq: 0,
+            seq: Arc::new(AtomicI64::new(0)),
             connected: false,
         }))
     }
 
     fn send(&mut self, mut j: Json) {
-        self.seq += 1;
-        j.set("seq", self.seq.into());
+        j.set("seq", (self.seq.fetch_add(1, Ordering::Relaxed) + 1).into());
         let _ = self.tx.send(j);
     }
 
@@ -83,9 +83,36 @@ impl Bridge {
         self.send(j);
     }
 
+    /// A log sink for the script's VM: what `print` and `log::*` produce becomes an `output` event
+    /// with the source and line (`path` is the script's file), sent straight to the editor from
+    /// whichever thread runs the script (it does not take the bridge's lock, so it is safe to call
+    /// from inside a hook).
+    pub fn log_sink(&self, path: &str) -> DapLogSink {
+        DapLogSink {
+            tx: self.tx.clone(),
+            seq: self.seq.clone(),
+            path: path.to_string(),
+        }
+    }
+
     /// Say something on the editor's debug console.
     pub fn console(&mut self, text: &str) {
         self.send(output_event("console", text));
+    }
+}
+
+/// The sink [`Bridge::log_sink`] makes: DAP `output` events for `print` and `log::*`.
+pub struct DapLogSink {
+    tx: Sender<Json>,
+    seq: Arc<AtomicI64>,
+    path: String,
+}
+
+impl gobo_core::log::LogSink for DapLogSink {
+    fn record(&mut self, rec: &gobo_core::log::LogRecord) {
+        let mut j = crate::session::log_event(rec, &self.path);
+        j.set("seq", (self.seq.fetch_add(1, Ordering::Relaxed) + 1).into());
+        let _ = self.tx.send(j);
     }
 }
 

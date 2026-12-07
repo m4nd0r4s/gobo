@@ -18,6 +18,12 @@ fn main() {
     wait(0.5)
     let u = t + 1
 }
+fn chatty() {
+    print(\"plain {1 + 1}\")
+    log::info(\"fine\")
+    log::debug(\"hidden unless logLevel is debug\")
+    log::warn(\"careful\")
+}
 ";
 
 struct Editor {
@@ -173,4 +179,71 @@ fn a_launch_that_cannot_run_says_why_and_ends() {
     ed.event("terminated");
     drop(ed);
     assert_eq!(t.join().unwrap(), 1);
+}
+
+#[test]
+fn print_and_log_reach_the_debug_console_with_their_source_and_line() {
+    let (mut ed, t) = launch(obj([("entry", "chatty".into())]));
+    breakpoints(&mut ed, &[]);
+    ed.event("exited");
+    ed.event("terminated");
+    let outs: Vec<Json> = ed
+        .events
+        .iter()
+        .filter(|e| e.get("event").and_then(Json::as_str) == Some("output"))
+        .cloned()
+        .collect();
+    let line = |j: &Json| {
+        (
+            j.path("body.category")
+                .and_then(Json::as_str)
+                .unwrap()
+                .to_string(),
+            j.path("body.output")
+                .and_then(Json::as_str)
+                .unwrap()
+                .to_string(),
+            j.path("body.line").and_then(Json::as_i64),
+            j.path("body.source.name")
+                .and_then(Json::as_str)
+                .map(str::to_string),
+        )
+    };
+    let got: Vec<_> = outs.iter().map(line).collect();
+    // `debug` is below the default level: three events, in order
+    assert_eq!(got.len(), 3, "{got:?}");
+    assert_eq!(
+        (got[0].0.as_str(), got[0].1.as_str(), got[0].2),
+        ("stdout", "plain 2\n", Some(15))
+    );
+    assert_eq!(
+        (got[1].0.as_str(), got[1].1.as_str(), got[1].2),
+        ("stdout", "[info] fine\n", Some(16))
+    );
+    assert_eq!(
+        (got[2].0.as_str(), got[2].1.as_str(), got[2].2),
+        ("stderr", "[warn] careful\n", Some(18))
+    );
+    assert_eq!(got[0].3.as_deref(), Some("s.gobo"));
+    ed.req("disconnect", obj([]));
+    assert_eq!(t.join().unwrap(), 0);
+}
+
+#[test]
+fn log_level_comes_from_the_launch_configuration() {
+    let (mut ed, t) = launch(obj([
+        ("entry", "chatty".into()),
+        ("logLevel", "debug".into()),
+    ]));
+    breakpoints(&mut ed, &[]);
+    ed.event("exited");
+    ed.event("terminated");
+    let n = ed
+        .events
+        .iter()
+        .filter(|e| e.get("event").and_then(Json::as_str) == Some("output"))
+        .count();
+    assert_eq!(n, 4);
+    ed.req("disconnect", obj([]));
+    assert_eq!(t.join().unwrap(), 0);
 }

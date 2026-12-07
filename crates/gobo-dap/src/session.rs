@@ -95,6 +95,40 @@ pub fn event(name: &str, body: Json) -> Json {
     ])
 }
 
+/// The `output` event of a log record, with the `source` and `line` VS Code turns into a link:
+/// `print` and the levels below `warn` are `stdout`, `warn` and `error` are `stderr`. `path` is the
+/// script's path (empty: no location, as for a line typed in the Debug Console).
+pub fn log_event(rec: &gobo_core::log::LogRecord, path: &str) -> Json {
+    let category = if rec.level.is_severe() && !rec.print {
+        "stderr"
+    } else {
+        "stdout"
+    };
+    let text = if rec.print {
+        rec.message.clone()
+    } else {
+        format!("[{}] {}", rec.level.name(), rec.message)
+    };
+    let mut body = obj([
+        ("category", category.into()),
+        ("output", format!("{text}\n").into()),
+    ]);
+    if !path.is_empty() && rec.line > 0 {
+        let name = std::path::Path::new(path)
+            .file_name()
+            .map_or(path.to_string(), |n| n.to_string_lossy().into_owned());
+        body.set(
+            "source",
+            obj([("name", name.into()), ("path", path.into())]),
+        );
+        body.set("line", rec.line.into());
+        if rec.column > 0 {
+            body.set("column", rec.column.into());
+        }
+    }
+    event("output", body)
+}
+
 pub fn output_event(category: &str, text: &str) -> Json {
     event(
         "output",
@@ -654,7 +688,15 @@ impl Session {
                         scope = scope_of(locals);
                     }
                 }
-                match self.eval.eval(ctx, expr, &scope, tier, fuel) {
+                let result = self.eval.eval(ctx, expr, &scope, tier, fuel);
+                // what the line printed shows on the console after a REPL line; a watch's is dropped
+                let printed = self.eval.take_output();
+                if context == "repl" || cmd == "gobo/eval" {
+                    for rec in &printed {
+                        self.events.push(log_event(rec, ""));
+                    }
+                }
+                match result {
                     Ok(v) => {
                         let mut body = obj([
                             ("result", v.display().into()),

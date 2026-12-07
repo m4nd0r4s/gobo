@@ -153,6 +153,19 @@ pub fn run<R: Read + Send + 'static, W: Write + Send + 'static>(input: R, mut ou
         b.connected = true;
         b.session.path = program.to_string();
     }
+    // `print` and `log::*` go to the Debug Console, each with its source and line; the level is
+    // `logLevel` of the launch configuration (default `info`)
+    vm.set_log_sink(Box::new(shared.lock().unwrap().log_sink(program)));
+    vm.set_source(program, &src);
+    if let Some(l) = args.get("logLevel").and_then(Json::as_str) {
+        match gobo_core::log::LogLevel::parse(l) {
+            Some(level) => vm.set_log_level(level),
+            None => send(output_event(
+                "stderr",
+                &format!("`logLevel` \"{l}\" is not trace, debug, info, warn, error or off"),
+            )),
+        }
+    }
     attach(&shared, &mut vm, &src);
     // phase 2: breakpoints until `configurationDone`
     let ctx = Ctx(std::ptr::null_mut());

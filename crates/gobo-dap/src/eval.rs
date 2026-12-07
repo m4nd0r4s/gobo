@@ -51,6 +51,11 @@ pub trait Evaluator: Send {
     fn components(&self, _ctx: Ctx, _entity: u64) -> Vec<(String, Value)> {
         Vec::new()
     }
+    /// What the evaluations since the last call printed or logged (`print`, `log::*`); the session
+    /// shows it on the Debug Console after a REPL line and drops it for a watch.
+    fn take_output(&mut self) -> Vec<gobo_core::log::LogRecord> {
+        Vec::new()
+    }
 }
 
 /// Every host function an entry function can reach (calls, and closure bodies) that `allow`
@@ -100,6 +105,7 @@ pub fn forbidden_host_calls(
 pub struct ProgramEvaluator {
     source: String,
     cache: HashMap<String, (std::sync::Arc<Program>, u32)>,
+    out: gobo_core::log::LogBuffer,
 }
 
 impl ProgramEvaluator {
@@ -107,6 +113,7 @@ impl ProgramEvaluator {
         ProgramEvaluator {
             source: source.to_string(),
             cache: HashMap::new(),
+            out: gobo_core::log::LogBuffer::new(),
         }
     }
 }
@@ -227,6 +234,9 @@ impl Evaluator for ProgramEvaluator {
             },
         )
         .map_err(|e| e.to_string())?;
+        // output goes to the console of the editor (never to the terminal: stdout may be the protocol)
+        vm.set_log_sink(Box::new(self.out.clone()));
+        vm.set_log_level(gobo_core::log::LogLevel::Debug);
         let args: Vec<Value> = scope.vars.iter().map(|(_, _, v)| v.clone()).collect();
         vm.call_values_hostless(id, &args).map_err(|e| {
             let hint = if matches!(e.trap(), Some(gobo_core::vm::Trap::OutOfFuel)) {
@@ -236,5 +246,9 @@ impl Evaluator for ProgramEvaluator {
             };
             format!("{e}{hint}")
         })
+    }
+
+    fn take_output(&mut self) -> Vec<gobo_core::log::LogRecord> {
+        self.out.take()
     }
 }
