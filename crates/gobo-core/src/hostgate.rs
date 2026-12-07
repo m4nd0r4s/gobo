@@ -390,6 +390,28 @@ pub fn type_uses(parsed: &Parsed, homes: &TypeHomes) -> Vec<TypeUse> {
     out
 }
 
+/// The L4g to L4i spellings of a file that `gobo migrate` rewrites, as `E0261` errors; the first
+/// carries the whole migration as its quick fix. The language server shows these too.
+pub fn legacy_diagnostics(parsed: &Parsed, src: &str) -> Vec<Diagnostic> {
+    let mut out = Vec::new();
+    let legacy = crate::migrate4g::findings(parsed, src);
+    if !legacy.is_empty() {
+        let all: Vec<(Span, String)> = legacy.iter().flat_map(|f| f.edits.clone()).collect();
+        for (i, f) in legacy.iter().enumerate() {
+            let mut d = Diagnostic::error("E0261", f.msg.clone(), f.span)
+                .with_help(format!("{}; `gobo migrate FILE` rewrites the file", f.help));
+            if i == 0 {
+                d.fixes.push(Fix {
+                    title: "Migrate this file to the L4i syntax".into(),
+                    edits: all.clone(),
+                });
+            }
+            out.push(d);
+        }
+    }
+    out
+}
+
 /// The errors of a script file: leftover L4e keywords, imports of names a module does not export,
 /// and host-module names used without a `use`.
 pub fn check(parsed: &Parsed, src: &str, homes: &TypeHomes) -> Vec<Diagnostic> {
@@ -428,21 +450,9 @@ pub fn check(parsed: &Parsed, src: &str, homes: &TypeHomes) -> Vec<Diagnostic> {
         }
         return out;
     }
-    let legacy = crate::migrate4g::findings(parsed, src);
+    let legacy = legacy_diagnostics(parsed, src);
     if !legacy.is_empty() {
-        let all: Vec<(Span, String)> = legacy.iter().flat_map(|f| f.edits.clone()).collect();
-        for (i, f) in legacy.iter().enumerate() {
-            let mut d = Diagnostic::error("E0261", f.msg.clone(), f.span)
-                .with_help(format!("{}; `gobo migrate FILE` rewrites the file", f.help));
-            if i == 0 {
-                d.fixes.push(Fix {
-                    title: "Migrate this file to the L4h syntax".into(),
-                    edits: all.clone(),
-                });
-            }
-            out.push(d);
-        }
-        return out;
+        return legacy;
     }
     for (m, name, span) in sc
         .bad_imports

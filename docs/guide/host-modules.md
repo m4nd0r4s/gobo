@@ -29,8 +29,8 @@ fn move_bullets(dt: float) {
 
 | From | Names | Import |
 |---|---|---|
-| `ecs` | functions `query removed res insert_res spawn send despawn_all`; attributes `@component @resource @message @event @system(..) @behaviour(..) @on(..)` (and `@editor`, the companion of `@on`); the type `Entity` with the methods `despawn is_alive insert remove trigger get has` | `use ecs::{..}` or `use ecs::*`; attributes with their `@`: `use ecs::@system` |
-| `time` | functions `wait wait_frames next_frame wait_until tween tween_from animate`; the type `Timer` | `use time::{wait, Timer}` |
+| `ecs` | functions `query removed res has_res remove_res insert_res spawn send despawn_all`; attributes `@component @resource @message @event @system(..) @behaviour(..) @on(..)` (and `@editor`, the companion of `@on`); the type `Entity` with the methods `despawn is_alive insert remove trigger get has` | `use ecs::{..}` or `use ecs::*`; attributes with their `@`: `use ecs::@system` |
+| `time` | functions `wait wait_frames next_frame tween tween_from animate` (`wait_until { .. }`, `race { .. }` and `all { .. }` are keyword blocks); the type `Timer` | `use time::{wait, Timer}` |
 | `editor` | attributes `@data @validate(T) @test @tool @menu @shortcut @reload @range @unit @group @visible_if @was`; the types `Curve CurveKey Gradient GradientStop Problem` | `use editor::{@range, Problem}` |
 | `math` | the std module (functions `sin min max clamp ..`, `math::range(n)`) and the types `Vec2 Vec3 Vec4 Quat Color Ease` | `use math` for `math::sin(x)`, `use math::{Vec3, Quat}` for the types |
 | `rand log` | the std modules | `use rand` ... |
@@ -115,14 +115,37 @@ annotated items into what the checker already has:
 `wait`, `wait_frames`, `next_frame` compile to the core's *suspend with a reason* instruction (time, frames,
 condition); the host decides how a reason is resumed.
 
-**What is not a generic host function yet (Deviation, bead `l4g-followup`).** The mechanism the author asked for
-is a `.goboi` declaration `fn spawn<..C: Component>(components: ..C) -> Entity` with bounds and a variadic type pack,
-checked generically, plus a Rust callback per monomorphized call site that returns the operation baked into the
-bytecode, with `ecs.rs` moved out of `gobo-core`. What exists is the registry (functions, attributes, methods and
-types as data that a host registers) and the lowering pass above. The pass is still in `gobo-core`: it shares
-`EcsInfo` with the schema, the coroutine analysis and the language server, and the parser still reads the
-shapes `query<..>`, `res<..>()`, `get<..>()`, `has<..>()`, `remove<..>()` and `despawn_all<..>()`. Moving it means
-splitting `EcsInfo` and the AST items `Behaviour`/`Ecs`/`System`/`Query` out of the core, behind a lowering trait.
+**The seam (L4i, bead `.117`).** The core compiles in a fixed order and the host's vocabulary enters at two points, both
+through the traits of `gobo_core::lowering`:
+
+```rust
+pub trait Lowering: Sync {
+    /// rewrite the items of the module (a `behaviour`, `query<..>`, `res<R>()`, `spawn(..)`) into plain Gobo
+    fn lower(&self, module: Module, skip: usize) -> Lowered;
+    /// the checks that need types, after the checker
+    fn validate(&self, hir: &Hir, info: &dyn HostInfo) -> Vec<Diagnostic>;
+}
+pub trait HostInfo: Any + Debug + Send + Sync {
+    fn run_to_completion(&self, func: &str) -> Option<String>; // hooks and systems: why they cannot wait
+    fn type_role(&self, name: &str) -> &'static str;          // "component", "behaviour", .. for the type table
+    fn hidden_struct(&self, name: &str) -> bool;              // `Ship$init`, `Guard$rc`: not listed
+    fn as_any(&self) -> &dyn Any;
+}
+```
+
+`ecs::EcsLowering` is the provider (`gobo_core::lowering::default_lowering()`). The coroutine analysis (`coro::analyze`)
+and the type table no longer name the ECS; they ask `HostInfo`. A host that wants a different vocabulary implements the
+two traits and the pipeline calls it.
+
+**What is *not* generic yet, exactly.** (1) The **syntax**: the parser reads the shapes `query<..>`, `res<..>()`,
+`has_res<..>()`, `remove_res<..>()`, `get<..>()`, `has<..>()`, `remove<..>()`, `despawn_all<..>()` and the `behaviour`
+items as AST nodes (`ExprKind::Query`, `ExprKind::Access`, `Item::Behaviour`), so they are not a `.goboi` declaration.
+(2) The typed table `Hir::ecs` / `Program::ecs` (`EcsInfo`) is what `bevy_gobo` and the language server read by field.
+(3) `ecs.rs` (3 k lines) and its two helpers still live in `gobo-core`, because they use the checker's own helpers
+(`suggest_name`, `hostmod`) and the AST. (4) A `.goboi` cannot declare `fn spawn<..C: Component>(..C) -> Entity` with a
+bound and a variadic pack, and a Rust callback per call site does not exist: the call sites are rewritten by the lowering
+pass before the checker, which is what the callback would do after it. Moving (3) into its own crate and replacing (1) by
+declared generics is the remaining work (bead `l4i-followup`: `.150`).
 
 ## Attribute syntax: one attribute with arguments
 

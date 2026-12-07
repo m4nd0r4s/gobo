@@ -173,7 +173,7 @@ fn race_and_all_run_on_the_live_instance() {
     // the branches read and write the behaviour's own state while hooks change it too
     let src = r#"
 use ecs::{@behaviour, @on}
-use time::{wait, wait_until}
+use time::wait
 @behaviour
 struct Guard {
     var alarm: bool = false

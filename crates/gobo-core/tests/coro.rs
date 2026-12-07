@@ -465,14 +465,14 @@ fn the_type_table_lists_coroutines_with_their_policy() {
 fn wait_until_is_a_block_that_reads_live_state_and_the_old_forms_migrate() {
     // `wait_until { cond }` compiles in a coroutine; `race`, `all` and the list method `all`
     // are different things (keywords at the start of a block, a method after a dot)
-    let ok = "use time::wait_until\n\ncoro fn r(xs: [int]) { wait_until { xs.all(|x| x > 0) }\n let all = 1\n all { wait_until { all > 0 } } }";
+    let ok = "coro fn r(xs: [int]) { wait_until { xs.all(|x| x > 0) }\n let all = 1\n all { wait_until { all > 0 } } }";
     assert!(
         compile_source(ok, &[sig()]).is_ok(),
         "{:?}",
         compile_source(ok, &[sig()]).err()
     );
     // the call form is E0261 with the whole migration as the fix
-    let old = "use time::wait_until\n\ncoro fn r(ok: bool) { wait_until(|| ok) }";
+    let old = "use time::{wait, wait_until}\n\ncoro fn r(ok: bool) { wait_until(|| ok)\n wait(1.0) }";
     let d = compile_source(old, &[sig()]).err().expect("E0261");
     assert!(
         d.iter()
@@ -480,7 +480,7 @@ fn wait_until_is_a_block_that_reads_live_state_and_the_old_forms_migrate() {
         "{d:?}"
     );
     let fixed = gobo_core::migrate::migrate(old);
-    assert!(fixed.contains("wait_until { ok }"), "{fixed}");
+    assert!(fixed.contains("wait_until { ok }") && fixed.contains("use time::wait\n"), "{fixed}");
     assert!(compile_source(&fixed, &[sig()]).is_ok());
 }
 

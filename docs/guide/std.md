@@ -158,7 +158,7 @@ Everything else is imported:
 | `Transform`, `Name`, a game's components | `use bevy::Transform`, `use volley::Pad` (the module named in the interface) |
 | `map filter fold ..` as free functions | methods of lists; `range(n)` is `math::range(n)` |
 | `query removed res set_res spawn send trigger insert remove` | `use ecs::{query, res, insert_res, spawn, send, ..}`; `trigger`, `insert`, `remove` are methods of `Entity` |
-| `wait wait_frames next_frame wait_until tween tween_from animate` | `use time::{..}` (`yield_frame()` is `next_frame()`; `ease::x` is `Ease::X`) |
+| `wait wait_frames next_frame tween tween_from animate` | `use time::{..}` (`yield_frame()` is `next_frame()`; `ease::x` is `Ease::X`; `wait_until { cond }`, `race { .. }` and `all { .. }` are keyword blocks that need no import) |
 | the words `component event message resource system behaviour data validate test` and `on hook(..)` | attributes `@component ..`, `@data`, `@validate(T)`, `@test("..")`, `@on(hook)`; `use ecs::{@component, ..}`, `use editor::{@data, ..}` |
 | `@range @unit @group @visible_if @was @reload @tool @menu @shortcut @test` | `use editor::{@range, ..}` |
 

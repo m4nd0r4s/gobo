@@ -321,7 +321,7 @@ fn rename_is_lossless_and_adds_was_to_an_export() {
     // applying them gives a script that still compiles
     let text = apply(SRC, edits);
     assert!(
-        text.contains("@was(\"alert\") export caution: float = 4.0"),
+        text.contains("export @was(\"alert\") caution: float = 4.0"),
         "{text}"
     );
     assert!(text.contains("game::play_sound(\"hit\", self.caution)"));
@@ -1173,5 +1173,64 @@ fn the_new_methods_are_known_to_completion_hover_and_signature_help() {
             .as_deref()
             .is_some_and(|l| l.contains("fn split(") && l.contains("sep: string")),
         "{label:?}"
+    );
+}
+
+#[test]
+fn l4i_a_function_that_waits_gets_the_coro_quick_fix_and_wait_until_is_known() {
+    let (mut c, uri) = setup();
+    let src = "use time::wait\n\nfn pause() {\n    wait(1.0)\n}\ncoro fn run(ok: bool) {\n    pause()\n    wait_until { ok }\n}\n";
+    c.open(uri, src);
+    let acts = c.request(
+        "textDocument/codeAction",
+        obj([
+            ("textDocument", obj([("uri", uri.into())])),
+            ("range", range(0, 0, 8, 0)),
+            ("context", obj([("diagnostics", Json::Arr(vec![]))])),
+        ]),
+    );
+    let a = acts
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| str_of(a, "title") == "Declare `pause` as `coro`")
+        .unwrap_or_else(|| panic!("{acts:?}"));
+    let edits = a
+        .path("edit.changes")
+        .and_then(|c| c.get(uri))
+        .and_then(Json::as_array)
+        .unwrap();
+    assert_eq!(str_of(&edits[0], "newText"), "coro ");
+    // `wait_until` is a keyword block: it hovers like `race`
+    let (l, ch) = find(src, "wait_until", 2);
+    let h = c.at("textDocument/hover", uri, l, ch);
+    assert!(
+        str_of(&h, "contents.value").contains("wait_until { condition }"),
+        "{h:?}"
+    );
+}
+
+#[test]
+fn l4i_the_old_wait_until_and_tween_forms_offer_the_migration() {
+    let (mut c, uri) = setup();
+    let src = "use time::{wait, wait_until, tween}\nuse math::Ease\n\ncoro fn run(ok: bool, x: float) {\n    wait_until(|| ok)\n    var y = x\n    tween(y, 1.0, 1.0, Ease::Linear)\n}\n";
+    c.open(uri, src);
+    let acts = c.request(
+        "textDocument/codeAction",
+        obj([
+            ("textDocument", obj([("uri", uri.into())])),
+            ("range", range(0, 0, 7, 0)),
+            ("context", obj([("diagnostics", Json::Arr(vec![]))])),
+        ]),
+    );
+    let titles: Vec<&str> = acts
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| str_of(a, "title"))
+        .collect();
+    assert!(
+        titles.iter().any(|t| t.starts_with("Migrate this file")),
+        "{titles:?}"
     );
 }

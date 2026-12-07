@@ -10,6 +10,7 @@ e.insert(Burst2 { size: 2.0 })                 // a component literal
 e.remove<Marker>()
 e.despawn()
 spawn(Pulse)                                   // a behaviour: attached with its default exports (no `;` needed to discard the Entity)
+spawn(Ship { speed: 12.0, home: Vec3::new(1.0, 2.0, 0.0) }, Transform { .. })   // a behaviour literal: export values
 ```
 
 * `spawn(a, b, ..)` takes literals of components (script `component`s, `Transform`, Rust components registered with
@@ -21,10 +22,17 @@ spawn(Pulse)                                   // a behaviour: attached with its
   **after the script stage**, so the entity's own hooks and later systems of the same stage still see a consistent
   world, then `on destroy` runs. A **behaviour** (`spawn(Ship)`, `e.insert(Ship)`) attaches after the stage too (the
   runtime must be in the world), so its `on start` runs in the next stage; its `requires` are inserted with their
-  defaults as always. There is no literal for a behaviour's exports yet: set them in the script or through a scene.
+  defaults as always. **A behaviour literal** (`Ship { speed: 12.0 }`, also `e.insert(Ship { .. })`) sets `export` fields of plain types
+  (numbers, `bool`, `Vec3`, enums, structs); the others start at their defaults, and so do the `var` fields. A field that is
+  not such an export (a `var`, a `string` or a list) is `E0270`: set it in `on start`. The literal travels as the payload of the attach
+  command (the hidden struct `Ship$init`, the plain exports in order) and the host lays it over the defaults before the
+  behaviour's first hook.
 * `e.get<C>() -> C?` (also for marker components with no fields), `e.has<C>() -> bool`.
-* A system is a script system here as before; `query<..>` still needs a `system` (queries in hooks and coroutines:
-  `gobo-i2v.54`).
+* `query<..>` works in a `system`, a hook, a coroutine and a plain function (L4i). `removed<C>()` and `despawn_all<C>()`
+  stay `system` commands. A query is two host calls (fetch, then the write-back of a `mut` one), so it is fine in a coroutine
+  that runs a few times a second: the director of Volley asks for a shooter with `query<Transform>(with: Enemy)` itself.
+  A component the hook was given (`var t: Transform`) is a copy that is written back when the hook ends, so a query that
+  writes the same component in the same hook is overwritten: write one or the other.
 
 ## Resources: read, change, write back
 
@@ -45,6 +53,11 @@ fn bumped(g: Game, by: int) -> Game { Game { score: g.score + by, ..g } }   // u
     insert_res(Game { speed: 2.5, ..res<Game>() })
 }
 ```
+
+**`has_res<R>()` and `remove_res<R>()` (L4i).** A script resource is there from the start. `remove_res<R>()` takes it away
+(at once, a command like `insert_res`); `has_res<R>() -> bool` asks; `insert_res(R { .. })` puts it back (also after a reload,
+which keeps the removal when the layout is unchanged). Reading a removed resource with `res<R>()` traps (index out of range
+of an empty row): ask `has_res` first. This is the optional-resource design: a resource is optional *only if a script removes it*.
 
 `insert_res`, `send`, `e.insert(..)` and `e.trigger(..)` take **any expression** of the right kind of type; a value of
 the wrong type says `` `insert_res` takes a value of a `resource` type, not `P` ``. (They compile to a method every type

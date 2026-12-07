@@ -308,35 +308,52 @@ fn res_mut(root: Node<'_>, src: &str, out: &mut Vec<Finding>) {
 }
 
 /// `insert`, `remove` and `trigger` are methods of `Entity` now: `use ecs::{.., insert}` loses them.
+/// `wait_until { .. }` is a keyword block (L4i): `use time::{.., wait_until}` loses it.
 fn use_dropped(root: Node<'_>, src: &str, out: &mut Vec<Finding>) {
-    const GONE: [&str; 3] = ["insert", "remove", "trigger"];
+    const GONE: [(&str, &[&str], &str, &str); 2] = [
+        (
+            "ecs",
+            &["insert", "remove", "trigger"],
+            "`insert`, `remove` and `trigger` are methods of `Entity`, not importable names",
+            "write `e.insert(c)`, `e.remove<C>()` and `e.trigger(ev)`",
+        ),
+        (
+            "time",
+            &["wait_until"],
+            "`wait_until` is a keyword block, not an importable name",
+            "write `wait_until { condition }`; it needs no `use`",
+        ),
+    ];
     walk(root, &mut |n| {
         if n.kind() != K::UseDecl {
             return;
         }
         let ids = ident_text(n);
-        if ids.first() != Some(&"ecs") || !ids.iter().skip(1).any(|i| GONE.contains(i)) {
+        let Some((module, gone, msg, help)) = GONE.iter().find(|g| ids.first() == Some(&g.0))
+        else {
+            return;
+        };
+        if !ids.iter().skip(1).any(|i| gone.contains(i)) {
             return;
         }
         let keep: Vec<&str> = ids
             .iter()
             .skip(1)
             .copied()
-            .filter(|i| !GONE.contains(i))
+            .filter(|i| !gone.contains(i))
             .collect();
         let cs = n.content_span();
         let edit = if keep.is_empty() {
             (line_span(src, cs), String::new())
         } else if keep.len() == 1 {
-            (cs, format!("use ecs::{}", keep[0]))
+            (cs, format!("use {module}::{}", keep[0]))
         } else {
-            (cs, format!("use ecs::{{{}}}", keep.join(", ")))
+            (cs, format!("use {module}::{{{}}}", keep.join(", ")))
         };
         out.push(Finding {
             span: cs,
-            msg: "`insert`, `remove` and `trigger` are methods of `Entity`, not importable names"
-                .into(),
-            help: "write `e.insert(c)`, `e.remove<C>()` and `e.trigger(ev)`".into(),
+            msg: (*msg).into(),
+            help: (*help).into(),
             edits: vec![edit],
         });
     });

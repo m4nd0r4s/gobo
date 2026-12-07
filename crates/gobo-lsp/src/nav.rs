@@ -638,7 +638,8 @@ pub fn rename(
         edits.push(obj([
             (
                 "range",
-                range_json(doc, Span::new(d.full.start, d.full.start)),
+                // after the modifier and the attributes, in front of the name: `export @was(..) name`
+                range_json(doc, Span::new(d.span.start, d.span.start)),
             ),
             ("newText", format!("@was(\"{}\") ", d.name).into()),
         ]));

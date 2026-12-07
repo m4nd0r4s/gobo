@@ -229,18 +229,18 @@ The two fire on **exactly the same frames** (32, 64 and 96 at 64 frames per seco
 |---|---|
 | `coro run()` | the behaviour's own coroutine: **starts after `on start`**, is owned by the behaviour (removing the behaviour or despawning the entity **cancels** it; disabling it **pauses** it and its timers; enabling continues) |
 | `coro name(args)` | a coroutine you call from another one: `patrol()`, `chase(target)`. Inside a behaviour it is a method with `self` implied, and a bare call means `self.name(..)` |
-| `coro fn name(args)` | the same, outside a behaviour |
+| `coro fn name(args)` | the same, outside a behaviour. **A function that can wait is declared `coro`** (see below): there is no inference |
 | `wait(secs)` | suspend for game time. Waits do not drift: a loop of `wait(0.5)` ticks at the cadence of a repeating 0.5 s `Timer` |
 | `wait_frames(n)` | suspend for `n` frames |
 | `next_frame()` | suspend for one frame and return that frame's `dt` (`let dt = next_frame()`; the old `yield_frame()` is `next_frame()`) |
-| `wait_until(\|\| cond)` | check `cond` once per frame; it reads the live behaviour |
+| `wait_until { cond }` | check the block once per frame; it **reads the live behaviour** (a keyword block like `race` and `all`: no import, and a closure would see a stale `self`). The old `wait_until(\|\| cond)` is `E0261`, `gobo migrate` rewrites it |
 | `race { a; b }` | each statement is a **branch**, a task of its own: the first to finish ends the others (cancelled at once, with whatever they hold) |
 | `all { a; b }` | wait for every branch |
-| `tween(place, to, secs, ease)` | move any assignable `float` or `Vec3` place (`width`, `self.entity.pos`) to `to`, one step per frame, landing exactly on `to`. `tween_from(place, from, to, secs, ease)` starts from `from` |
+| `tween(var place, to, secs, ease)` | move any assignable `float` or `Vec3` place (`self.width`, `self.transform.translation`) to `to`, one step per frame, landing exactly on `to`. The place is written, so it is marked **`var`** like every argument a call changes (`tween(self.width, ..)` without it is `E0261`, migrated). `tween_from(var place, from, to, secs, ease)` starts from `from` |
 | `Ease::InOutCubic` | the `Ease` enum (`use math::Ease`): `Linear`, `InQuad`, `OutQuad`, `InOutQuad`, `InCubic`, `OutCubic`, `InOutCubic`, `OutBack`, `OutBounce`, `Smooth` (one spelling, `Ease::InOutCubic`; the old `ease::in_out_cubic` is `gobo migrate`d; it is a plain enum, so it can be an `export`). `animate(secs, Ease::OutBack, |k| ..)` is `use time::animate` |
 | `animate(secs, ease, \|k\| ..)` | call a closure with the eased progress every frame (the closure is plain code) |
 
-A `race` or `all` branch inside a behaviour sees the **live instance**: another hook may change a field between two frames and the branch reads the new value. (A closure, by contrast, copies what it captures when it is created, so `wait_until(|| cond)` with a closure literal is rewritten into a loop that reads the live state.)
+A `race` or `all` branch inside a behaviour sees the **live instance**: another hook may change a field between two frames and the branch reads the new value. (A closure, by contrast, copies what it captures when it is created, which is why the condition of `wait_until` is a block, not a closure: it is written in place as `while not cond { next_frame() }`.) `race`, `all` and `wait_until` are keywords only at the start of a block: after a dot, `xs.all(|x| x > 0)` is the list method, and a local named `all` still works.
 
 ```gobo
 behaviour Guard requires Transform {
@@ -251,7 +251,7 @@ behaviour Guard requires Transform {
         loop {
             race {
                 patrol()
-                wait_until(|| sees_player())
+                wait_until { sees_player() }
             }
             if sees_player() { chase() }
         }
@@ -269,7 +269,7 @@ error[E0230]: `on update` cannot wait: `pause` can suspend
 help: hooks run to completion in one frame: start a coroutine instead (`coro run()` runs after `on start` and may `wait`)
 ```
 
-There is no `async` colouring: a plain `fn` that calls `wait` is simply a coroutine (inferred), and the only mistake is calling one from a place that must not wait. A trap in a coroutine faults that behaviour only (state as before the resume; a Problem named `coro`), like a trap in a hook.
+**Marking is mandatory (L4i).** A function that waits, calls a `coro`, or contains `race`, `all` or `wait_until` must be written `coro fn`, and so must every function that calls it; a plain `fn` that does is `E0232` (one error per function, with the quick fix *Declare `f` as `coro`*, and `gobo migrate` writes the marker). Why: the colour is visible where you read the code (a call that may suspend the whole task is not a call you want to discover by inference), and an inferred colour changes when someone edits a callee three files away. The cost is one word per coroutine. A hook, a system, a closure, a `validate` or a `@test` still cannot wait (`E0230`). Queries work in a coroutine, a hook and a plain function, not only in a system (`for t in query<Transform>(with: Enemy) { .. }`); a `mut` query cannot wait inside its loop (`E0269`: the rows are a snapshot that is written back after the loop). A trap in a coroutine faults that behaviour only (state as before the resume; a Problem named `coro`), like a trap in a hook.
 
 ### Order, ownership and the debugger
 

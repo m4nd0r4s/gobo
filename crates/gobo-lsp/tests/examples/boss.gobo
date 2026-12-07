@@ -2,7 +2,7 @@
 // written where the phase is: health thresholds with `wait_until`, a `race` between the attack
 // loop and the threshold, an `all` for the finale.
 use ecs::{send, @component, @message, @behaviour, @on}
-use time::{wait, wait_until}
+use time::wait
 @component struct Health { hp: float = 100.0 }
 @message struct AttackLaunched { phase: int, n: int }
 

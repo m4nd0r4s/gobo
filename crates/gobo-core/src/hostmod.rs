@@ -328,12 +328,6 @@ pub const TIME: HostModule = HostModule {
             false,
         ),
         f(
-            "wait_until",
-            "wait_until { condition }",
-            "Suspend until the block is true (it reads live state, checked every frame).",
-            false,
-        ),
-        f(
             "tween",
             "tween(var place, to, seconds, Ease::..)",
             "Move a value to a target over time (sugar for a loop with `yield_frame`).",

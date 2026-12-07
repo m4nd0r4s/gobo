@@ -58,3 +58,7 @@
 "impl<T> [T] {"
 "Vec3::new("
 "{n:>8}"
+"wait_until"
+"has_res"
+"remove_res"
+"wait_until { "

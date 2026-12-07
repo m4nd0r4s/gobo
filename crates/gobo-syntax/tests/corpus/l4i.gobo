@@ -1,0 +1,26 @@
+// L4i: the wait_until block, tween with a marked place, queries in a coroutine, a behaviour literal, resources that can go.
+use ecs::{query, spawn, res, has_res, remove_res, insert_res, @behaviour, @on}
+use time::{wait, tween}
+use math::{Ease, Vec3}
+
+@behaviour
+struct Guard {
+    export speed: float = 3.0
+    var alarm: bool = false
+}
+
+impl Guard {
+    @on(run) coro run(var self) {
+        wait_until { self.alarm }
+        race {
+            { wait(2.0) }
+            wait_until { not self.alarm }
+        }
+        tween(var self.speed, 5.0, 1.0, Ease::OutBack)
+        for t in query<Vec3>(with: Guard) { self.speed += t.x }
+        spawn(Guard { speed: 12.0 })
+        if has_res<Guard>() { remove_res<Guard>() }
+    }
+}
+
+coro fn pause() { wait(1.0) }
