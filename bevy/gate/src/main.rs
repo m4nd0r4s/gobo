@@ -122,7 +122,7 @@ struct Mover {
 }
 
 impl Mover {
-    @on(update) fn update(var self, dt: float) { self.transform.translation = self.transform.translation + Vec3(self.speed * dt, 0.0, 0.0) }
+    @on(update) fn update(var self, dt: float) { self.transform.translation = self.transform.translation + Vec3::new(self.speed * dt, 0.0, 0.0) }
 }
 "#;
 const GOBO_HOSTCALLS: &str = r#"
@@ -157,7 +157,7 @@ const GOBO_MOVE_SYSTEM: &str = r#"
 use ecs::{query, @system}
 use math::Vec3
 @system fn move_all(dt: float) {
-    for t in query<mut Transform>() { t.translation = t.translation + Vec3(2.0 * dt, 0.0, 0.0) }
+    for t in query<mut Transform>() { t.translation = t.translation + Vec3::new(2.0 * dt, 0.0, 0.0) }
 }
 "#;
 const GOBO_REGEN: &str = r#"
@@ -973,12 +973,13 @@ fn luau_columns() {
 
 const B2_HOPPER: &str = r#"
 use ecs::{@behaviour, @on}
-use time::yield_frame
+use time::next_frame
+use time::next_frame
 @behaviour
 struct Hopper { var n: int = 0 }
 
 impl Hopper {
-    @on(run) coro run(var self) { loop { yield_frame(); self.n += 1 } }
+    @on(run) coro run(var self) { loop { next_frame(); self.n += 1 } }
 }
 "#;
 const B2_SLEEPER: &str = r#"
@@ -1107,12 +1108,12 @@ fn coroutines() {
     for (what, src, count) in [
         (
             "2,000 tasks yielding every frame",
-            "use time::yield_frame\n\ncoro fn t() { var n = 0\n loop { yield_frame()\n n += 1 } }",
+            "use time::next_frame\n\ncoro fn t() { var n = 0\n loop { next_frame()\n n += 1 } }",
             2_000usize,
         ),
         (
             "5,000 tasks yielding every frame",
-            "use time::yield_frame\n\ncoro fn t() { var n = 0\n loop { yield_frame()\n n += 1 } }",
+            "use time::next_frame\n\ncoro fn t() { var n = 0\n loop { next_frame()\n n += 1 } }",
             5_000,
         ),
     ] {
