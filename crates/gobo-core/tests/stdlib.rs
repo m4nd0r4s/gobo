@@ -231,9 +231,7 @@ fn in_a_project_each_file_asks_for_what_it_uses() {
             text: "fn g() -> float { math::cos(0.0) }\n".into(),
         },
     ];
-    let e = gobo_core::compile_project(&files, None, &[], None)
-        .err()
-        .expect("b has no use");
+    let e = gobo_core::compile_project(&files, None, &[], None).expect_err("b has no use");
     let text = format!("{:?}", e.diagnostics);
     assert!(text.contains("E0256"), "{text}");
     let d = e.diagnostics.iter().find(|d| d.code == "E0256").unwrap();
