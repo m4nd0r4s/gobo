@@ -102,8 +102,12 @@ impl Timer {
     fn fraction(self) -> float { if self.duration <= 0.0 { 1.0 } else { self.elapsed / self.duration } }
     fn remaining(self) -> float { math::max(self.duration - self.elapsed, 0.0) }
 }
-fn warn(message: string, at: string) -> Problem { Problem { severity: 0, message: message, at: at } }
-fn error(message: string, at: string) -> Problem { Problem { severity: 1, message: message, at: at } }
+impl Problem {
+    /// A warning about the field `at`.
+    fn warn(message: string, at: string) -> Problem { Problem { severity: 0, message: message, at: at } }
+    /// An error about the field `at`.
+    fn error(message: string, at: string) -> Problem { Problem { severity: 1, message: message, at: at } }
+}
 /// `math::approach`: move `current` towards `target` by at most `step`.
 fn math__approach(current: float, target: float, step: float) -> float {
     if current < target { math::min(current + step, target) } else { math::max(current - step, target) }
@@ -163,6 +167,13 @@ fn math__imin(a: int, b: int) -> int { if a < b { a } else { b } }
 fn math__imax(a: int, b: int) -> int { if a > b { a } else { b } }
 fn math__iabs(a: int) -> int { if a < 0 { -a } else { a } }
 fn math__iclamp(x: int, lo: int, hi: int) -> int { math__imin(math__imax(x, lo), hi) }
+fn math__isign(x: int) -> int { if x > 0 { 1 } else if x < 0 { -1 } else { 0 } }
+/// `math::range(n)`: the list `[0, 1, .., n - 1]`.
+fn math__range(n: int) -> [int] {
+    var out: [int] = []
+    for i in 0..n { out.push(i) }
+    out
+}
 /// Apply `f` to every element.
 fn map<T, U>(xs: [T], f: fn(T) -> U) -> [U] {
     var out: [U] = []
@@ -217,11 +228,6 @@ fn reversed<T>(xs: [T]) -> [T] {
         out.push(xs[i])
         i -= 1
     }
-    out
-}
-fn range(n: int) -> [int] {
-    var out: [int] = []
-    for i in 0..n { out.push(i) }
     out
 }
 /// Sort by a key: insertion sort (stable), enough for editor-sized lists.

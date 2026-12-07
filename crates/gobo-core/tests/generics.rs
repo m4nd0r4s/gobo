@@ -132,7 +132,7 @@ fn go() -> int {
     if xs.any(|x| x == 8) { n += 1 }
     if xs.all(|x| x > 0) { n += 10 }
     if xs.contains(3) { n += 100 }
-    n + big.len() * 1000 + total * 10000 + words.len() * 100000 + xs.index_of(8) * 1000000 + sum(xs) * 10000000
+    n + big.len() * 1000 + total * 10000 + words.len() * 100000 + xs.index_of(8) * 1000000 + xs.sum() * 10000000
 }
 "#;
     // n = 111, big = [10, 16] -> 2, total = 17, words = 4, index_of(8) = 2, sum = 17
@@ -145,11 +145,12 @@ fn go() -> int {
 #[test]
 fn sorting_reversing_and_ranges() {
     let src = r#"
+use math
 struct Item { name: string, cost: int }
 fn go() -> int {
     let items = [Item { name: "c", cost: 30 }, Item { name: "a", cost: 10 }, Item { name: "b", cost: 20 }]
     let sorted = items.sort_by(|i| i.cost)
-    let rev = range(4).reversed()
+    let rev = math::range(4).reversed()
     sorted[0].cost + sorted[2].cost * 100 + rev[0] * 10000 + rev[3] * 100000
 }
 fn first() -> int {
@@ -205,7 +206,7 @@ fn inference_errors_and_bounds_are_explained() {
         "cannot infer the type parameter `T`",
     );
     has_error(
-        "struct P { x: int } fn go() -> bool { contains([P { x: 1 }], P { x: 1 }) }",
+        "struct P { x: int } fn go() -> bool { [P { x: 1 }].contains(P { x: 1 }) }",
         "E0197",
         "does not implement `Eq`",
     );

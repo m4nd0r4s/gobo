@@ -1878,6 +1878,23 @@ impl Pass {
     fn rewrite(&mut self, e: &mut Expr) {
         let span = e.span;
         self.get_mut_binding(e);
+        // `e.insert(x)` / `e.trigger(x)` with a value that is not a literal: the checker turns
+        // it into the method `x.$insert(e)`, which every component (event) gets
+        if let ExprKind::Call { callee, args } = &e.kind
+            && args.len() == 1
+            && let ExprKind::Field(_, m) = &callee.kind
+        {
+            let op = match m.name.as_str() {
+                "insert" => Some(OP_INSERT),
+                "trigger" => Some(OP_TRIGGER),
+                _ => None,
+            };
+            if let Some(op) = op
+                && !self.dyn_ops.contains(&op)
+            {
+                self.dyn_ops.push(op);
+            }
+        }
         // children first, so nested queries get their own ids in source order
         match &mut e.kind {
             ExprKind::Interp(parts) => {

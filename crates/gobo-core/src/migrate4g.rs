@@ -81,6 +81,10 @@ pub fn findings_with(parsed: &Parsed, src: &str, with_bare: bool) -> Vec<Finding
     res_mut(root, src, &mut out);
     query_var(root, &mut out);
     use_set_res(root, &mut out);
+    use_dropped(root, src, &mut out);
+    let declared = declared_fns(parsed);
+    free_calls(root, src, &declared, &mut out);
+    renamed_math(root, &mut out);
     for b in crate::ecs_bare::findings(
         &parsed.module,
         0,
@@ -245,6 +249,41 @@ fn res_mut(root: Node<'_>, src: &str, out: &mut Vec<Finding>) {
     });
 }
 
+/// `insert`, `remove` and `trigger` are methods of `Entity` now: `use ecs::{.., insert}` loses them.
+fn use_dropped(root: Node<'_>, src: &str, out: &mut Vec<Finding>) {
+    const GONE: [&str; 3] = ["insert", "remove", "trigger"];
+    walk(root, &mut |n| {
+        if n.kind() != K::UseDecl {
+            return;
+        }
+        let ids = ident_text(n);
+        if ids.first() != Some(&"ecs") || !ids.iter().skip(1).any(|i| GONE.contains(i)) {
+            return;
+        }
+        let keep: Vec<&str> = ids
+            .iter()
+            .skip(1)
+            .copied()
+            .filter(|i| !GONE.contains(i))
+            .collect();
+        let cs = n.content_span();
+        let edit = if keep.is_empty() {
+            (line_span(src, cs), String::new())
+        } else if keep.len() == 1 {
+            (cs, format!("use ecs::{}", keep[0]))
+        } else {
+            (cs, format!("use ecs::{{{}}}", keep.join(", ")))
+        };
+        out.push(Finding {
+            span: cs,
+            msg: "`insert`, `remove` and `trigger` are methods of `Entity`, not importable names"
+                .into(),
+            help: "write `e.insert(c)`, `e.remove<C>()` and `e.trigger(ev)`".into(),
+            edits: vec![edit],
+        });
+    });
+}
+
 /// `use ecs::{.., set_res}` names `insert_res` now.
 fn use_set_res(root: Node<'_>, out: &mut Vec<Finding>) {
     walk(root, &mut |n| {
@@ -263,6 +302,153 @@ fn use_set_res(root: Node<'_>, out: &mut Vec<Finding>) {
     });
 }
 
+/// The functions a file declares itself (they shadow the old globals).
+fn declared_fns(parsed: &Parsed) -> std::collections::HashSet<String> {
+    parsed
+        .module
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            gobo_syntax::ast::Item::Fn(f) => Some(f.name.name.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The text of `n`, in parentheses when it is not a plain postfix expression.
+fn receiver_text(n: Node<'_>, src: &str) -> String {
+    let t = n.content_span_text(src).trim().to_string();
+    let simple = matches!(
+        n.kind(),
+        K::PathExpr
+            | K::FieldExpr
+            | K::CallExpr
+            | K::IndexExpr
+            | K::ParenExpr
+            | K::ListExpr
+            | K::LiteralExpr
+            | K::TupleExpr
+            | K::InterpExpr
+    );
+    if simple { t } else { format!("({t})") }
+}
+
+/// The list helpers that are methods now (`map(xs, f)` is `xs.map(f)`).
+const LIST_METHODS: [&str; 12] = [
+    "map",
+    "filter",
+    "fold",
+    "any",
+    "all",
+    "contains",
+    "index_of",
+    "sum",
+    "reversed",
+    "sort_by",
+    "set",
+    "first_where",
+];
+
+/// Free calls that moved: `insert(e, c)` is `e.insert(c)`, `map(xs, f)` is `xs.map(f)`,
+/// `range(n)` is `math::range(n)`, `warn(..)` is `Problem::warn(..)`.
+fn free_calls(
+    root: Node<'_>,
+    src: &str,
+    declared: &std::collections::HashSet<String>,
+    out: &mut Vec<Finding>,
+) {
+    walk(root, &mut |n| {
+        let Some((name, callee)) = call_of(n) else {
+            return;
+        };
+        if declared.contains(name) {
+            return;
+        }
+        let args = args_of(n);
+        let arg_nodes: Vec<Node<'_>> = args.iter().filter_map(|a| a.child_nodes().next()).collect();
+        if arg_nodes.len() != args.len() || args.iter().any(|a| a.child_token(K::VarKw).is_some()) {
+            return;
+        }
+        let whole = n.content_span();
+        let rest = |from: usize| -> String {
+            arg_nodes[from..]
+                .iter()
+                .map(|a| a.content_span_text(src).trim().to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let (msg, new): (String, String) = match (name, arg_nodes.len()) {
+            ("insert", 2) | ("trigger", 2) => (
+                format!("`{name}(e, x)` is the method `e.{name}(x)`"),
+                format!("{}.{name}({})", receiver_text(arg_nodes[0], src), rest(1)),
+            ),
+            ("remove", 2) if arg_nodes[1].kind() == K::PathExpr => (
+                "`remove(e, C)` is the method `e.remove<C>()`".to_string(),
+                format!(
+                    "{}.remove<{}>()",
+                    receiver_text(arg_nodes[0], src),
+                    arg_nodes[1].content_span_text(src).trim()
+                ),
+            ),
+            (m, k) if LIST_METHODS.contains(&m) && k >= 1 => (
+                format!("`{m}(xs, ..)` is the method `xs.{m}(..)`"),
+                format!("{}.{m}({})", receiver_text(arg_nodes[0], src), rest(1)),
+            ),
+            ("range", 1) => (
+                "`range(n)` is `math::range(n)`".to_string(),
+                format!("math::range({})", rest(0)),
+            ),
+            ("warn", 2) | ("error", 2) => (
+                format!("`{name}(..)` is `Problem::{name}(..)`"),
+                format!("Problem::{name}({})", rest(0)),
+            ),
+            _ => return,
+        };
+        let _ = callee;
+        out.push(Finding {
+            span: whole,
+            msg,
+            help:
+                "the free function is gone; the method (or the module function) is the one spelling"
+                    .into(),
+            edits: vec![(whole, new)],
+        });
+    });
+}
+
+/// `math::imin` and friends are `math::min` (generic over numbers).
+fn renamed_math(root: Node<'_>, out: &mut Vec<Finding>) {
+    const NAMES: [(&str, &str); 4] = [
+        ("imin", "min"),
+        ("imax", "max"),
+        ("iabs", "abs"),
+        ("iclamp", "clamp"),
+    ];
+    walk(root, &mut |n| {
+        if !matches!(n.kind(), K::PathExpr | K::UseDecl) {
+            return;
+        }
+        let ids: Vec<_> = n.child_tokens().filter(|t| t.kind() == K::Ident).collect();
+        if ids.first().map(|t| t.text()) != Some("math") {
+            return;
+        }
+        for t in ids.iter().skip(1) {
+            if let Some((_, new)) = NAMES.iter().find(|(o, _)| *o == t.text()) {
+                out.push(Finding {
+                    span: t.span(),
+                    msg: format!(
+                        "`math::{}` is `math::{new}` (one function for ints and floats)",
+                        t.text()
+                    ),
+                    help: "`math::min`, `max`, `abs`, `clamp` and `sign` take any number type"
+                        .into(),
+                    edits: vec![(t.span(), (*new).to_string())],
+                });
+            }
+        }
+    });
+}
+
 trait Text {
     fn content_span_text<'a>(&self, src: &'a str) -> &'a str;
 }
@@ -276,7 +462,7 @@ impl Text for Node<'_> {
 /// The L4g form of a script: every rule applied until nothing is left to do.
 pub fn migrate_l4g(src: &str) -> String {
     let mut cur = src.to_string();
-    for _ in 0..4 {
+    for _ in 0..8 {
         let parsed = gobo_syntax::parse_module(&cur);
         if parsed
             .diagnostics
@@ -296,5 +482,38 @@ pub fn migrate_l4g(src: &str) -> String {
         }
         cur = apply(&cur, &edits);
     }
-    cur
+    ensure_math_use(&cur)
+}
+
+/// `math::range(..)` and `math::min(..)` need `use math` in the file.
+fn ensure_math_use(src: &str) -> String {
+    let parsed = gobo_syntax::parse_module(src);
+    if parsed
+        .diagnostics
+        .iter()
+        .any(|d| d.severity == gobo_syntax::Severity::Error)
+    {
+        return src.to_string();
+    }
+    let imported = parsed.module.items.iter().any(|i| {
+        matches!(i, gobo_syntax::ast::Item::Use(u)
+            if u.path.first().is_some_and(|p| p.name == "math") && (u.path.len() == 1 && u.names.is_empty() || u.glob))
+    });
+    let mut used = false;
+    walk(parsed.tree.root(), &mut |n| {
+        if n.kind() == K::PathExpr {
+            let mut toks = n.child_tokens().filter(|t| !t.kind().is_trivia());
+            if toks.next().is_some_and(|t| t.text() == "math")
+                && toks.next().is_some_and(|t| t.kind() == K::ColonColon)
+            {
+                used = true;
+            }
+        }
+    });
+    if !used || imported {
+        return src.to_string();
+    }
+    let sc = crate::hostgate::scan(&parsed);
+    let (at, text) = crate::hostgate::use_edit(src, sc.uses_end, "use math");
+    apply(src, &[(at, text)])
 }

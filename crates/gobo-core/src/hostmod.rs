@@ -62,6 +62,16 @@ pub struct HostAttr {
     pub companion_of: Option<&'static str>,
 }
 
+/// A method the host declares on one of its types (`Entity`): shown by hover, completion and
+/// signature help; the checker and the lowering implement it.
+#[derive(Clone, Copy, Debug)]
+pub struct HostMethod {
+    pub ty: &'static str,
+    pub name: &'static str,
+    pub signature: &'static str,
+    pub doc: &'static str,
+}
+
 /// One host module.
 #[derive(Clone, Copy, Debug)]
 pub struct HostModule {
@@ -69,6 +79,8 @@ pub struct HostModule {
     pub doc: &'static str,
     pub fns: &'static [HostFn],
     pub attrs: &'static [HostAttr],
+    /// Methods the module declares on its types (`Entity`).
+    pub methods: &'static [HostMethod],
     /// Types the module exports (importing them is allowed, never required: they are in scope).
     pub types: &'static [&'static str],
 }
@@ -166,26 +178,52 @@ pub const ECS: HostModule = HostModule {
             "Send a message (to behaviours' `message` hooks and to Rust).",
             false,
         ),
-        f(
-            "trigger",
-            "trigger(target: Entity, event: E)",
-            "Trigger an event on one entity.",
-            false,
-        ),
-        f(
-            "insert",
-            "insert(entity: Entity, component: C)",
-            "Add a component or behaviour to an entity.",
-            false,
-        ),
-        f(
-            "remove",
-            "remove(entity: Entity, C)",
-            "Remove a component from an entity.",
-            false,
-        ),
     ],
     types: &["Entity"],
+    methods: &[
+        HostMethod {
+            ty: "Entity",
+            name: "despawn",
+            signature: "e.despawn()",
+            doc: "Despawn the entity at the end of the stage.",
+        },
+        HostMethod {
+            ty: "Entity",
+            name: "is_alive",
+            signature: "e.is_alive() -> bool",
+            doc: "Does the entity still exist?",
+        },
+        HostMethod {
+            ty: "Entity",
+            name: "insert",
+            signature: "e.insert(component)",
+            doc: "Add a component (or attach a behaviour) to the entity after the stage.",
+        },
+        HostMethod {
+            ty: "Entity",
+            name: "remove",
+            signature: "e.remove<C>()",
+            doc: "Remove the component `C` from the entity after the stage.",
+        },
+        HostMethod {
+            ty: "Entity",
+            name: "trigger",
+            signature: "e.trigger(event)",
+            doc: "Trigger an event on the entity.",
+        },
+        HostMethod {
+            ty: "Entity",
+            name: "get",
+            signature: "e.get<[mut] C>() -> C?",
+            doc: "A copy of the component `C` of another entity. `get<mut C>` binds a copy that is written back after each change.",
+        },
+        HostMethod {
+            ty: "Entity",
+            name: "has",
+            signature: "e.has<C>() -> bool",
+            doc: "Does the entity have the component `C`?",
+        },
+    ],
     attrs: &[
         a(
             "component",
@@ -295,6 +333,7 @@ pub const TIME: HostModule = HostModule {
         ),
     ],
     attrs: &[],
+    methods: &[],
     types: &[],
 };
 

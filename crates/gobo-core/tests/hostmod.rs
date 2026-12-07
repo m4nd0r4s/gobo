@@ -146,3 +146,26 @@ fn a_system_is_one_attribute_with_arguments() {
     assert!(fixed.contains("@system(PostUpdate) fn a()"), "{fixed}");
     assert_eq!(codes(&fixed), Vec::<String>::new());
 }
+
+#[test]
+fn l4g_migration_rewrites_the_moved_free_functions() {
+    let old = "use ecs::{res, set_res, system, component, insert, remove}\n\n@component struct A { x: float = 0.0 }\n@resource struct G { n: int = 0 }\n@system fn s(dt: float) {\n    let xs = [3, 1, 2]\n    let ys = sort_by(filter(xs, |x| x > 1), |x| x)\n    var g = res<G>()\n    g.n = math::imin(g.n, 4) + range(3).len() + ys.len()\n    set_res(g)\n    for e in query<Entity>(with: A) { insert(e, A { x: 1.0 }); remove(e, A); trigger(e, Ping {}) }\n}\n";
+    let new = migrate::migrate(old);
+    assert!(new.contains("xs.filter(|x| x > 1).sort_by(|x| x)"), "{new}");
+    assert!(new.contains("var g = res<mut G>()"), "{new}");
+    assert!(!new.contains("set_res"), "{new}");
+    assert!(new.contains("math::min(g.n, 4)"), "{new}");
+    assert!(new.contains("math::range(3).len()"), "{new}");
+    assert!(new.contains("use math"), "{new}");
+    assert!(new.contains("e.insert(A { x: 1.0 })"), "{new}");
+    assert!(new.contains("e.remove<A>()"), "{new}");
+    assert!(new.contains("e.trigger(Ping {})"), "{new}");
+    assert!(
+        new.contains("use ecs::{res, insert_res, system, component}"),
+        "{new}"
+    );
+    assert_eq!(migrate::migrate(&new), new, "idempotent");
+    // the old spelling is an error with the migration as its fix
+    let d = gobo_core::compile_with_interface(old, IFACE, &[]).unwrap_err();
+    assert!(d.iter().any(|d| d.code == "E0261"), "{d:?}");
+}

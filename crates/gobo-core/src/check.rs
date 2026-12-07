@@ -3845,7 +3845,28 @@ impl Checker<'_> {
         expect: Option<Ty>,
         span: Span,
     ) -> HExpr {
-        // `math::imin(..)`: the std functions written in Gobo live in the prelude as `math__imin`
+        // `math::min(a, b)` and friends are generic over numbers: an `int` first argument picks the
+        // int version (written in Gobo in the prelude), a float keeps the VM op
+        if matches!(
+            name,
+            "math::min" | "math::max" | "math::abs" | "math::clamp" | "math::sign"
+        ) && !args.is_empty()
+        {
+            let mark = self.diags.len();
+            let probe = self.expr(&args[0].expr, None);
+            self.diags.truncate(mark);
+            if probe.ty == Ty::Int {
+                let int_name = match name {
+                    "math::min" => "math__imin",
+                    "math::max" => "math__imax",
+                    "math::abs" => "math__iabs",
+                    "math::clamp" => "math__iclamp",
+                    _ => "math__isign",
+                };
+                return self.call_named(int_name, name_span, args, expect, span);
+            }
+        }
+        // `math::approach(..)`: the std functions written in Gobo live in the prelude as `math__approach`
         if let Some(rest) = name.strip_prefix("math::")
             && crate::stdlib::builtin(name) == Some(crate::stdlib::Std::Prelude)
             && self.fn_ids.contains_key(&format!("math__{rest}"))
@@ -4127,6 +4148,31 @@ impl Checker<'_> {
                 None,
                 span,
             );
+        }
+        // `e.insert(c)` and `e.trigger(ev)`: the value's `$insert(e)` / `$trigger(e)` (the ECS pass
+        // generated them for every component and event)
+        if b.ty == Ty::Entity && args.len() == 1 && matches!(m.name.as_str(), "insert" | "trigger")
+        {
+            let call = ast::Expr {
+                kind: ast::ExprKind::Call {
+                    callee: Box::new(ast::Expr {
+                        kind: ast::ExprKind::Field(
+                            Box::new(args[0].expr.clone()),
+                            ast::Ident {
+                                name: format!("${}", m.name),
+                                span: m.span,
+                            },
+                        ),
+                        span,
+                    }),
+                    args: vec![ast::Arg {
+                        var: false,
+                        expr: base.clone(),
+                    }],
+                },
+                span,
+            };
+            return self.expr(&call, expect);
         }
         if let Ty::Enum(en) = b.ty
             && self.tab.enums[en as usize].result.is_some()

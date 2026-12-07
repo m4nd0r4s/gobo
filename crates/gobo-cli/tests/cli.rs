@@ -9,8 +9,8 @@ data Weapon {
 }
 validate Weapon(self) -> [Problem] {
     var out: [Problem] = []
-    if self.damage / self.cooldown > 400.0 { out.push(warn("too strong", "damage")) }
-    if self.cooldown < 0.1 { out.push(error("too fast", "cooldown")) }
+    if self.damage / self.cooldown > 400.0 { out.push(Problem::warn("too strong", "damage")) }
+    if self.cooldown < 0.1 { out.push(Problem::error("too fast", "cooldown")) }
     out
 }
 @menu("Edit/Double") @shortcut("cmd+d")

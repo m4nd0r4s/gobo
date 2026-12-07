@@ -46,7 +46,7 @@ fn give(app: &mut App, e: Entity, name: &str, ron: &str) {
 }
 
 const HEALTH: &str = r#"use math
-use ecs::{query, insert, component, system}
+use ecs::{query, component, system}
 @component struct Health { max: float = 100.0, current: float = 100.0 }
 @component struct Regen { per_second: float = 2.0 }
 @component struct Dead { }
@@ -60,7 +60,7 @@ use ecs::{query, insert, component, system}
 
 @system(Update, after: [regenerate]) fn reap() {
     for (e, health) in query<Entity, Health>(without: Dead) {
-        if health.current <= 0.0 { insert(e, Dead {}) }
+        if health.current <= 0.0 { e.insert(Dead {}) }
     }
 }
 "#;

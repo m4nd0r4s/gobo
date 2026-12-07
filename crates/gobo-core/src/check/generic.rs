@@ -469,6 +469,18 @@ impl Checker<'_> {
         if !known_fn && !known_generic {
             return None;
         }
+        // a prelude helper over lists (`contains`, `map`, ..) is a method of lists only: a string's
+        // `"abc".contains("a")` must not resolve to the list one
+        if !known_fn
+            && let Some(decl) = self.generic_fns.get(&name)
+            && matches!(
+                decl.params.first().map(|p| &p.ty.kind),
+                Some(ast::TypeKind::List(_))
+            )
+            && !matches!(b.ty, Ty::List(_))
+        {
+            return None;
+        }
         // a free function is a method only if it takes the receiver first; otherwise a generic
         // function of the same name (a prelude helper) may still be one
         let mut known_fn = known_fn;

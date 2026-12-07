@@ -112,7 +112,7 @@ fn trunc(x: float) -> float
 fn fract(x: float) -> float
 /// The absolute value of `x`.
 fn abs(x: float) -> float
-/// The smaller of two floats.
+/// The smaller of two numbers (ints or floats).
 fn min(a: float, b: float) -> float
 /// The larger of two floats.
 fn max(a: float, b: float) -> float
@@ -128,14 +128,8 @@ fn radians(deg: float) -> float
 fn degrees(rad: float) -> float
 /// -1.0, 0.0 or 1.0 by the sign of `x`.
 fn sign(x: float) -> float
-/// The smaller of two ints (there is no overloading: the int forms start with `i`).
-fn imin(a: int, b: int) -> int
-/// The larger of two ints.
-fn imax(a: int, b: int) -> int
-/// The absolute value of an int.
-fn iabs(a: int) -> int
-/// An int limited to `lo..=hi`.
-fn iclamp(x: int, lo: int, hi: int) -> int
+/// The list `[0, 1, .., n - 1]`.
+fn range(n: int) -> [int]
 module rand
 /// A float in `0.0 <= x < 1.0`, from the VM's own generator (xoshiro256++): the same seed gives the same sequence.
 fn float() -> float
@@ -208,7 +202,8 @@ pub fn builtin(host_name: &str) -> Option<Std> {
         ("math", "lerp") => Std::Lerp,
         (
             "math",
-            "approach" | "radians" | "degrees" | "sign" | "imin" | "imax" | "iabs" | "iclamp",
+            "approach" | "radians" | "degrees" | "sign" | "range" | "imin" | "imax" | "iabs"
+            | "iclamp" | "isign",
         ) => Std::Prelude,
         ("math", u) => Std::Unary(UNARY.iter().position(|n| *n == u)? as u8),
         ("rand", "float") => Std::RandFloat,

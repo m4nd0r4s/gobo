@@ -332,7 +332,7 @@ fn err_of(src: &str) -> String {
 fn what_cannot_wait_is_a_compile_error_with_the_chain() {
     // a plain function that waits is inferred to be a coroutine; a closure may not call one
     let e = err_of(
-        "use time::wait\n\nfn f() -> int { wait(1.0)\n 3 }\nfn g(xs: [int]) -> [int] { sort_by(xs, |x| { f()\n x }) }",
+        "use time::wait\n\nfn f() -> int { wait(1.0)\n 3 }\nfn g(xs: [int]) -> [int] { xs.sort_by(|x| { f()\n x }) }",
     );
     assert!(
         e.contains("E0230") && e.contains("a closure cannot wait"),
@@ -340,7 +340,7 @@ fn what_cannot_wait_is_a_compile_error_with_the_chain() {
     );
     assert!(e.contains("`f` can suspend"), "{e}");
     let e =
-        err_of("use time::wait\n\nfn g(xs: [int]) -> bool { any(xs, |x| { wait(0.1)\n true }) }");
+        err_of("use time::wait\n\nfn g(xs: [int]) -> bool { xs.any(|x| { wait(0.1)\n true }) }");
     assert!(e.contains("E0230") && e.contains("`wait` suspends"), "{e}");
     // an empty race or a let in the block
     let e = err_of("coro fn r() { race { } }");

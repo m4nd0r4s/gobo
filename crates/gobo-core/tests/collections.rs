@@ -173,7 +173,7 @@ fn go() -> int {
     s.insert(2)
     s.remove(1)
     let l = s.to_list()
-    let dedup = set([5, 5, 6, 5, 7])
+    let dedup = [5, 5, 6, 5, 7].set()
     var seen = 0
     for x in dedup { seen = seen * 10 + x }
     var words: Set<string> = {}
@@ -244,7 +244,7 @@ fn tally(words: [string]) -> Map<string, int> {
     m
 }
 fn echo(m: Map<int, string>) -> Map<int, string> { m }
-fn uniq(xs: [int]) -> Set<int> { set(xs) }
+fn uniq(xs: [int]) -> Set<int> { xs.set() }
 "#;
     let before = live_objects();
     {

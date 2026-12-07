@@ -35,8 +35,8 @@ fn snap(a: float) -> float { math::clamp(a, 0.0, 180.0) }
 validate Door(self) -> [Problem] {
     var out: [Problem] = []
     match self.mode {
-        Mode::Open(deg) => if deg > 170.0 { out.push(warn("almost fully open", "mode")) },
-        Mode::Stuck { reason, .. } => out.push(error(reason, "mode")),
+        Mode::Open(deg) => if deg > 170.0 { out.push(Problem::warn("almost fully open", "mode")) },
+        Mode::Stuck { reason, .. } => out.push(Problem::error(reason, "mode")),
         Mode::Closed => {},
     }
     out

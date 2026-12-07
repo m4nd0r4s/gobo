@@ -29,10 +29,10 @@ data WeaponStats {
 validate WeaponStats(self) -> [Problem] {
     var out: [Problem] = []
     if self.damage / self.cooldown > 400.0 {
-        out.push(warn("DPS above 400: is this the final boss?", "damage"))
+        out.push(Problem::warn("DPS above 400: is this the final boss?", "damage"))
     }
     if self.burst > 1 and self.cooldown < 0.2 {
-        out.push(error("A burst with a cooldown under 0.2 s cannot be balanced", "cooldown"))
+        out.push(Problem::error("A burst with a cooldown under 0.2 s cannot be balanced", "cooldown"))
     }
     out
 }
