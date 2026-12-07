@@ -40,6 +40,9 @@ pub trait ComponentCodec: Send + Sync {
     /// Insert the component with its default value if the entity lacks it (a required component).
     fn insert_default(&self, em: &mut EntityWorldMut);
     fn remove(&self, em: &mut EntityWorldMut);
+    /// A script component's declared default value, as words (a reload may change it). Rust
+    /// components have `Default` and ignore this.
+    fn set_defaults(&self, _words: Vec<u64>) {}
 }
 
 // ---- typed (derive) ------------------------------------------------------------------------
@@ -157,6 +160,8 @@ pub struct ScriptCodec {
     id: ComponentId,
     slots: usize,
     goboi: String,
+    /// The default value of the component (a required component is inserted with it).
+    defaults: std::sync::Mutex<Vec<u64>>,
 }
 
 impl ScriptCodec {
@@ -181,6 +186,7 @@ impl ScriptCodec {
             id: world.register_component_with_descriptor(desc),
             slots,
             goboi,
+            defaults: std::sync::Mutex::new(vec![0; slots]),
         }
     }
 }
@@ -231,11 +237,19 @@ impl ComponentCodec for ScriptCodec {
     }
     fn insert_default(&self, em: &mut EntityWorldMut) {
         if !em.contains_id(self.id) {
-            insert_words(em, self.id, &vec![0; self.slots]);
+            let w = self.defaults.lock().map(|d| d.clone()).unwrap_or_default();
+            insert_words(em, self.id, &w);
         }
     }
     fn remove(&self, em: &mut EntityWorldMut) {
         em.remove_by_id(self.id);
+    }
+    fn set_defaults(&self, words: Vec<u64>) {
+        if words.len() == self.slots
+            && let Ok(mut d) = self.defaults.lock()
+        {
+            *d = words;
+        }
     }
 }
 

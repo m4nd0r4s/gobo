@@ -1,0 +1,76 @@
+// A guard: patrols between two points; the moment it sees the player it stops and chases,
+// and when it has lost the player for two seconds it goes back to its patrol.
+//   race { patrol()  wait_until(|| sees_player()) }   (the first branch to finish cancels the other)
+enum Mood { Idle, Patrolling, Chasing }
+
+/// The patrol route. (A `[Vec3]` export needs reference-counted fields: bead gobo-i2v.44.)
+fn guard_route() -> [Vec3] { [Vec3(0.0, 0.0, 0.0), Vec3(10.0, 0.0, 0.0)] }
+
+behaviour Guard requires Transform {
+    @unit("m") export sight: float = 6.0
+    @unit("m/s") export speed: float = 4.0
+    @unit("s") export memory: float = 2.0
+    var player: Entity
+    var mood: Mood = Mood::Idle
+    var leg: int = 0
+    var legs_done: int = 0
+    var chases: int = 0
+
+    fn sees_player(self) -> bool {
+        if let Some(t) = player.get<Transform>() {
+            length(t.translation - self.entity.pos) < sight
+        } else {
+            false
+        }
+    }
+
+    /// The brain: restarts from the top on a hot reload (the default for `run`).
+    coro run() {
+        loop {
+            race {
+                patrol()
+                wait_until(|| sees_player())
+            }
+            if sees_player() { chase() }
+        }
+    }
+
+    coro patrol() {
+        mood = Mood::Patrolling
+        loop {
+            let path = guard_route()
+            walk_to(path[leg])
+            wait(0.5)
+            leg = (leg + 1) % path.len()
+            legs_done += 1
+        }
+    }
+
+    coro walk_to(p: Vec3) {
+        while length(p - self.entity.pos) > 0.05 {
+            step_towards(p, next_frame())
+        }
+    }
+
+    fn step_towards(var self, p: Vec3, dt: float) {
+        let to = p - self.entity.pos
+        let dist = length(to)
+        self.entity.pos = self.entity.pos + to / dist * min(speed * dt, dist)
+    }
+
+    coro chase() {
+        mood = Mood::Chasing
+        chases += 1
+        var unseen = 0.0
+        while unseen < memory {
+            if let Some(t) = player.get<Transform>() {
+                if length(t.translation - self.entity.pos) > 1.0 {
+                    step_towards(t.translation, 1.0 / 64.0)
+                }
+            }
+            let dt = next_frame()
+            unseen = if sees_player() { 0.0 } else { unseen + dt }
+        }
+        mood = Mood::Patrolling
+    }
+}

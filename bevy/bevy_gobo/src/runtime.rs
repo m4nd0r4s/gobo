@@ -759,6 +759,14 @@ impl GoboRuntime {
                 self.codecs.push(Arc::new(codec));
                 self.codec_ix.insert(c.name.clone(), ix);
             }
+            // a required component of this type is inserted with the declared defaults
+            if let (Some(&ix), Ok(v)) = (
+                self.codec_ix.get(&c.name),
+                table.read_instance(&c.name, "()"),
+            ) && let Ok(words) = prog.encode_flat(sid, &v)
+            {
+                self.codecs[ix].set_defaults(words);
+            }
         }
         let codec_of = |this: &GoboRuntime, name: &str| -> Option<Arc<dyn ComponentCodec>> {
             this.codec_ix.get(name).map(|&i| this.codecs[i].clone())

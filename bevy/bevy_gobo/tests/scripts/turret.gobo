@@ -1,0 +1,41 @@
+// The same turret written twice: `on update` + `Timer` (the default form), and `coro` (the form
+// for phased logic). They fire on exactly the same frames; tests/coro_examples.rs asserts it.
+message ShotA { n: int }
+message ShotB { n: int }
+
+/// A turret that fires `shots` times, half a second apart: a repeating Timer in `on update`.
+behaviour TurretTimer requires Transform {
+    export shots: int = 3
+    var cooldown: Timer = Timer { duration: 0.5, repeating: true }
+    var fired: int = 0
+
+    on update(dt: float) {
+        cooldown.tick(dt)
+        if cooldown.just_finished() and fired < shots {
+            fired += 1
+            send(ShotA { n: fired })
+        }
+    }
+}
+
+/// The same turret as a coroutine: the order of the code is the order of events.
+behaviour TurretCoro requires Transform {
+    export shots: int = 3
+    var fired: int = 0
+
+    coro run() {
+        while fired < shots {
+            wait(0.5)
+            fired += 1
+            send(ShotB { n: fired })
+        }
+    }
+}
+
+/// Counts what the turrets said, so a test can read it frame by frame.
+behaviour Recorder {
+    var a: int = 0
+    var b: int = 0
+    on message(m: ShotA) { a += 1 }
+    on message(m: ShotB) { b += 1 }
+}

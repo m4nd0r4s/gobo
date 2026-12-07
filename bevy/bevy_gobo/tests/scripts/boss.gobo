@@ -1,0 +1,49 @@
+// A boss fight in phases. Each phase is a stretch of the coroutine, and what ends a phase is
+// written where the phase is: health thresholds with `wait_until`, a `race` between the attack
+// loop and the threshold, an `all` for the finale.
+component Health { hp: float = 100.0 }
+message AttackLaunched { phase: int, n: int }
+
+behaviour Boss requires Health {
+    var phase: int = 0
+    var attacks: int = 0
+    var enraged: bool = false
+
+    coro run() {
+        phase = 1
+        // phase 1: slow attacks until it is below 60
+        while self.health.hp > 60.0 {
+            attack(1)
+            wait(1.0)
+        }
+        // phase 2: fast attacks until it is below 20, however long that takes
+        phase = 2
+        enraged = true
+        race {
+            loop { attack(2); wait(0.5) }
+            wait_until(|| self.health.hp <= 20.0)
+        }
+        // phase 3: the finale, two attack patterns at once, then it is done
+        phase = 3
+        all {
+            { attack(3); wait(0.25); attack(3) }
+            { wait(0.5); attack(3) }
+        }
+        phase = 4
+    }
+
+    coro attack(kind: int) {
+        send(AttackLaunched { phase: kind, n: attacks })
+        attacks += 1
+        wait(0.1)
+    }
+}
+
+behaviour Arena {
+    var seen: int = 0
+    var phase2: int = 0
+    on message(m: AttackLaunched) {
+        seen += 1
+        if m.phase == 2 { phase2 += 1 }
+    }
+}
