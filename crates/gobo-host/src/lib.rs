@@ -11,17 +11,14 @@
 
 use gobo_core::bytecode::Program;
 use gobo_core::ty::Ty;
-use gobo_core::vm::{
-    Dispatch, HostEntry, HostFn, Limits, RowsInFn, RowsOutFn, ScriptError, ValuesHostFn, Vm,
-    VmError,
-};
+use gobo_core::vm::{HostEntry, HostFn, RowsInFn, RowsOutFn, ValuesHostFn, Vm, VmError};
 use gobo_syntax::Diagnostic;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
 pub use gobo_core;
 pub use gobo_core::schema::Value;
-pub use gobo_core::vm::Trap;
+pub use gobo_core::vm::{Dispatch, Limits, ScriptError, Trap};
 pub use gobo_host_macros::{GoboData, module};
 
 // the macro expands to `::gobo_host::...`, also inside this crate's own tests
@@ -262,6 +259,19 @@ impl GoboValue for String {
     }
     fn to_value(self) -> Value {
         Value::Str(self)
+    }
+}
+impl GoboValue for EntityId {
+    fn gobo_name() -> String {
+        "Entity".to_string()
+    }
+    fn from_value(v: &Value) -> Result<EntityId, String> {
+        v.as_i64()
+            .map(|i| EntityId(i as u64))
+            .map_or_else(|| mismatch("an Entity", v), Ok)
+    }
+    fn to_value(self) -> Value {
+        Value::Int(self.0 as i64)
     }
 }
 impl GoboValue for Vec3 {
@@ -539,11 +549,25 @@ impl<C> Engine<C> {
         self
     }
 
+    /// Compile `src` against this engine's interface: the checked tree (for the type table) and
+    /// the program.
+    pub fn compile(&self, src: &str) -> Result<(gobo_core::hir::Hir, Program), Vec<Diagnostic>> {
+        let iface = self.goboi();
+        let hir = gobo_core::check_source_with(src, Some(&iface), &[], true)?;
+        let prog = gobo_core::compile::compile_with(&hir, gobo_core::compile::Options::default())?;
+        Ok((hir, prog))
+    }
+
     /// Compile, verify and instantiate a VM for `src`.
     pub fn load(&self, src: &str) -> Result<Runtime<C>, LoadError> {
         let iface = self.goboi();
         let prog: Program =
             gobo_core::compile_with_interface(src, &iface, &[]).map_err(LoadError::Compile)?;
+        self.instantiate(prog)
+    }
+
+    /// Bind the host functions a compiled program imports and build its VM.
+    pub fn instantiate(&self, prog: Program) -> Result<Runtime<C>, LoadError> {
         // bind the host functions the program imports, by qualified name
         let mut entries = Vec::new();
         for sig in &prog.host {

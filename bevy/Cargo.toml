@@ -1,0 +1,32 @@
+# bevy_gobo and the decision-gate harness: their own workspace and lockfile, so that Bevy never
+# enters the core crates' dependency closure (scripts/check-core-deps.sh enforces it).
+[workspace]
+resolver = "3"
+members = ["bevy_gobo", "gate"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+rust-version = "1.99"
+publish = false
+
+[workspace.dependencies]
+# the same Bevy as ~/dev/.personal/prism/Cargo.toml (0.20.1), without rendering
+bevy = { version = "0.20.1", default-features = false }
+gobo = { path = "../crates/gobo" }
+gobo-core = { path = "../crates/gobo-core" }
+gobo-host = { path = "../crates/gobo-host" }
+bevy_gobo = { path = "bevy_gobo" }
+
+[profile.dev]
+# Bevy is slow unoptimized; the scripts are small
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4

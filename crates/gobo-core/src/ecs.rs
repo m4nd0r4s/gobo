@@ -32,6 +32,9 @@ pub const OP_INSERT: i64 = 3;
 pub const OP_REMOVE: i64 = 4;
 pub const OP_SHIFT: u32 = 20;
 
+/// `removed<C>()` calls the fetch function with `REMOVED_BASE + id`, to tell it from a query.
+pub const REMOVED_BASE: i64 = 1 << 20;
+
 /// Attributes the pass consumes (the checker never sees them).
 const ROLE_ATTRS: [&str; 4] = ["component", "event", "message", "resource"];
 
@@ -1226,7 +1229,7 @@ impl Pass {
                     callee: Box::new(path(&format!("{QUERY_MODULE}::removed_{id}"), span)),
                     args: vec![Arg {
                         var: false,
-                        expr: int(id as i64, span),
+                        expr: int(REMOVED_BASE + id as i64, span),
                     }],
                 };
             }

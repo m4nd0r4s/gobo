@@ -1,0 +1,13 @@
+[package]
+name = "gobo-gate"
+description = "The L2 decision gate: Gobo against Luau (mlua) and Rhai on gameplay-shaped benchmarks"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+bevy = { workspace = true }
+bevy_gobo = { workspace = true }
+mlua = { version = "0.12", features = ["luau", "vendored"] }
+rhai = "1"
