@@ -10,9 +10,10 @@ use bevy::ecs::world::DeferredWorld;
 use bevy::prelude::*;
 use gobo::{Dispatch, Engine, Limits, Runtime};
 use gobo_core::bytecode::Program;
-use gobo_core::ecs::{BehaviourInfo, HookKind};
+use gobo_core::ecs::{BehaviourInfo, HookKind, ReloadPolicy};
 use gobo_core::schema::{FieldDesc, TypeRef, TypeTable, Value};
 use gobo_core::ty::Ty;
+use gobo_core::vm::{ScriptError, TaskHost, Wait};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
@@ -218,6 +219,17 @@ struct Hooks {
     events: Vec<(usize, u32)>,
     messages: Vec<(usize, u32)>,
     changes: Vec<ChangeRt>,
+    /// The `coro` methods.
+    coros: Vec<CoroRt>,
+}
+
+/// A `coro` method of a behaviour, as the runtime starts and reloads it.
+#[derive(Clone)]
+struct CoroRt {
+    name: String,
+    func: u32,
+    auto: bool,
+    reload: ReloadPolicy,
 }
 
 pub(crate) struct BType {
@@ -283,9 +295,16 @@ pub struct ReloadReport {
     pub removed_behaviours: Vec<(String, usize)>,
     /// How many instances ran `on reload`.
     pub reload_hooks: usize,
-    /// Coroutines: always zero until L3.
+    /// Coroutine tasks. A suspended task's frames are the bytecode of the version it started on
+    /// (nothing patches a suspended frame), so none are `kept` on the new code: `restart`
+    /// starts the new function again from the top, `abort` cancels, and `finish` leaves the
+    /// task running to its end on the old code (`tasks_finished_on_old_code`).
     pub tasks_kept: usize,
     pub tasks_restarted: usize,
+    /// `Behaviour::coro` of every task a reload cancelled (policy `abort`, or a `finish` task
+    /// whose behaviour changed layout, or whose coroutine is gone).
+    pub tasks_aborted: Vec<String>,
+    pub tasks_finished_on_old_code: usize,
     /// Why the reload was refused (the old version keeps running).
     pub rejected: Option<String>,
     pub warnings: Vec<String>,
@@ -325,8 +344,14 @@ impl ReloadReport {
             .map(|w| q(w))
             .collect::<Vec<_>>()
             .join(", ");
+        let aborted = self
+            .tasks_aborted
+            .iter()
+            .map(|w| q(w))
+            .collect::<Vec<_>>()
+            .join(", ");
         format!(
-            "( ms: {:.1}, behaviours: {}, instances: {}, systems: {},\n  fields_migrated: [{migrated}], defaults_applied: [{}],\n  renamed: [{renamed}], dropped: [{}], removed_behaviours: [{removed}],\n  reload_hooks: {},\n  tasks: ( kept: {}, restarted: {}, aborted: [], finished_on_old_code: 0 ),\n  rejected: {}, warnings: [{warnings}] )",
+            "( ms: {:.1}, behaviours: {}, instances: {}, systems: {},\n  fields_migrated: [{migrated}], defaults_applied: [{}],\n  renamed: [{renamed}], dropped: [{}], removed_behaviours: [{removed}],\n  reload_hooks: {},\n  tasks: ( kept: {}, restarted: {}, aborted: [{aborted}], finished_on_old_code: {} ),\n  rejected: {}, warnings: [{warnings}] )",
             self.ms,
             self.behaviours,
             self.instances,
@@ -336,6 +361,7 @@ impl ReloadReport {
             self.reload_hooks,
             self.tasks_kept,
             self.tasks_restarted,
+            self.tasks_finished_on_old_code,
             match &self.rejected {
                 Some(r) => format!("Some({})", q(r)),
                 None => "None".to_string(),
@@ -351,15 +377,25 @@ impl std::fmt::Display for ReloadReport {
         }
         write!(
             f,
-            "reloaded · {} behaviours · {} instances · {} systems · {} fields migrated · {} defaults · {} dropped · {:.1} ms",
+            "reloaded · {} behaviours · {} instances · {} systems · {} fields migrated · {} defaults · {} dropped",
             self.behaviours,
             self.instances,
             self.systems,
             self.fields_migrated.len() + self.renamed.len(),
             self.defaults_applied.len(),
             self.dropped.len(),
-            self.ms
-        )
+        )?;
+        let t = self.tasks_restarted + self.tasks_aborted.len() + self.tasks_finished_on_old_code;
+        if t > 0 {
+            write!(
+                f,
+                " · {} tasks restarted · {} aborted · {} finishing on old code",
+                self.tasks_restarted,
+                self.tasks_aborted.len(),
+                self.tasks_finished_on_old_code
+            )?;
+        }
+        write!(f, " · {:.1} ms", self.ms)
     }
 }
 
@@ -377,6 +413,11 @@ pub struct GoboRuntime {
     extra_modules: Vec<(&'static str, Vec<gobo::HostFnDesc>)>,
     behaviour_cids: HashMap<String, ComponentId>,
     by_component: HashMap<ComponentId, String>,
+    /// A number for each behaviour type, stable across reloads: it names the owner of a task.
+    type_ids: HashMap<String, u16>,
+    type_names: HashMap<u16, String>,
+    /// Earlier versions of the script that still have tasks finishing on their old code.
+    retired: Vec<Loaded>,
     script_comps: HashMap<String, (ComponentId, Vec<String>)>,
     pending_reloads: Vec<String>,
     pending_blobs: HashMap<(Entity, String), Vec<u64>>,
@@ -451,6 +492,9 @@ impl GoboRuntime {
             extra_modules: Vec::new(),
             behaviour_cids: HashMap::new(),
             by_component: HashMap::new(),
+            type_ids: HashMap::new(),
+            type_names: HashMap::new(),
+            retired: Vec::new(),
             script_comps: HashMap::new(),
             pending_reloads: Vec::new(),
             pending_blobs: HashMap::new(),
@@ -743,6 +787,11 @@ impl GoboRuntime {
                     w: f.w,
                 });
             }
+            if !self.type_ids.contains_key(&info.name) {
+                let id = self.type_ids.len() as u16 + 1;
+                self.type_ids.insert(info.name.clone(), id);
+                self.type_names.insert(id, info.name.clone());
+            }
             // the behaviour's own component
             if !self.behaviour_cids.contains_key(&info.name) {
                 let c = register_behaviour_component(world, &info.name);
@@ -801,6 +850,16 @@ impl GoboRuntime {
                             last_run: new_tick(),
                         });
                     }
+                }
+            }
+            for c in &info.coros {
+                if let Some(func) = prog.func_index(&c.func) {
+                    hooks.coros.push(CoroRt {
+                        name: c.name.clone(),
+                        func,
+                        auto: c.auto_start,
+                        reload: c.reload,
+                    });
                 }
             }
             btypes.push(BType {
@@ -986,6 +1045,21 @@ impl GoboRuntime {
             }
         }
         self.problems.retain(|p| p.kind == ProblemKind::Reload);
+        // live coroutine tasks: each root task of the old version restarts, finishes on the old
+        // code or is aborted, by its `@reload` policy
+        let mut rt = rt;
+        let old = self.loaded.take();
+        let earlier = std::mem::take(&mut self.retired);
+        for (mut v, forced) in old
+            .into_iter()
+            .map(|o| (o, false))
+            .chain(earlier.into_iter().map(|o| (o, true)))
+        {
+            self.reload_tasks(&mut v, &mut rt, &btypes, forced, &mut rep);
+            if !v.rt.vm().tasks().is_empty() {
+                self.retired.push(v);
+            }
+        }
         self.loaded = Some(Loaded {
             src: src.to_string(),
             rt,
@@ -1139,6 +1213,352 @@ fn migrate(old: Arena, bt: &BType, req_words: usize, rep: &mut ReloadReport) -> 
     }
 }
 
+// ---- coroutine tasks -----------------------------------------------------------------------------
+
+/// The owner of a task: the behaviour type (a number that survives reloads), the arena slot and
+/// the low 16 bits of its generation.
+pub(crate) fn owner_id(tid: u16, slot: u32, gen_: u32) -> u64 {
+    (tid as u64) << 48 | (gen_ as u64 & 0xFFFF) << 32 | slot as u64
+}
+fn decode_owner(o: u64) -> (u16, u32, u16) {
+    ((o >> 48) as u16, o as u32, (o >> 32) as u16)
+}
+
+/// Do two versions of a behaviour lay out their instance the same way (so a task of the old one
+/// can keep working on the instance)?
+fn layout_same(a: &BType, b: &BType) -> bool {
+    a.stride == b.stride
+        && a.fields.len() == b.fields.len()
+        && a.fields
+            .iter()
+            .zip(&b.fields)
+            .all(|(x, y)| x.name == y.name && x.off == y.off && x.w == y.w && x.tyref == y.tyref)
+        && a.req.len() == b.req.len()
+}
+
+/// A task as a debugger or the Studio shows it.
+#[derive(Clone, Debug)]
+pub struct TaskView {
+    pub entity: Option<Entity>,
+    pub behaviour: String,
+    /// The coroutine the task started in (`run`, or the branch of a `race`).
+    pub root: String,
+    /// Innermost first: the function and the source line of the resume point ("waiting at
+    /// line N").
+    pub stack: Vec<(String, u32)>,
+    pub waiting: String,
+    pub paused: bool,
+    /// The task is a branch of a `race` or `all`.
+    pub branch: bool,
+}
+
+/// The host side of a task pass: the instances live in the arenas.
+struct Tasks<'a> {
+    world: *mut World,
+    arenas: &'a mut HashMap<String, Arena>,
+    btypes: &'a [BType],
+    names: &'a HashMap<u16, String>,
+    problems: &'a mut Vec<Problem>,
+    src: &'a str,
+}
+
+impl Tasks<'_> {
+    /// The arena, the dense index and the type of a live, running owner.
+    fn find(&mut self, owner: u64) -> Option<(&mut Arena, usize, &BType)> {
+        let (tid, slot, gen16) = decode_owner(owner);
+        let name = self.names.get(&tid)?;
+        let arena = self.arenas.get_mut(name)?;
+        let s = arena.slots.get(slot as usize)?;
+        if !s.live || (s.gen_ & 0xFFFF) as u16 != gen16 {
+            return None;
+        }
+        let d = s.dense as usize;
+        let bt = self.btypes.iter().find(|b| &b.name == name)?;
+        Some((arena, d, bt))
+    }
+}
+
+impl TaskHost for Tasks<'_> {
+    fn enter(&mut self, owner: u64) -> Option<(*mut u64, usize)> {
+        let world = self.world;
+        let (arena, d, bt) = self.find(owner)?;
+        if arena.state[d] != State::Active {
+            return None;
+        }
+        // the required components are made current for this resume
+        // SAFETY: the world outlives the pass and nothing else touches it while a task is
+        // between `enter` and `leave`
+        gather(unsafe { &*world }, bt, arena, Some(&[d]));
+        let stride = arena.stride;
+        // SAFETY: `d` is a live dense index
+        Some((unsafe { arena.data.as_mut_ptr().add(d * stride) }, stride))
+    }
+    fn leave(&mut self, owner: u64, completed: bool) {
+        let world = self.world;
+        let Some((arena, d, bt)) = self.find(owner) else {
+            return;
+        };
+        if completed {
+            // SAFETY: as in `enter`
+            scatter(unsafe { &mut *world }, bt, arena, Some(&[d]), &[]);
+        }
+    }
+    fn trapped(&mut self, owner: u64, err: ScriptError) {
+        let src = self.src;
+        let (tid, ..) = decode_owner(owner);
+        let name = self.names.get(&tid).cloned().unwrap_or_default();
+        let Some((arena, d, _)) = self.find(owner) else {
+            return;
+        };
+        arena.set_state(d, State::Faulted);
+        let entity = arena.entities[d];
+        self.problems.push(Problem {
+            kind: ProblemKind::BehaviourFault,
+            subject: name,
+            entity: Some(entity),
+            hook: "coro".to_string(),
+            message: err.render("scripts.gobo", src).trim_end().to_string(),
+        });
+    }
+}
+
+impl GoboRuntime {
+    /// The fate of the root tasks of `old` after a reload (see [`ReloadPolicy`]).
+    fn reload_tasks(
+        &mut self,
+        old: &mut Loaded,
+        new_rt: &mut Runtime<HostCtx>,
+        new_bt: &[BType],
+        forced_finish: bool,
+        rep: &mut ReloadReport,
+    ) {
+        let roots = old.rt.vm().root_tasks();
+        for (tref, owner, func) in roots {
+            let fname = old.prog.funcs[func as usize].name.clone();
+            let cancel = |old: &mut Loaded| old.rt.vm_mut().cancel(tref);
+            let Some((bname, cname)) = fname.split_once("::") else {
+                cancel(old);
+                rep.tasks_aborted.push(fname);
+                continue;
+            };
+            let (_, slot, gen16) = decode_owner(owner);
+            let live = self.arenas.get(bname).and_then(|a| {
+                a.slots
+                    .get(slot as usize)
+                    .filter(|s| s.live && (s.gen_ & 0xFFFF) as u16 == gen16)
+                    .map(|s| (a.state[s.dense as usize], s.dense as usize))
+            });
+            let nbt = new_bt.iter().find(|b| b.name == bname);
+            let (Some((state, _)), Some(nbt)) = (live, nbt) else {
+                cancel(old); // the instance or its behaviour is gone
+                continue;
+            };
+            let new_coro = nbt.hooks.coros.iter().find(|c| c.name == cname);
+            let policy = if forced_finish {
+                ReloadPolicy::Finish
+            } else {
+                new_coro.map_or(ReloadPolicy::Abort, |c| c.reload)
+            };
+            let label = format!("{bname}::{cname}");
+            match policy {
+                ReloadPolicy::Restart => {
+                    cancel(old);
+                    if let Some(c) = new_coro
+                        && matches!(state, State::Active | State::Disabled)
+                        && new_rt.vm_mut().spawn_task(c.func, owner).is_ok()
+                    {
+                        rep.tasks_restarted += 1;
+                        if state == State::Disabled {
+                            new_rt.vm_mut().pause_owner(owner, true);
+                        }
+                    }
+                }
+                ReloadPolicy::Abort => {
+                    cancel(old);
+                    rep.tasks_aborted.push(label);
+                }
+                ReloadPolicy::Finish => {
+                    let same = old
+                        .btypes
+                        .iter()
+                        .find(|b| b.name == bname)
+                        .is_some_and(|o| layout_same(o, nbt));
+                    if same {
+                        rep.tasks_finished_on_old_code += 1;
+                    } else {
+                        cancel(old);
+                        rep.tasks_aborted
+                            .push(format!("{label} (the behaviour's fields changed)"));
+                    }
+                }
+            }
+        }
+    }
+
+    /// The owner of the instance at dense index `d` of behaviour `name`.
+    fn owner_of(&self, name: &str, arena: &Arena, d: usize) -> Option<u64> {
+        let tid = *self.type_ids.get(name)?;
+        let slot = arena.slot_of[d];
+        Some(owner_id(tid, slot, arena.slots[slot as usize].gen_))
+    }
+
+    /// Resume the coroutine tasks that are due, after the `on update` hooks: creation order,
+    /// one pass per frame (the current version first, then versions with tasks finishing).
+    fn run_task_pass(&mut self, world: &mut World, dt: f64) {
+        let GoboRuntime {
+            loaded,
+            retired,
+            arenas,
+            problems,
+            type_names,
+            ..
+        } = self;
+        let Some(ld) = loaded.as_mut() else { return };
+        if ld.rt.vm().tasks().is_empty() && retired.iter().all(|r| r.rt.vm().tasks().is_empty()) {
+            return;
+        }
+        world.increment_change_tick();
+        let this_run = world.read_change_tick();
+        let world_ptr = world as *mut World;
+        let Loaded {
+            rt, q, btypes, src, ..
+        } = ld;
+        q.this_run = this_run;
+        q.dt = dt;
+        let mut passes: Vec<(&mut Runtime<HostCtx>, &mut QState, &str)> =
+            vec![(rt, &mut **q, src.as_str())];
+        for r in retired.iter_mut() {
+            let Loaded { rt, q, src, .. } = r;
+            q.this_run = this_run;
+            q.dt = dt;
+            passes.push((rt, &mut **q, src.as_str()));
+        }
+        for (rt, q, src) in passes {
+            let mut host = Tasks {
+                world: world_ptr,
+                arenas,
+                btypes,
+                names: type_names,
+                problems,
+                src,
+            };
+            let mut ctx = HostCtx {
+                world: world_ptr,
+                q: q as *mut QState,
+            };
+            let vm = rt.vm_mut();
+            vm.begin_task_frame(dt);
+            // SAFETY: the context points at the live world and the runtime's state
+            unsafe { vm.run_tasks(&mut ctx as *mut HostCtx as *mut (), &mut host) };
+        }
+        retired.retain(|r| !r.rt.vm().tasks().is_empty());
+    }
+
+    /// Start the coroutines marked `run` of the instance at dense index `d`.
+    fn start_coros(&mut self, name: &str, d: usize) {
+        let Some(bt) = self
+            .loaded
+            .as_ref()
+            .and_then(|l| l.btypes.iter().find(|b| b.name == name))
+        else {
+            return;
+        };
+        let funcs: Vec<u32> = bt
+            .hooks
+            .coros
+            .iter()
+            .filter(|c| c.auto)
+            .map(|c| c.func)
+            .collect();
+        if funcs.is_empty() {
+            return;
+        }
+        let Some(owner) = self
+            .arenas
+            .get(name)
+            .and_then(|a| self.owner_of(name, a, d))
+        else {
+            return;
+        };
+        if let Some(l) = self.loaded.as_mut() {
+            for f in funcs {
+                let _ = l.rt.vm_mut().spawn_task(f, owner);
+            }
+        }
+    }
+
+    /// Every live coroutine task, for the debugger ("waiting at line N").
+    pub fn tasks(&self) -> Vec<TaskView> {
+        let mut out = Vec::new();
+        for ld in self.loaded.iter().chain(self.retired.iter()) {
+            for t in ld.rt.vm().task_infos() {
+                let (tid, slot, gen16) = decode_owner(t.owner);
+                let behaviour = self.type_names.get(&tid).cloned().unwrap_or_default();
+                let entity = self.arenas.get(&behaviour).and_then(|a| {
+                    a.slots
+                        .get(slot as usize)
+                        .filter(|s| s.live && (s.gen_ & 0xFFFF) as u16 == gen16)
+                        .map(|s| a.entities[s.dense as usize])
+                });
+                let stack: Vec<(String, u32)> = t
+                    .stack
+                    .iter()
+                    .map(|(f, off)| (f.clone(), gobo_syntax_line(&ld.src, *off)))
+                    .collect();
+                let root = stack.last().map(|(f, _)| f.clone()).unwrap_or_default();
+                out.push(TaskView {
+                    entity,
+                    behaviour,
+                    root,
+                    stack,
+                    waiting: match t.wait {
+                        Wait::Ready => "ready".to_string(),
+                        Wait::Time(at) => format!("until {at:.3}s"),
+                        Wait::Frame(f) => format!("until frame {f}"),
+                        Wait::Join { race, pending } => format!(
+                            "{} of {pending} branches",
+                            if race { "first" } else { "all" }
+                        ),
+                    },
+                    paused: t.paused,
+                    branch: t.parent.is_some(),
+                });
+            }
+        }
+        out
+    }
+
+    /// Cancel the tasks of the instance that was removed (all versions of the script).
+    fn cancel_tasks_of(&mut self, name: &str, h: Handle) {
+        let Some(&tid) = self.type_ids.get(name) else {
+            return;
+        };
+        let owner = owner_id(tid, h.slot, h.gen_);
+        if let Some(l) = self.loaded.as_mut() {
+            l.rt.vm_mut().cancel_owner(owner);
+        }
+        for r in self.retired.iter_mut() {
+            r.rt.vm_mut().cancel_owner(owner);
+        }
+    }
+
+    /// Freeze or release the tasks of an instance (disable and enable).
+    fn pause_tasks_of(&mut self, owner: u64, paused: bool) {
+        if let Some(l) = self.loaded.as_mut() {
+            l.rt.vm_mut().pause_owner(owner, paused);
+        }
+        for r in self.retired.iter_mut() {
+            r.rt.vm_mut().pause_owner(owner, paused);
+        }
+    }
+}
+
+/// The 1-based line of a byte offset.
+fn gobo_syntax_line(src: &str, off: u32) -> u32 {
+    let end = (off as usize).min(src.len());
+    src[..end].matches('\n').count() as u32 + 1
+}
+
 // ---- the behaviour component's hooks ------------------------------------------------------------
 
 fn on_add(mut world: DeferredWorld, ctx: HookContext) {
@@ -1219,6 +1639,7 @@ impl GoboRuntime {
         let Some(name) = self.by_component.get(&cid).cloned() else {
             return;
         };
+        self.cancel_tasks_of(&name, h);
         let Some(arena) = self.arenas.get_mut(&name) else {
             return;
         };
@@ -1573,6 +1994,9 @@ impl GoboRuntime {
     /// enable/disable toggles.
     fn run_starts(&mut self, world: &mut World) {
         let n = self.loaded.as_ref().map_or(0, |l| l.btypes.len());
+        // coroutine `run`s to start once `on start` has run, and tasks to freeze or release
+        let mut to_start: Vec<(String, usize)> = Vec::new();
+        let mut pauses: Vec<(u64, bool)> = Vec::new();
         for bi in 0..n {
             let name = self.loaded.as_ref().unwrap().btypes[bi].name.clone();
             let toggles: Vec<(u32, bool)> = {
@@ -1631,7 +2055,15 @@ impl GoboRuntime {
                 }
                 if arena.state[d] != State::Faulted {
                     arena.set_state(d, to);
+                    if let Some(&tid) = self.type_ids.get(&name) {
+                        let gen_ = arena.slots[slot as usize].gen_;
+                        // disabled: the tasks are paused with their timers frozen
+                        pauses.push((owner_id(tid, slot, gen_), !on));
+                    }
                 }
+            }
+            for (o, p) in std::mem::take(&mut pauses) {
+                self.pause_tasks_of(o, p);
             }
             let GoboRuntime {
                 loaded,
@@ -1671,8 +2103,12 @@ impl GoboRuntime {
             for &i in &idxs {
                 if arena.state[i] == State::Pending {
                     arena.set_state(i, State::Active);
+                    to_start.push((name.clone(), i));
                 }
             }
+        }
+        for (name, d) in to_start {
+            self.start_coros(&name, d);
         }
     }
 
@@ -1867,6 +2303,8 @@ impl GoboRuntime {
         for bi in 0..n {
             self.run_hook_all(world, bi, |h| h.update, &[dt.to_bits()]);
         }
+        // due coroutine tasks, after every `on update`, in creation order
+        self.run_task_pass(world, dt);
         self.deliver(world);
     }
 
@@ -1961,6 +2399,11 @@ impl GoboRuntime {
 impl GoboRuntime {
     pub(crate) fn behaviour_cid(&self, name: &str) -> Option<ComponentId> {
         self.behaviour_cids.get(name).copied()
+    }
+
+    /// The Bevy component a behaviour type is stored as (to remove it from an entity).
+    pub fn behaviour_component_id(&self, name: &str) -> Option<ComponentId> {
+        self.behaviour_cid(name)
     }
 
     /// Send the script event `name` to `target` from Rust (`on event(e: Name)` handlers run at the
@@ -2101,6 +2544,8 @@ impl GoboRuntime {
         a.set_state(d, State::Active);
         self.problems
             .retain(|p| !(p.entity == Some(e) && p.subject == name));
+        // a fault ended the behaviour's tasks: its `run` starts again
+        self.start_coros(name, d);
         true
     }
 

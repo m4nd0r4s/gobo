@@ -359,13 +359,13 @@ fn the_host_cannot_call_a_coroutine_as_a_function() {
 }
 
 #[test]
-fn yield_frame_returns_the_frames_dt() {
+fn next_frame_returns_the_frames_dt() {
     let src = r#"
 coro fn t() {
     var total = 0.0
     var n = 0
     while n < 4 {
-        total += yield_frame()
+        total += next_frame()
         n += 1
     }
     mark((total * 100.0) as int)

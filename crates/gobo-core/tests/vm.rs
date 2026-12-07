@@ -439,7 +439,7 @@ fn script_error_has_backtrace_and_source_locations() {
 fn bad_calls_are_errors_not_panics() {
     let mut vm = vm_for(FIB, &[], Limits::default());
     let mut ret = [0u64];
-    assert!(unsafe { vm.call(std::ptr::null_mut(), 9, &[1], &mut ret) }.is_err());
+    assert!(unsafe { vm.call(std::ptr::null_mut(), 99_999, &[1], &mut ret) }.is_err());
     assert!(unsafe { vm.call(std::ptr::null_mut(), 0, &[], &mut ret) }.is_err());
 }
 

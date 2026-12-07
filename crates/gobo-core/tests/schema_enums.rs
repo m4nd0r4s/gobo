@@ -97,7 +97,12 @@ fn the_table_lists_enums_with_variants_docs_and_was() {
     assert!(ron.contains("name: \"Stuck\""), "{ron}");
     assert!(ron.contains("was: Some(\"Jammed\")"), "{ron}");
     let json = t.to_json();
-    assert!(json.contains("\"enums\":[{\"name\":\"Mode\""), "{json}");
+    // the prelude's `Ease` is listed too: a behaviour can export it (the Studio shows a dropdown)
+    assert!(
+        json.contains("{\"name\":\"Mode\",\"doc\":\"How the door reacts.\""),
+        "{json}"
+    );
+    assert!(json.contains("{\"name\":\"Ease\""), "{json}");
     assert!(json.contains("{\"enum\":\"Mode\"}"), "{json}");
 }
 

@@ -13,6 +13,7 @@ pub mod exhaust;
 pub mod hir;
 pub mod repl;
 pub mod schema;
+pub mod sugar;
 pub mod testing;
 pub mod ty;
 pub mod verify;
@@ -94,6 +95,54 @@ fn clamp(x: float, lo: float, hi: float) -> float { min(max(x, lo), hi) }
 fn lerp(a: float, b: float, t: float) -> float { a + (b - a) * t }
 fn approach(current: float, target: float, step: float) -> float {
     if current < target { min(current + step, target) } else { max(current - step, target) }
+}
+/// Easing curves for `tween` and `animate`, from 0 to 1 over `k` in 0..1 (`ease::in_out_cubic` is
+/// the variant `Ease::InOutCubic`).
+enum Ease { Linear, InQuad, OutQuad, InOutQuad, InCubic, OutCubic, InOutCubic, OutBack, OutBounce, Smooth }
+fn ease_out_bounce(k: float) -> float {
+    if k < 0.36363636363636365 {
+        7.5625 * k * k
+    } else if k < 0.7272727272727273 {
+        let u = k - 0.5454545454545454
+        7.5625 * u * u + 0.75
+    } else if k < 0.9090909090909091 {
+        let u = k - 0.8181818181818182
+        7.5625 * u * u + 0.9375
+    } else {
+        let u = k - 0.9545454545454546
+        7.5625 * u * u + 0.984375
+    }
+}
+/// The eased value of `k` (clamped to 0..1) under `e`.
+fn ease_apply(e: Ease, k0: float) -> float {
+    let k = clamp(k0, 0.0, 1.0)
+    let u = 1.0 - k
+    match e {
+        Ease::Linear => k,
+        Ease::InQuad => k * k,
+        Ease::OutQuad => 1.0 - u * u,
+        Ease::InOutQuad => if k < 0.5 { 2.0 * k * k } else { 1.0 - 2.0 * u * u },
+        Ease::InCubic => k * k * k,
+        Ease::OutCubic => 1.0 - u * u * u,
+        Ease::InOutCubic => if k < 0.5 { 4.0 * k * k * k } else { 1.0 - 4.0 * u * u * u },
+        Ease::OutBack => 1.0 + 2.70158 * (k - 1.0) * (k - 1.0) * (k - 1.0) + 1.70158 * (k - 1.0) * (k - 1.0),
+        Ease::OutBounce => ease_out_bounce(k),
+        Ease::Smooth => k * k * (3.0 - 2.0 * k),
+    }
+}
+/// Wait until `pred()` holds, checking once per frame. (Written with a closure literal,
+/// `wait_until(|| cond)` is rewritten into a loop that reads the live `self`.)
+coro fn wait_until(pred: fn() -> bool) {
+    while not pred() { yield_frame() }
+}
+/// For `secs` seconds call `f(k)` once per frame with the eased progress, ending on exactly 1.
+coro fn animate(secs: float, e: Ease, f: fn(float)) {
+    var t = 0.0
+    while t < secs {
+        t = min(t + next_frame(), secs)
+        f(ease_apply(e, t / secs))
+    }
+    if secs <= 0.0 { f(1.0) }
 }
 fn radians(deg: float) -> float { deg * 0.017453292519943295 }
 fn degrees(rad: float) -> float { rad * 57.29577951308232 }
@@ -273,7 +322,9 @@ pub fn check_source_with(
         module.items.extend(ip.module.items);
         module.items.extend(user);
     }
-    // behaviours, components, systems and queries become structs, impls and functions
+    // the coroutine sugar (`wait_until(|| ..)`, `tween`, `ease::name`), then behaviours,
+    // components, systems and queries become structs, impls and functions
+    sugar::apply(&mut module, prelude_items);
     let ds = ecs::desugar(module, prelude_items);
     if ds
         .diags

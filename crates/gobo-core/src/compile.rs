@@ -1973,7 +1973,7 @@ impl<'a> FnCompiler<'a> {
                 let w = self.width(ret);
                 self.alloc(w)
             });
-            self.intrinsic(*i, args, dst);
+            self.intrinsic(*i, args, dst, self.width(ret));
             return dst;
         }
         let (argw, retw, rc_params, ret_rc, _host) = match callee {
@@ -2253,12 +2253,12 @@ impl<'a> FnCompiler<'a> {
         a
     }
 
-    fn intrinsic(&mut self, i: Intrinsic, args: &[HArg], dst: u8) {
+    fn intrinsic(&mut self, i: Intrinsic, args: &[HArg], dst: u8, ret_w: u16) {
         let mark = self.next;
         match i {
             Intrinsic::Wait | Intrinsic::WaitFrames | Intrinsic::YieldFrame => {
                 // `a` receives the frame's `dt` when the task resumes: a register of its own
-                let res = if i == Intrinsic::YieldFrame {
+                let res = if i == Intrinsic::YieldFrame && ret_w == 1 {
                     dst
                 } else {
                     self.alloc(1)

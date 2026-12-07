@@ -106,6 +106,39 @@ pub struct HookInfo {
     pub of: Option<String>,
 }
 
+/// What a reload does with a live task of a coroutine (`@reload(restart | finish | abort)`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReloadPolicy {
+    /// At the next safe point discard the frames and start the new function again (the
+    /// behaviour's fields are kept, locals are lost). The default of `coro run()`.
+    Restart,
+    /// Run to completion on the code the task started with. The default of every other coroutine.
+    Finish,
+    /// Cancel the task.
+    Abort,
+}
+
+impl ReloadPolicy {
+    pub fn name(self) -> &'static str {
+        match self {
+            ReloadPolicy::Restart => "restart",
+            ReloadPolicy::Finish => "finish",
+            ReloadPolicy::Abort => "abort",
+        }
+    }
+}
+
+/// A `coro` method of a behaviour.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CoroInfo {
+    pub name: String,
+    /// The function in the program (`Guard::run`).
+    pub func: String,
+    /// `coro run()`: started by the runtime after `on start` and owned by the behaviour.
+    pub auto_start: bool,
+    pub reload: ReloadPolicy,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct BehaviourInfo {
     pub name: String,
@@ -113,6 +146,8 @@ pub struct BehaviourInfo {
     /// [`snake_case`].
     pub requires: Vec<String>,
     pub hooks: Vec<HookInfo>,
+    /// The `coro` methods.
+    pub coros: Vec<CoroInfo>,
     /// `@before(Other)` / `@after(Other)`: the order of this type's hooks among the others.
     pub before: Vec<String>,
     pub after: Vec<String>,
@@ -315,6 +350,9 @@ struct Subst {
     /// `Some(requires_transform)` inside a behaviour: `self.entity.pos` is rewritten.
     entity_props: Option<bool>,
     errors: Vec<Diagnostic>,
+    /// The behaviour's methods (those with a `self`, and every `coro`): a bare call `chase(p)`
+    /// inside the behaviour means `self.chase(p)`.
+    methods: HashSet<String>,
 }
 
 fn pat_names(p: &Pat, out: &mut HashSet<String>) {
@@ -397,9 +435,16 @@ impl Subst {
                 self.expr(rhs);
             }
             ExprKind::Call { callee, args } => {
-                // a function name is never a field
-                if !matches!(callee.kind, ExprKind::Path(_)) {
-                    self.expr(callee);
+                // a function name is never a field; a method of the behaviour is called on `self`
+                match &callee.kind {
+                    ExprKind::Path(n)
+                        if !n.contains("::") && !self.bound(n) && self.methods.contains(n) =>
+                    {
+                        let (n, cspan) = (n.clone(), callee.span);
+                        **callee = field(path("self", cspan), &n, cspan);
+                    }
+                    ExprKind::Path(_) => {}
+                    _ => self.expr(callee),
                 }
                 for a in args {
                     self.expr(&mut a.expr);
@@ -795,11 +840,19 @@ impl Pass {
                 field(path("self", f.name.span), &f.name.name, f.name.span),
             );
         }
+        // the methods a bare call may name: functions taking `self`, and every `coro`
+        let method_names: HashSet<String> = b
+            .fns
+            .iter()
+            .filter(|f| f.coro || f.params.iter().any(|p| p.name.name == "self"))
+            .map(|f| f.name.name.clone())
+            .collect();
         let new_subst = |map: &HashMap<String, Expr>| Subst {
             map: map.clone(),
             scopes: Vec::new(),
             entity_props: Some(has_transform),
             errors: Vec::new(),
+            methods: method_names.clone(),
         };
         let mut methods: Vec<FnDecl> = Vec::new();
         let mut hooks: Vec<HookInfo> = Vec::new();
@@ -980,8 +1033,23 @@ impl Pass {
                 of,
             });
         }
+        let mut coros: Vec<CoroInfo> = Vec::new();
         for f in &b.fns {
             let mut f = f.clone();
+            if f.coro && !f.params.iter().any(|p| p.name.name == "self") {
+                // a coroutine of a behaviour is a method: `self` is implicit
+                f.params.insert(
+                    0,
+                    Param {
+                        var: true,
+                        name: ident("self", f.name.span),
+                        ty: TypeExpr {
+                            kind: TypeKind::Infer,
+                            span: f.name.span,
+                        },
+                    },
+                );
+            }
             if f.params.iter().any(|p| p.name.name == "self") {
                 let mut sub = new_subst(&map);
                 sub.push(f.params.iter().map(|p| p.name.name.clone()));
@@ -990,6 +1058,44 @@ impl Pass {
             }
             self.in_system = false;
             self.rewrite_block(&mut f.body);
+            if f.coro {
+                let auto = f.name.name == "run";
+                if auto && (f.params.len() != 1 || f.ret.is_some()) {
+                    self.err(
+                        "E0227",
+                        "`coro run()` takes no parameters and returns nothing",
+                        f.name.span,
+                        "it is started by the runtime after `on start`; give other coroutines their arguments by calling them",
+                    );
+                }
+                let mut reload = if auto {
+                    ReloadPolicy::Restart
+                } else {
+                    ReloadPolicy::Finish
+                };
+                for a in &f.attrs {
+                    if a.name.name == "reload" {
+                        match attr_path_args(a).first().map(String::as_str) {
+                            Some("restart") => reload = ReloadPolicy::Restart,
+                            Some("finish") => reload = ReloadPolicy::Finish,
+                            Some("abort") => reload = ReloadPolicy::Abort,
+                            _ => self.err(
+                                "E0227",
+                                "`@reload` takes `restart`, `finish` or `abort`",
+                                a.span,
+                                "restart: begin again from the top with the new code; finish: run to the end on the old code; abort: cancel it",
+                            ),
+                        }
+                    }
+                }
+                coros.push(CoroInfo {
+                    name: f.name.name.clone(),
+                    func: format!("{name}::{}", f.name.name),
+                    auto_start: auto,
+                    reload,
+                });
+                f.attrs.retain(|a| a.name.name != "reload");
+            }
             methods.push(f);
         }
         out.push(Item::Impl(ImplDecl {
@@ -1011,6 +1117,7 @@ impl Pass {
             name,
             requires,
             hooks,
+            coros,
             before,
             after,
             doc: b.doc.clone(),
@@ -1553,6 +1660,7 @@ impl Pass {
             scopes: Vec::new(),
             entity_props: None,
             errors: Vec::new(),
+            methods: HashSet::new(),
         };
         let mut body = body;
         sub.block(&mut body);

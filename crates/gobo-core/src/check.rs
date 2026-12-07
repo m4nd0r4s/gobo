@@ -3655,7 +3655,8 @@ impl Checker<'_> {
             "length" => (&[Ty::Vec3], Ty::Float, Intrinsic::Length),
             "wait" => (&[Ty::Float], Ty::Unit, Intrinsic::Wait),
             "wait_frames" => (&[Ty::Int], Ty::Unit, Intrinsic::WaitFrames),
-            "yield_frame" => (&[], Ty::Float, Intrinsic::YieldFrame),
+            "yield_frame" => (&[], Ty::Unit, Intrinsic::YieldFrame),
+            "next_frame" => (&[], Ty::Float, Intrinsic::YieldFrame),
             _ => {
                 if let Some(v) = self.host_bare.get(name)
                     && v.len() > 1
@@ -3702,6 +3703,7 @@ impl Checker<'_> {
                             "wait",
                             "wait_frames",
                             "yield_frame",
+                            "next_frame",
                         ]
                         .map(String::from),
                     )

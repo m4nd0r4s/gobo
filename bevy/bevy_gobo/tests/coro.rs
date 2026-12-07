@@ -1,0 +1,367 @@
+//! L3: coroutines in a Bevy app: `coro run()`, ownership (remove cancels, disable pauses), the
+//! order of the stage, `race`/`all` on the live instance, `@reload` policies, traps and the task
+//! view of the debugger. All headless, with a fixed `dt` of 1/64 s (exact in binary, so a wait
+//! of 0.5 s is exactly 32 frames).
+use bevy::prelude::*;
+use bevy_gobo::*;
+use gobo_core::schema::Value;
+
+fn app() -> App {
+    let mut app = App::new();
+    app.add_plugins(GoboPlugin);
+    app.world_mut().resource_mut::<GoboRuntime>().dt_override = Some(1.0 / 64.0);
+    app
+}
+fn load(app: &mut App, src: &str) -> ReloadReport {
+    let r = app.world_mut().gobo_load(src);
+    assert!(r.rejected.is_none(), "{}", r.rejected.unwrap_or_default());
+    r
+}
+fn frames(app: &mut App, n: usize) {
+    for _ in 0..n {
+        app.update();
+    }
+}
+fn var(app: &App, e: Entity, b: &str, f: &str) -> Value {
+    app.world()
+        .behaviour_value(e, b)
+        .unwrap_or_else(|| panic!("no {b}"))
+        .field(f)
+        .unwrap_or_else(|| panic!("no field {f}"))
+        .clone()
+}
+fn int(app: &App, e: Entity, b: &str, f: &str) -> i64 {
+    var(app, e, b, f).as_i64().unwrap()
+}
+fn spawn(app: &mut App, b: &str) -> Entity {
+    let w = app.world_mut();
+    let e = w.spawn(Transform::default()).id();
+    w.add_behaviour(e, b, None).unwrap();
+    e
+}
+
+const METRONOME: &str = r#"
+message Beat { n: int }
+behaviour Metronome {
+    var n: int = 0
+    coro run() {
+        loop {
+            wait(0.5)
+            n += 1
+            send(Beat { n: n })
+        }
+    }
+}
+"#;
+
+#[test]
+fn a_run_coroutine_starts_after_start_and_waits_in_game_time() {
+    let mut app = app();
+    load(&mut app, METRONOME);
+    let e = spawn(&mut app, "Metronome");
+    // frame 1: `on start`, then `run` begins and waits 0.5 s (32 frames at 1/64 s)
+    frames(&mut app, 31);
+    assert_eq!(int(&app, e, "Metronome", "n"), 0);
+    frames(&mut app, 1);
+    assert_eq!(int(&app, e, "Metronome", "n"), 1);
+    frames(&mut app, 32);
+    assert_eq!(int(&app, e, "Metronome", "n"), 2);
+    frames(&mut app, 32 * 3);
+    assert_eq!(int(&app, e, "Metronome", "n"), 5);
+}
+
+#[test]
+fn tasks_resume_after_every_update_hook_so_they_see_this_frames_state() {
+    let src = r#"
+behaviour Probe {
+    var tick: int = 0
+    var seen: int = 0
+    var late: int = 0
+    on update(dt: float) { tick += 1 }
+    coro run() {
+        loop {
+            yield_frame()
+            seen = tick
+            late += 1
+        }
+    }
+}
+"#;
+    let mut app = app();
+    load(&mut app, src);
+    let e = spawn(&mut app, "Probe");
+    frames(&mut app, 5);
+    // frame 1 starts the task, which suspends; from frame 2 it resumes each frame, after
+    // `on update` has already run for that frame
+    assert_eq!(int(&app, e, "Probe", "tick"), 5);
+    assert_eq!(int(&app, e, "Probe", "seen"), 5);
+    assert_eq!(int(&app, e, "Probe", "late"), 4);
+}
+
+#[test]
+fn removal_cancels_and_disable_pauses_with_the_time_left() {
+    let mut app = app();
+    load(&mut app, METRONOME);
+    let e = spawn(&mut app, "Metronome");
+    frames(&mut app, 16); // half way to the first beat
+    app.world_mut().set_behaviour_enabled(e, "Metronome", false);
+    frames(&mut app, 200); // disabled: no beats, no time passes for the task
+    assert_eq!(int(&app, e, "Metronome", "n"), 0);
+    let tasks = app.world().resource::<GoboRuntime>().tasks();
+    assert_eq!(tasks.len(), 1);
+    assert!(tasks[0].paused);
+    app.world_mut().set_behaviour_enabled(e, "Metronome", true);
+    frames(&mut app, 15);
+    assert_eq!(int(&app, e, "Metronome", "n"), 0, "16 frames were left");
+    frames(&mut app, 2);
+    assert_eq!(int(&app, e, "Metronome", "n"), 1);
+    // removing the behaviour ends its tasks
+    let cid = app
+        .world()
+        .resource::<GoboRuntime>()
+        .behaviour_component_id("Metronome")
+        .unwrap();
+    app.world_mut().entity_mut(e).remove_by_id(cid);
+    frames(&mut app, 2);
+    assert!(app.world().resource::<GoboRuntime>().tasks().is_empty());
+    // despawning does too
+    let e2 = spawn(&mut app, "Metronome");
+    frames(&mut app, 3);
+    assert_eq!(app.world().resource::<GoboRuntime>().tasks().len(), 1);
+    app.world_mut().despawn(e2);
+    frames(&mut app, 2);
+    assert!(app.world().resource::<GoboRuntime>().tasks().is_empty());
+}
+
+#[test]
+fn a_wait_inside_a_hook_does_not_compile() {
+    let mut app = app();
+    let r = app
+        .world_mut()
+        .gobo_load("behaviour B { var n: int = 0\n on update(dt: float) { wait(1.0)\n n += 1 } }");
+    let why = r.rejected.expect("rejected");
+    assert!(
+        why.contains("E0230") && why.contains("`on update` cannot wait"),
+        "{why}"
+    );
+    assert!(why.contains("coro run()"), "{why}");
+    // calling a coroutine from a hook is the same mistake
+    let r = app.world_mut().gobo_load(
+        "behaviour B { var n: int = 0\n on start() { pause() }\n coro pause() { wait(1.0) } }",
+    );
+    let why = r.rejected.expect("rejected");
+    assert!(
+        why.contains("`on start` cannot wait") && why.contains("`pause` can suspend"),
+        "{why}"
+    );
+}
+
+#[test]
+fn race_and_all_run_on_the_live_instance() {
+    // the branches read and write the behaviour's own state while hooks change it too
+    let src = r#"
+behaviour Guard {
+    var alarm: bool = false
+    var step: int = 0
+    var result: int = 0
+    on update(dt: float) {
+        step += 1
+        if step == 20 { alarm = true }
+    }
+    coro run() {
+        race {
+            { wait(10.0); result = 1 }
+            { wait_until(|| alarm); result = 2 }
+        }
+        all {
+            { wait(0.25); result += 10 }
+            { wait(0.5); result += 100 }
+        }
+        result += 1000
+    }
+}
+"#;
+    let mut app = app();
+    load(&mut app, src);
+    let e = spawn(&mut app, "Guard");
+    frames(&mut app, 21);
+    // the alarm (step 20) won the race: the 10 s branch was cancelled
+    assert_eq!(int(&app, e, "Guard", "result"), 2);
+    frames(&mut app, 40);
+    assert_eq!(int(&app, e, "Guard", "result"), 2 + 10 + 100 + 1000);
+    assert_eq!(app.world().resource::<GoboRuntime>().tasks().len(), 0);
+}
+
+#[test]
+fn a_trap_in_a_coroutine_faults_only_its_behaviour() {
+    let src = r#"
+behaviour Bad {
+    var after: int = 0
+    coro run() {
+        wait(0.25)
+        let xs: [int] = []
+        after = xs[2]
+    }
+}
+behaviour Good {
+    var n: int = 0
+    coro run() { loop { wait(0.25); n += 1 } }
+}
+"#;
+    let mut app = app();
+    load(&mut app, src);
+    let (bad, good) = (spawn(&mut app, "Bad"), spawn(&mut app, "Good"));
+    frames(&mut app, 40);
+    assert_eq!(
+        app.world().resource::<GoboRuntime>().state_of(bad, "Bad"),
+        Some(State::Faulted)
+    );
+    assert_eq!(
+        app.world().resource::<GoboRuntime>().state_of(good, "Good"),
+        Some(State::Active)
+    );
+    assert!(int(&app, good, "Good", "n") >= 2);
+    let p = app.world().gobo_problems();
+    assert_eq!(p.len(), 1, "{p:?}");
+    assert_eq!((p[0].subject.as_str(), p[0].hook.as_str()), ("Bad", "coro"));
+    assert!(p[0].message.contains("index"), "{}", p[0].message);
+}
+
+#[test]
+fn the_debugger_sees_where_every_task_waits() {
+    let src = "behaviour Guard {\n    var n: int = 0\n    coro run() {\n        patrol()\n    }\n    coro patrol() {\n        loop {\n            wait(1.0)\n            n += 1\n        }\n    }\n}\n";
+    let mut app = app();
+    load(&mut app, src);
+    let e = spawn(&mut app, "Guard");
+    frames(&mut app, 3);
+    let t = app.world().resource::<GoboRuntime>().tasks();
+    assert_eq!(t.len(), 1);
+    assert_eq!(t[0].entity, Some(e));
+    assert_eq!(t[0].behaviour, "Guard");
+    // innermost first: `patrol` waits at line 8, called from `run` at line 4
+    assert_eq!(t[0].stack[0], ("Guard::patrol".to_string(), 8));
+    assert_eq!(t[0].stack[1], ("Guard::run".to_string(), 4));
+    assert!(t[0].waiting.starts_with("until"), "{}", t[0].waiting);
+}
+
+const SPIN_V1: &str = r#"
+behaviour Spin {
+    var turns: int = 0
+    var code: int = 1
+    coro run() {
+        loop { wait(0.5); turns += 1; code = 1 }
+    }
+}
+behaviour Cutscene {
+    var beat: int = 0
+    @reload(finish)
+    coro run() {
+        wait(1.0); beat = 1
+        wait(1.0); beat = 2
+        wait(1.0); beat = 3
+    }
+}
+behaviour Fragile {
+    var n: int = 0
+    @reload(abort)
+    coro run() { loop { wait(0.5); n += 1 } }
+}
+"#;
+
+#[test]
+fn reload_policies_restart_finish_and_abort_and_the_report_says_so() {
+    let mut app = app();
+    load(&mut app, SPIN_V1);
+    let (spin, scene, frag) = (
+        spawn(&mut app, "Spin"),
+        spawn(&mut app, "Cutscene"),
+        spawn(&mut app, "Fragile"),
+    );
+    frames(&mut app, 48); // 0.75 s: Spin has turned once; the cutscene is in its first wait
+    assert_eq!(int(&app, spin, "Spin", "turns"), 1);
+    // the edit changes how long Spin waits, shortens the cutscene's first beat
+    let v2 = SPIN_V1
+        .replace(
+            "loop { wait(0.5); turns += 1; code = 1 }",
+            "loop { wait(0.25); turns += 100; code = 2 }",
+        )
+        .replace("wait(1.0); beat = 1", "wait(0.25); beat = 11");
+    let rep = load(&mut app, &v2);
+    assert_eq!(rep.tasks_restarted, 1, "{rep}");
+    assert_eq!(rep.tasks_aborted, vec!["Fragile::run".to_string()], "{rep}");
+    assert_eq!(rep.tasks_finished_on_old_code, 1, "{rep}");
+    assert!(
+        rep.to_ron().contains(
+            "tasks: ( kept: 0, restarted: 1, aborted: [\"Fragile::run\"], finished_on_old_code: 1 )"
+        ),
+        "{}",
+        rep.to_ron()
+    );
+    assert!(rep.to_string().contains("1 tasks restarted"), "{rep}");
+    frames(&mut app, 20); // 0.31 s
+    // `restart`: the new code runs from the top (new wait, new body); the state `turns` is kept
+    assert_eq!(int(&app, spin, "Spin", "turns"), 101);
+    assert_eq!(int(&app, spin, "Spin", "code"), 2);
+    // `finish`: the cutscene keeps its old code: its first wait ends at 1.0 s with `beat = 1`
+    frames(&mut app, 64);
+    assert_eq!(
+        int(&app, scene, "Cutscene", "beat"),
+        2,
+        "the old code's beats, not beat = 11"
+    );
+    // `abort`: the fragile loop stopped
+    assert_eq!(int(&app, frag, "Fragile", "n"), 1);
+    frames(&mut app, 200);
+    assert_eq!(int(&app, frag, "Fragile", "n"), 1);
+    assert_eq!(int(&app, scene, "Cutscene", "beat"), 3);
+    let live = app.world().resource::<GoboRuntime>().tasks();
+    assert_eq!(live.iter().filter(|t| t.behaviour == "Cutscene").count(), 0);
+}
+
+#[test]
+fn finish_is_aborted_when_the_behaviour_changes_shape() {
+    let mut app = app();
+    load(&mut app, SPIN_V1);
+    let scene = spawn(&mut app, "Cutscene");
+    frames(&mut app, 10);
+    let v2 = SPIN_V1.replace(
+        "var beat: int = 0",
+        "var beat: int = 0\n    var extra: int = 5",
+    );
+    let rep = load(&mut app, &v2);
+    assert_eq!(rep.tasks_aborted.len(), 1, "{rep}");
+    assert!(rep.tasks_aborted[0].contains("fields changed"), "{rep}");
+    frames(&mut app, 300);
+    assert_eq!(int(&app, scene, "Cutscene", "beat"), 0);
+}
+
+#[test]
+fn tween_moves_a_place_and_lands_exactly() {
+    let src = r#"
+behaviour Slider requires Transform {
+    var width: float = 1.0
+    var done: bool = false
+    coro run() {
+        tween(width, 5.0, 1.0, ease::linear)
+        tween(self.entity.pos, Vec3(4.0, 0.0, 0.0), 0.5, ease::in_out_cubic)
+        done = true
+    }
+}
+"#;
+    let mut app = app();
+    load(&mut app, src);
+    let e = spawn(&mut app, "Slider");
+    frames(&mut app, 32);
+    let w = var(&app, e, "Slider", "width").as_f64().unwrap();
+    assert!(
+        (w - 3.0).abs() < 0.1,
+        "about half way after half a second: {w}"
+    );
+    frames(&mut app, 100);
+    assert_eq!(var(&app, e, "Slider", "width").as_f64(), Some(5.0));
+    assert_eq!(
+        app.world().get::<Transform>(e).unwrap().translation,
+        Vec3::new(4.0, 0.0, 0.0)
+    );
+    assert_eq!(var(&app, e, "Slider", "done"), Value::Bool(true));
+}
