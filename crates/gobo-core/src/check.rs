@@ -667,10 +667,15 @@ impl Checker<'_> {
                 continue;
             }
             let idx = self.host.len() + self.host_extra.len();
-            self.host_bare
-                .entry(f.name.name.clone())
-                .or_default()
-                .push(idx);
+            // the `log` module is reached as `log::info` (or by `use log::info`), never by a bare
+            // `info`: `warn` and `error` are the prelude's, and `debug` or `trace` are names a script
+            // is free to use
+            if module != "log" || crate::log::builtin_kind(&qualified).is_none() {
+                self.host_bare
+                    .entry(f.name.name.clone())
+                    .or_default()
+                    .push(idx);
+            }
             self.host_extra.push(HostSig {
                 name: qualified,
                 params,

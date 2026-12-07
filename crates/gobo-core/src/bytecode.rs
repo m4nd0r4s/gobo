@@ -64,6 +64,9 @@ ops! {
     // the task resumes); `Spawn a` moves the closure in rc register `a` into the list of child
     // tasks the next join starts
     Suspend, Spawn,
+    // logging: `LogGate a sbx` jumps `sbx` when level `a` is below the VM's minimum; `Log a b` hands
+    // the string in rc register `a` to the sink as kind `b` (a level, or `log::KIND_PRINT`)
+    LogGate, Log,
 }
 
 /// What a `Suspend` waits for (its `c` operand).

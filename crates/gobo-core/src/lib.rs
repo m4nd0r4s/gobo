@@ -13,6 +13,7 @@ pub mod disasm;
 pub mod ecs;
 pub mod exhaust;
 pub mod hir;
+pub mod log;
 pub mod repl;
 pub mod schema;
 pub mod sugar;
@@ -259,6 +260,35 @@ pub(crate) fn with_prelude(user: &gobo_syntax::ast::Module) -> (gobo_syntax::ast
     (gobo_syntax::ast::Module { items }, n)
 }
 
+/// The items of [`log::BUILTIN_INTERFACE`] (`print`, `module log`), followed by a marker that puts
+/// the host interface's own bare functions back in no module. They come before the host's items.
+pub(crate) fn builtin_interface_items() -> Vec<gobo_syntax::ast::Item> {
+    static ITEMS: std::sync::OnceLock<Vec<gobo_syntax::ast::Item>> = std::sync::OnceLock::new();
+    ITEMS
+        .get_or_init(|| {
+            let parsed = gobo_syntax::parse_interface(log::BUILTIN_INTERFACE);
+            assert!(
+                parsed.diagnostics.is_empty(),
+                "the builtin interface must parse cleanly: {:?}",
+                parsed.diagnostics
+            );
+            let mut items = parsed.module.items;
+            items.push(gobo_syntax::ast::Item::Module(gobo_syntax::ast::Ident {
+                name: String::new(),
+                span: Default::default(),
+            }));
+            items
+        })
+        .clone()
+}
+
+/// The builtins (`print`, `module log`) as a module, for the language server's index.
+pub fn builtin_interface() -> gobo_syntax::ast::Module {
+    gobo_syntax::ast::Module {
+        items: builtin_interface_items(),
+    }
+}
+
 pub(crate) fn parse_errors(parsed: &gobo_syntax::Parsed) -> bool {
     parsed
         .diagnostics
@@ -337,17 +367,18 @@ pub fn check_source_assets(
         return Err(parsed.diagnostics);
     }
     let (mut module, prelude_items) = with_prelude(&parsed.module);
-    let mut interface_items = 0;
+    let mut iface = builtin_interface_items();
     if let Some(i) = interface {
         let ip = gobo_syntax::parse_interface(i);
         if parse_errors(&ip) {
             return Err(ip.diagnostics);
         }
-        interface_items = ip.module.items.len();
-        let user: Vec<_> = module.items.split_off(prelude_items);
-        module.items.extend(ip.module.items);
-        module.items.extend(user);
+        iface.extend(ip.module.items);
     }
+    let mut interface_items = iface.len();
+    let user: Vec<_> = module.items.split_off(prelude_items);
+    module.items.extend(iface);
+    module.items.extend(user);
     // `use asset "path" as name` becomes the structs of the asset's schema
     let ex = assets::expand(&mut module, src.len() as u32, assets);
     if ex

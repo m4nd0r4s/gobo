@@ -13,6 +13,8 @@
 //!   [`ScriptError`] with a backtrace.
 #![allow(unsafe_code)]
 
+use crate::log::{LogLevel, LogRecord, LogSink, TerminalSink};
+
 pub mod debug;
 mod dispatch_match;
 mod dispatch_threaded;
@@ -243,6 +245,30 @@ pub struct Vm {
     pub(crate) cur_task: Option<TaskRef>,
     /// The debugger, if one is attached (see [`debug`]).
     pub(crate) dbg: Option<Box<debug::DebugState>>,
+    /// Where `print` and `log::*` go, and what the gate lets through (see [`crate::log`]).
+    pub(crate) log: LogState,
+}
+
+/// The logging side of a VM.
+pub(crate) struct LogState {
+    /// `LogGate` skips a level below this one (`LogLevel as u8`).
+    pub(crate) min: u8,
+    sink: Box<dyn LogSink>,
+    file: Arc<str>,
+    text: Option<Arc<str>>,
+    line_starts: Vec<u32>,
+}
+
+impl LogState {
+    fn new() -> LogState {
+        LogState {
+            min: LogLevel::Info as u8,
+            sink: Box::new(TerminalSink),
+            file: Arc::from(""),
+            text: None,
+            line_starts: Vec::new(),
+        }
+    }
 }
 
 // SAFETY: the raw pointers point into memory the Vm owns (or into the Arc<Program> it holds);
@@ -455,7 +481,87 @@ impl Vm {
             tasks: task::TaskPool::default(),
             cur_task: None,
             dbg: None,
+            log: LogState::new(),
         })
+    }
+
+    /// Send what `print` and `log::*` produce to `sink` (the default is [`TerminalSink`]).
+    pub fn set_log_sink(&mut self, sink: Box<dyn LogSink>) {
+        self.log.sink = sink;
+    }
+
+    /// Let records at `level` and above through (default `Info`). `LogLevel::Off` silences
+    /// `log::*`; `print` is never filtered. A call below the level does not even build its message.
+    pub fn set_log_level(&mut self, level: LogLevel) {
+        self.log.min = level as u8;
+    }
+
+    /// The level `log::*` calls must reach.
+    pub fn log_level(&self) -> LogLevel {
+        LogLevel::from_u8(self.log.min)
+    }
+
+    /// Tell the VM which script it runs: records then carry `file`, a line and a column. Without
+    /// it a record has the function name only.
+    pub fn set_source(&mut self, file: &str, text: &str) {
+        let mut starts = vec![0u32];
+        for (i, b) in text.bytes().enumerate() {
+            if b == b'\n' {
+                starts.push(i as u32 + 1);
+            }
+        }
+        self.log.file = Arc::from(file);
+        self.log.text = Some(Arc::from(text));
+        self.log.line_starts = starts;
+    }
+
+    /// Build the record of a `Log` op and hand it to the sink (never inlined: the hot loop only
+    /// pays for the call when something is logged).
+    ///
+    /// # Safety
+    /// `f` points into `self.rt` and `pc` into that function's code; `msg` is a string object.
+    #[cold]
+    #[inline(never)]
+    pub(crate) unsafe fn emit_log(
+        &mut self,
+        kind: u8,
+        msg: usize,
+        f: *const FuncRt,
+        pc: *const u32,
+    ) {
+        let (func, off) = unsafe {
+            let fi = f.offset_from(self.rt.as_ptr()) as usize;
+            let k = pc.offset_from((*f).code).max(0) as usize;
+            let func = &self.prog.funcs[fi];
+            (func.name.clone(), func.spans.get(k).copied().unwrap_or(0))
+        };
+        let (line, column) = match &self.log.text {
+            Some(t) => {
+                let starts = &self.log.line_starts;
+                let l = starts.partition_point(|s| *s <= off).max(1);
+                let start = starts[l - 1] as usize;
+                let end = (off as usize).min(t.len());
+                let col = t.get(start..end).map_or(0, |seg| seg.chars().count() + 1);
+                (l as u32, col as u32)
+            }
+            None => (0, 0),
+        };
+        let print = kind == crate::log::KIND_PRINT;
+        let rec = LogRecord {
+            level: if print {
+                LogLevel::Info
+            } else {
+                LogLevel::from_u8(kind)
+            },
+            print,
+            message: unsafe { obj::str_text(msg) }.unwrap_or_default(),
+            file: self.log.file.clone(),
+            line,
+            column,
+            function: func,
+            task: self.cur_task.map(|t| t.slot),
+        };
+        self.log.sink.record(&rec);
     }
 
     /// Bytes that finished calls left alive in this VM (a leaked reference cycle); the heap budget

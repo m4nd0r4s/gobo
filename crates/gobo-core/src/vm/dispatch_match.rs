@@ -280,6 +280,17 @@ unsafe fn run_at<const DEBUG: bool>(
                     pc = pc.add(1);
                 }
                 Op::Unreachable => trap!(Trap::from_fail(a_of(ins))),
+                Op::LogGate => {
+                    if (a_of(ins) as u8) < vm.log.min {
+                        jump!(sbx_of(ins));
+                    } else {
+                        pc = pc.add(1);
+                    }
+                }
+                Op::Log => {
+                    vm.emit_log(b_of(ins) as u8, *r_base.add(rb + a_of(ins)), f, pc);
+                    pc = pc.add(1);
+                }
                 Op::Panic => {
                     let s = *r_base.add(rb + a_of(ins));
                     vm.host_error = super::obj::str_text(s);

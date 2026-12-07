@@ -117,7 +117,13 @@ pub fn compile_with(hir: &Hir, opts: Options) -> Result<Program, Vec<Diagnostic>
     if errors.is_empty() {
         Ok(Program {
             funcs,
-            host: hir.host.clone(),
+            // the logging builtins are ops (`LogGate`, `Log`), not host functions: no host binds them
+            host: hir
+                .host
+                .iter()
+                .filter(|h| crate::log::builtin_kind(&h.name).is_none())
+                .cloned()
+                .collect(),
             structs: hir.structs.clone(),
             tab: hir.tab.clone(),
             strings: hir.strings.clone(),
@@ -478,7 +484,7 @@ impl<'a> FnCompiler<'a> {
             let off = target as i64 - (at as i64 + 1);
             let ins = self.code[at];
             match Op::from_u8(op_of(ins)).unwrap() {
-                Op::Jmp | Op::JmpT | Op::JmpF | Op::JmpNull | Op::JmpNotNull => {
+                Op::Jmp | Op::JmpT | Op::JmpF | Op::JmpNull | Op::JmpNotNull | Op::LogGate => {
                     if off < i16::MIN as i64 || off > i16::MAX as i64 {
                         self.fail(
                             "E0202",
@@ -2065,7 +2071,40 @@ impl<'a> FnCompiler<'a> {
         self.rc_next = rmark;
     }
 
+    /// The index of host function `h` in `Program.host` (the logging builtins are not in it).
+    fn host_ix(&self, h: u32) -> usize {
+        self.hir.host[..h as usize]
+            .iter()
+            .filter(|s| crate::log::builtin_kind(&s.name).is_none())
+            .count()
+    }
+
+    /// `print(m)` and `log::level(m)`: `LogGate` (not for `print`) jumps over the evaluation of the
+    /// message when the level is filtered out, `Log` hands the string to the VM's sink.
+    fn log_call(&mut self, kind: u8, msg: &HExpr, at: Option<u8>) -> u8 {
+        let dst = at.unwrap_or_else(|| self.alloc(0));
+        let span = self.cur_span;
+        let (mark, rmark) = (self.next, self.rc_next);
+        let gate = (kind != crate::log::KIND_PRINT).then(|| self.emit(abx(Op::LogGate, kind, 0)));
+        let (r, temp) = self.rc_operand(msg);
+        self.cur_span = span;
+        self.emit(abc(Op::Log, r, kind, 0));
+        self.release_temp(r, temp);
+        if let Some(g) = gate {
+            self.patch_here(&[g]);
+        }
+        self.next = mark;
+        self.rc_next = rmark;
+        dst
+    }
+
     fn call(&mut self, callee: &Callee, args: &[HArg], ret: Ty, at: Option<u8>) -> u8 {
+        if let Callee::Host(h) = callee
+            && let Some(kind) = crate::log::builtin_kind(&self.hir.host[*h as usize].name)
+            && args.len() == 1
+        {
+            return self.log_call(kind, &args[0].expr, at);
+        }
         if let Callee::Intrinsic(i) = callee {
             let dst = at.unwrap_or_else(|| {
                 let w = self.width(ret);
@@ -2125,7 +2164,7 @@ impl<'a> FnCompiler<'a> {
         }
         match callee {
             Callee::Fn(f) => self.emit(abx(Op::Call, a, *f as u16)),
-            Callee::Host(h) => self.emit(abx(Op::CallHost, a, *h as u16)),
+            Callee::Host(h) => self.emit(abx(Op::CallHost, a, self.host_ix(*h) as u16)),
             Callee::Intrinsic(_) => unreachable!(),
         };
         // `var` arguments: copy the callee's final parameter values back

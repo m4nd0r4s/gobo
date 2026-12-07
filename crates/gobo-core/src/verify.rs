@@ -110,6 +110,18 @@ pub fn verify(p: &Program) -> Result<(), VerifyError> {
                     rc(a)?;
                 }
                 Op::Panic => rc(a)?,
+                Op::LogGate => {
+                    if a > 4 {
+                        return Err(fail(pc, "LogGate: unknown level".into()));
+                    }
+                    target(sbx_of(ins))?;
+                }
+                Op::Log => {
+                    rc(a)?;
+                    if b > crate::log::KIND_PRINT as usize {
+                        return Err(fail(pc, "Log: unknown kind".into()));
+                    }
+                }
                 Op::LoadI => prim(a, 1)?,
                 Op::LoadK => {
                     prim(a, 1)?;

@@ -59,13 +59,14 @@ pub fn analyze_with_assets(
 ) -> Analysis {
     let mut diags = parsed.diagnostics.clone();
     let (mut module, prelude_items) = crate::with_prelude(&parsed.module);
-    let mut interface_items = 0;
+    let mut iface = crate::builtin_interface_items();
     if let Some(ip) = interface {
-        interface_items = ip.module.items.len();
-        let user: Vec<_> = module.items.split_off(prelude_items);
-        module.items.extend(ip.module.items.iter().cloned());
-        module.items.extend(user);
+        iface.extend(ip.module.items.iter().cloned());
     }
+    let mut interface_items = iface.len();
+    let user: Vec<_> = module.items.split_off(prelude_items);
+    module.items.extend(iface);
+    module.items.extend(user);
     let ex = crate::assets::expand(&mut module, parsed.tree.source().len() as u32, assets);
     diags.extend(ex.diags.iter().cloned());
     sugar::apply(&mut module, prelude_items);

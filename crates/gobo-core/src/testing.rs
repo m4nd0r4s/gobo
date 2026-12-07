@@ -2,6 +2,7 @@
 //! each in a fresh VM (no state leaks from one test to the next), with `assert`, `assert_eq`,
 //! `assert_ne` and `fail` as the checks, and reports the results in a form a CI can read (an exit
 //! code, a plain-text list, and a JUnit XML file).
+use crate::log::{LogBuffer, LogLevel, LogRecord};
 use crate::vm::{ErrorKind, Limits, ScriptError, TaskHost, Trap, Vm};
 use gobo_syntax::Diagnostic;
 use std::sync::Arc;
@@ -17,6 +18,31 @@ pub struct TestResult {
     /// `(line, column)` of the failing instruction, 1-based.
     pub location: Option<(u32, u32)>,
     pub duration: Duration,
+    /// What the test printed and logged (`print`, `log::*` at or above the runner's level), in
+    /// order. The runner captures it; the caller decides whether to show it.
+    pub output: Vec<LogRecord>,
+}
+
+/// How [`run_tests_opts`] runs the tests.
+#[derive(Clone, Debug)]
+pub struct TestOptions<'a> {
+    /// The file's name, for the records' `file` (empty: records have a line but no name).
+    pub file: &'a str,
+    /// The least severe `log::*` level that is captured (`print` always is).
+    pub log_level: LogLevel,
+    /// Capture what the tests print into [`TestResult::output`] (the default). Off: it goes to the
+    /// terminal as it happens (`gobo test --nocapture`) and `output` stays empty.
+    pub capture: bool,
+}
+
+impl Default for TestOptions<'_> {
+    fn default() -> Self {
+        TestOptions {
+            file: "",
+            log_level: LogLevel::Info,
+            capture: true,
+        }
+    }
 }
 
 /// Limits for one test: generous fuel, so a runaway loop is a failure, not a hang.
@@ -116,6 +142,16 @@ pub fn run_tests_with(
     filter: Option<&str>,
     on: &mut dyn FnMut(&TestEvent<'_>),
 ) -> Result<Vec<TestResult>, Vec<Diagnostic>> {
+    run_tests_opts(src, filter, &TestOptions::default(), on)
+}
+
+/// As [`run_tests_with`], with the file's name and the log level (see [`TestOptions`]).
+pub fn run_tests_opts(
+    src: &str,
+    filter: Option<&str>,
+    opts: &TestOptions<'_>,
+    on: &mut dyn FnMut(&TestEvent<'_>),
+) -> Result<Vec<TestResult>, Vec<Diagnostic>> {
     let hir = crate::check_source(src, &[], true)?;
     let prog = Arc::new(crate::compile::compile(&hir)?);
     let wanted: Vec<(usize, String)> = hir
@@ -140,12 +176,14 @@ pub fn run_tests_with(
         let f = &hir.fns[i];
         on(&TestEvent::TestStart { name: &name });
         let started = Instant::now();
+        let out = LogBuffer::new();
         let done = |passed: bool, message: Option<String>, location| TestResult {
             name: name.clone(),
             passed,
             message,
             location,
             duration: started.elapsed(),
+            output: out.take(),
         };
         let r = if !f.params.is_empty() || f.ret != crate::ty::Ty::Unit {
             done(
@@ -157,6 +195,11 @@ pub fn run_tests_with(
             match Vm::new(prog.clone(), vec![], test_limits()) {
                 Err(e) => done(false, Some(e.to_string()), None),
                 Ok(mut vm) => {
+                    if opts.capture {
+                        vm.set_log_sink(Box::new(out.clone()));
+                    }
+                    vm.set_log_level(opts.log_level);
+                    vm.set_source(opts.file, src);
                     let outcome = if prog.funcs[i].may_yield {
                         run_coro_test(&mut vm, i as u32)
                     } else {
@@ -202,13 +245,33 @@ fn json_str(s: &str) -> String {
     o
 }
 
+/// A log record as a JSON object: `{"level":"info","print":false,"message":"..","line":7,"column":5}`
+/// (`file` and `function` too; `task` when the call ran in a coroutine).
+pub fn json_record(r: &LogRecord) -> String {
+    let mut s = format!(
+        "{{\"level\":\"{}\",\"print\":{},\"message\":{},\"file\":{},\"line\":{},\"column\":{},\"function\":{}",
+        r.level.name(),
+        r.print,
+        json_str(&r.message),
+        json_str(&r.file),
+        r.line,
+        r.column,
+        json_str(&r.function)
+    );
+    if let Some(t) = r.task {
+        s.push_str(&format!(",\"task\":{t}"));
+    }
+    s.push('}');
+    s
+}
+
 /// One event as one line of JSON (the machine-readable stream of `gobo test --json`):
 ///
 /// ```text
 /// {"event":"suite_start","file":"door.gobo","total":3}
 /// {"event":"test_start","file":"door.gobo","name":"door opens"}
-/// {"event":"test_result","file":"door.gobo","name":"door opens","status":"passed","duration_ms":0.12}
-/// {"event":"test_result","file":"door.gobo","name":"locked","status":"failed","message":"..","line":12,"column":5,"duration_ms":0.2}
+/// {"event":"test_result","file":"door.gobo","name":"door opens","status":"passed","duration_ms":0.12,"output":[]}
+/// {"event":"test_result","file":"door.gobo","name":"locked","status":"failed","message":"..","line":12,"column":5,"duration_ms":0.2,"output":[{"level":"info","print":true,"message":"hp=3","file":"door.gobo","line":10,"column":5,"function":"test$locked"}]}
 /// {"event":"suite_end","file":"door.gobo","passed":2,"failed":1,"duration_ms":0.9}
 /// ```
 pub fn json_line(file: &str, e: &TestEvent<'_>) -> String {
@@ -234,8 +297,13 @@ pub fn json_line(file: &str, e: &TestEvent<'_>) -> String {
                 s.push_str(&format!(",\"line\":{l},\"column\":{c}"));
             }
             s.push_str(&format!(
-                ",\"duration_ms\":{:.3}}}",
-                r.duration.as_secs_f64() * 1e3
+                ",\"duration_ms\":{:.3},\"output\":[{}]}}",
+                r.duration.as_secs_f64() * 1e3,
+                r.output
+                    .iter()
+                    .map(json_record)
+                    .collect::<Vec<_>>()
+                    .join(",")
             ));
             s
         }
@@ -268,6 +336,13 @@ pub fn json_compile_error(file: &str, src: &str, diags: &[Diagnostic]) -> String
 
 /// The plain-text report: one line per test, the failures explained, a summary line.
 pub fn report(file: &str, results: &[TestResult]) -> String {
+    report_with(file, results, false)
+}
+
+/// As [`report`]. What a test printed and logged is shown after the list, under `---- name
+/// output ----`, for the tests that failed and (with `show_output`) for those that passed too,
+/// like `cargo test` and `--show-output`.
+pub fn report_with(file: &str, results: &[TestResult], show_output: bool) -> String {
     let mut s = format!(
         "running {} test{} from {file}\n",
         results.len(),
@@ -285,6 +360,20 @@ pub fn report(file: &str, results: &[TestResult]) -> String {
             }
             if let Some((l, c)) = r.location {
                 s.push_str(&format!("    at {file}:{l}:{c}\n"));
+            }
+        }
+    }
+    let shown: Vec<&TestResult> = results
+        .iter()
+        .filter(|r| !r.output.is_empty() && (show_output || !r.passed))
+        .collect();
+    if !shown.is_empty() {
+        s.push('\n');
+        for r in shown {
+            s.push_str(&format!("---- {} output ----\n", r.name));
+            for rec in &r.output {
+                s.push_str(&rec.format());
+                s.push('\n');
             }
         }
     }
@@ -322,8 +411,16 @@ pub fn junit(file: &str, results: &[TestResult]) -> String {
             xml(&r.name),
             r.duration.as_secs_f64()
         ));
-        if r.passed {
+        let sysout = if r.output.is_empty() {
+            String::new()
+        } else {
+            let text: Vec<String> = r.output.iter().map(LogRecord::format).collect();
+            format!("    <system-out>{}</system-out>\n", xml(&text.join("\n")))
+        };
+        if r.passed && sysout.is_empty() {
             s.push_str("/>\n");
+        } else if r.passed {
+            s.push_str(&format!(">\n{sysout}  </testcase>\n"));
         } else {
             let msg = r.message.clone().unwrap_or_default();
             let at = r
@@ -331,7 +428,7 @@ pub fn junit(file: &str, results: &[TestResult]) -> String {
                 .map(|(l, c)| format!("{file}:{l}:{c}"))
                 .unwrap_or_default();
             s.push_str(&format!(
-                ">\n    <failure message=\"{}\">{}\n{}</failure>\n  </testcase>\n",
+                ">\n    <failure message=\"{}\">{}\n{}</failure>\n{sysout}  </testcase>\n",
                 xml(msg.lines().next().unwrap_or("")),
                 xml(&msg),
                 xml(&at)

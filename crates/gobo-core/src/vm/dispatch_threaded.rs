@@ -321,6 +321,26 @@ unsafe fn h_panic(vm: &mut Vm, pc: *const u32, _p: *mut u64, fuel: i64, _ctx: *m
     }
 }
 
+unsafe fn h_loggate(vm: &mut Vm, pc: *const u32, p: *mut u64, fuel: i64, ctx: *mut ()) -> Res {
+    unsafe {
+        let ins = *pc;
+        if (a_of(ins) as u8) < vm.log.min {
+            // always a forward jump: no fuel is charged
+            dispatch!(vm, pc.offset(1 + sbx_of(ins) as isize), p, fuel, ctx)
+        }
+        dispatch!(vm, pc.add(1), p, fuel, ctx)
+    }
+}
+
+unsafe fn h_log(vm: &mut Vm, pc: *const u32, p: *mut u64, fuel: i64, ctx: *mut ()) -> Res {
+    unsafe {
+        let ins = *pc;
+        let msg = *vm.r_ptr.add(vm.rb + a_of(ins));
+        vm.emit_log(b_of(ins) as u8, msg, vm.cur, pc);
+        dispatch!(vm, pc.add(1), p, fuel, ctx)
+    }
+}
+
 unsafe fn h_suspend(vm: &mut Vm, pc: *const u32, p: *mut u64, fuel: i64, _ctx: *mut ()) -> Res {
     unsafe {
         let ins = *pc;
@@ -375,6 +395,8 @@ static HANDLERS: [H; 256] = {
     t[Op::Panic as usize] = h_panic;
     t[Op::Suspend as usize] = h_suspend;
     t[Op::Spawn as usize] = h_spawn;
+    t[Op::LogGate as usize] = h_loggate;
+    t[Op::Log as usize] = h_log;
     t
 };
 
