@@ -336,6 +336,17 @@ impl Vm {
         self.tasks.dt = dt;
     }
 
+    /// Safe form of [`Vm::run_tasks`] for programs that import no host function (no context
+    /// pointer is needed): the tests of `gobo test`.
+    pub fn run_tasks_hostless(&mut self, host: &mut dyn TaskHost) -> PassStats {
+        assert!(
+            self.prog.host.is_empty(),
+            "the program imports host functions: use `run_tasks` with a context"
+        );
+        // SAFETY: no host function can be called, so the context pointer is never read
+        unsafe { self.run_tasks(std::ptr::null_mut(), host) }
+    }
+
     /// Resume every due task, in creation order, then whatever they release. `host` provides
     /// the instances; `ctx` is the host-function context.
     ///

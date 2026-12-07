@@ -2,7 +2,7 @@
 //! each in a fresh VM (no state leaks from one test to the next), with `assert`, `assert_eq`,
 //! `assert_ne` and `fail` as the checks, and reports the results in a form a CI can read (an exit
 //! code, a plain-text list, and a JUnit XML file).
-use crate::vm::{ErrorKind, Limits, Trap, Vm};
+use crate::vm::{ErrorKind, Limits, ScriptError, TaskHost, Trap, Vm};
 use gobo_syntax::Diagnostic;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -27,20 +27,118 @@ fn test_limits() -> Limits {
     }
 }
 
+/// What the runner reports as it goes (the Studio's Tests panel reads these as JSON lines, see
+/// [`json_line`]).
+#[derive(Clone, Debug)]
+pub enum TestEvent<'a> {
+    SuiteStart {
+        total: usize,
+    },
+    TestStart {
+        name: &'a str,
+    },
+    TestResult(&'a TestResult),
+    SuiteEnd {
+        passed: usize,
+        failed: usize,
+        ms: f64,
+    },
+}
+
+/// The frame a `@test coro` test runs by: exact in binary, so `wait(0.5)` is 32 frames.
+pub const TEST_DT: f64 = 1.0 / 64.0;
+/// A coroutine test that has not finished after this much simulated time has failed.
+pub const TEST_MAX_SECONDS: f64 = 3600.0;
+
+/// A task host for tests that need no behaviour instance (the test is a root task).
+struct RootHost {
+    trap: Option<ScriptError>,
+}
+impl TaskHost for RootHost {
+    fn enter(&mut self, _owner: u64) -> Option<(*mut u64, usize)> {
+        Some((std::ptr::null_mut(), 0))
+    }
+    fn leave(&mut self, _owner: u64, _completed: bool) {}
+    fn trapped(&mut self, _owner: u64, err: ScriptError) {
+        self.trap = Some(err);
+    }
+}
+
+/// Run a `@test coro` function as a task, in simulated time ([`TEST_DT`] per frame), until it
+/// ends or traps.
+fn run_coro_test(vm: &mut Vm, id: u32) -> Result<(), ScriptError> {
+    vm.spawn_task(id, 0)?;
+    let mut host = RootHost { trap: None };
+    let frames = (TEST_MAX_SECONDS / TEST_DT) as u64;
+    for _ in 0..frames {
+        vm.begin_task_frame(TEST_DT);
+        vm.run_tasks_hostless(&mut host);
+        if let Some(e) = host.trap.take() {
+            return Err(e);
+        }
+        if vm.tasks().is_empty() {
+            return Ok(());
+        }
+    }
+    Err(ScriptError {
+        kind: ErrorKind::BadCall(format!(
+            "the test did not finish in {TEST_MAX_SECONDS} simulated seconds"
+        )),
+        frames: vec![],
+        message: None,
+    })
+}
+
+/// The failure of a test as a result: message and 1-based location.
+pub fn failure_of(src: &str, e: &ScriptError) -> (String, Option<(u32, u32)>) {
+    let location = e.frames.first().map(|fr| {
+        let (l, c) = gobo_syntax::diag::line_col(src, fr.offset);
+        (l as u32, c as u32)
+    });
+    let message = match (&e.kind, &e.message) {
+        (ErrorKind::Trap(Trap::Assert), Some(m)) => m.clone(),
+        (ErrorKind::Trap(t), Some(m)) => format!("{t}: {m}"),
+        (ErrorKind::Trap(t), None) => t.to_string(),
+        (ErrorKind::BadCall(m), _) => m.clone(),
+    };
+    (message, location)
+}
+
 /// Compile `src` and run its tests whose name contains `filter` (all of them for `None`).
 /// Compile errors are returned as such; a test that traps is a failed test.
 pub fn run_tests(src: &str, filter: Option<&str>) -> Result<Vec<TestResult>, Vec<Diagnostic>> {
+    run_tests_with(src, filter, &mut |_| {})
+}
+
+/// As [`run_tests`], telling `on` about every step: the suite, each test as it starts and ends.
+pub fn run_tests_with(
+    src: &str,
+    filter: Option<&str>,
+    on: &mut dyn FnMut(&TestEvent<'_>),
+) -> Result<Vec<TestResult>, Vec<Diagnostic>> {
     let hir = crate::check_source(src, &[], true)?;
     let prog = Arc::new(crate::compile::compile(&hir)?);
+    let wanted: Vec<(usize, String)> = hir
+        .fns
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| f.attrs.test)
+        .map(|(i, f)| {
+            (
+                i,
+                f.attrs.test_name.clone().unwrap_or_else(|| f.name.clone()),
+            )
+        })
+        .filter(|(_, n)| filter.is_none_or(|flt| n.contains(flt)))
+        .collect();
+    let suite = Instant::now();
+    on(&TestEvent::SuiteStart {
+        total: wanted.len(),
+    });
     let mut results = Vec::new();
-    for (i, f) in hir.fns.iter().enumerate() {
-        if !f.attrs.test {
-            continue;
-        }
-        let name = f.attrs.test_name.clone().unwrap_or_else(|| f.name.clone());
-        if filter.is_some_and(|flt| !name.contains(flt)) {
-            continue;
-        }
+    for (i, name) in wanted {
+        let f = &hir.fns[i];
+        on(&TestEvent::TestStart { name: &name });
         let started = Instant::now();
         let done = |passed: bool, message: Option<String>, location| TestResult {
             name: name.clone(),
@@ -49,39 +147,123 @@ pub fn run_tests(src: &str, filter: Option<&str>) -> Result<Vec<TestResult>, Vec
             location,
             duration: started.elapsed(),
         };
-        if !f.params.is_empty() || f.ret != crate::ty::Ty::Unit {
-            results.push(done(
+        let r = if !f.params.is_empty() || f.ret != crate::ty::Ty::Unit {
+            done(
                 false,
                 Some("a test takes no parameters and returns nothing".into()),
                 None,
-            ));
-            continue;
-        }
-        let mut vm = match Vm::new(prog.clone(), vec![], test_limits()) {
-            Ok(vm) => vm,
-            Err(e) => {
-                results.push(done(false, Some(e.to_string()), None));
-                continue;
+            )
+        } else {
+            match Vm::new(prog.clone(), vec![], test_limits()) {
+                Err(e) => done(false, Some(e.to_string()), None),
+                Ok(mut vm) => {
+                    let outcome = if prog.funcs[i].may_yield {
+                        run_coro_test(&mut vm, i as u32)
+                    } else {
+                        vm.call_values_hostless(i as u32, &[]).map(|_| ())
+                    };
+                    match outcome {
+                        Ok(()) => done(true, None, None),
+                        Err(e) => {
+                            let (message, location) = failure_of(src, &e);
+                            done(false, Some(message), location)
+                        }
+                    }
+                }
             }
         };
-        results.push(match vm.call_values_hostless(i as u32, &[]) {
-            Ok(_) => done(true, None, None),
-            Err(e) => {
-                let location = e.frames.first().map(|fr| {
-                    let (l, c) = gobo_syntax::diag::line_col(src, fr.offset);
-                    (l as u32, c as u32)
-                });
-                let message = match (&e.kind, &e.message) {
-                    (ErrorKind::Trap(Trap::Assert), Some(m)) => m.clone(),
-                    (ErrorKind::Trap(t), Some(m)) => format!("{t}: {m}"),
-                    (ErrorKind::Trap(t), None) => t.to_string(),
-                    (ErrorKind::BadCall(m), _) => m.clone(),
-                };
-                done(false, Some(message), location)
-            }
-        });
+        on(&TestEvent::TestResult(&r));
+        results.push(r);
     }
+    let failed = results.iter().filter(|r| !r.passed).count();
+    on(&TestEvent::SuiteEnd {
+        passed: results.len() - failed,
+        failed,
+        ms: suite.elapsed().as_secs_f64() * 1e3,
+    });
     Ok(results)
+}
+
+fn json_str(s: &str) -> String {
+    let mut o = String::with_capacity(s.len() + 2);
+    o.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => o.push_str("\\\""),
+            '\\' => o.push_str("\\\\"),
+            '\n' => o.push_str("\\n"),
+            '\r' => o.push_str("\\r"),
+            '\t' => o.push_str("\\t"),
+            c if (c as u32) < 0x20 => o.push_str(&format!("\\u{:04x}", c as u32)),
+            c => o.push(c),
+        }
+    }
+    o.push('"');
+    o
+}
+
+/// One event as one line of JSON (the machine-readable stream of `gobo test --json`):
+///
+/// ```text
+/// {"event":"suite_start","file":"door.gobo","total":3}
+/// {"event":"test_start","file":"door.gobo","name":"door opens"}
+/// {"event":"test_result","file":"door.gobo","name":"door opens","status":"passed","duration_ms":0.12}
+/// {"event":"test_result","file":"door.gobo","name":"locked","status":"failed","message":"..","line":12,"column":5,"duration_ms":0.2}
+/// {"event":"suite_end","file":"door.gobo","passed":2,"failed":1,"duration_ms":0.9}
+/// ```
+pub fn json_line(file: &str, e: &TestEvent<'_>) -> String {
+    let f = json_str(file);
+    match e {
+        TestEvent::SuiteStart { total } => {
+            format!("{{\"event\":\"suite_start\",\"file\":{f},\"total\":{total}}}")
+        }
+        TestEvent::TestStart { name } => format!(
+            "{{\"event\":\"test_start\",\"file\":{f},\"name\":{}}}",
+            json_str(name)
+        ),
+        TestEvent::TestResult(r) => {
+            let mut s = format!(
+                "{{\"event\":\"test_result\",\"file\":{f},\"name\":{},\"status\":\"{}\"",
+                json_str(&r.name),
+                if r.passed { "passed" } else { "failed" }
+            );
+            if let Some(m) = &r.message {
+                s.push_str(&format!(",\"message\":{}", json_str(m)));
+            }
+            if let Some((l, c)) = r.location {
+                s.push_str(&format!(",\"line\":{l},\"column\":{c}"));
+            }
+            s.push_str(&format!(
+                ",\"duration_ms\":{:.3}}}",
+                r.duration.as_secs_f64() * 1e3
+            ));
+            s
+        }
+        TestEvent::SuiteEnd { passed, failed, ms } => format!(
+            "{{\"event\":\"suite_end\",\"file\":{f},\"passed\":{passed},\"failed\":{failed},\"duration_ms\":{ms:.3}}}"
+        ),
+    }
+}
+
+/// The compile errors of a file as one line of JSON (`gobo test --json` when the file does not
+/// compile).
+pub fn json_compile_error(file: &str, src: &str, diags: &[Diagnostic]) -> String {
+    let items: Vec<String> = diags
+        .iter()
+        .map(|d| {
+            let (l, c) = gobo_syntax::diag::line_col(src, d.span.start);
+            format!(
+                "{{\"code\":{},\"message\":{},\"line\":{l},\"column\":{c}}}",
+                json_str(d.code),
+                json_str(&d.message)
+            )
+        })
+        .collect();
+    format!(
+        "{{\"event\":\"compile_error\",\"file\":{},\"diagnostics\":[{}]}}",
+        json_str(file),
+        items.join(",")
+    )
 }
 
 /// The plain-text report: one line per test, the failures explained, a summary line.

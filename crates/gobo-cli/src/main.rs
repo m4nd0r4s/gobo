@@ -7,7 +7,7 @@
 //! gobo validate FILE TYPE INSTANCE     run the type's validator on a .data.ron instance
 //! gobo repl                            read-eval-print loop (`:help` inside)
 //! gobo fmt [--check] FILE...           format in place (`--check`: list the files that would change)
-//! gobo test FILE [FILTER] [--junit F]  run `test "..." { }` blocks and `@test` functions
+//! gobo test FILE [FILTER] [--junit F] [--json]  run `test "..." { }` blocks and `@test` functions
 //! gobo disasm FILE [FN]                the bytecode of the file's functions (or of FN)
 //! gobo lsp                             the language server over stdio (the same as `gobo-lsp`)
 //! ```
@@ -169,17 +169,20 @@ fn fmt_cmd(args: &[String]) -> ExitCode {
 /// `gobo test FILE [FILTER] [--junit PATH]`: the exit code is 1 when a test fails.
 fn test_cmd(args: &[String]) -> ExitCode {
     let mut junit_path = None;
+    let mut json = false;
     let mut positional = Vec::new();
     let mut it = args.iter();
     while let Some(a) = it.next() {
         if a == "--junit" {
             junit_path = it.next().cloned();
+        } else if a == "--json" {
+            json = true;
         } else {
             positional.push(a.clone());
         }
     }
     let Some(file) = positional.first() else {
-        eprintln!("usage: gobo test FILE [FILTER] [--junit PATH]");
+        eprintln!("usage: gobo test FILE [FILTER] [--junit PATH] [--json]");
         return ExitCode::FAILURE;
     };
     let src = match read(file) {
@@ -189,14 +192,28 @@ fn test_cmd(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let results = match gobo_core::testing::run_tests(&src, positional.get(1).map(String::as_str)) {
+    let filter = positional.get(1).map(String::as_str);
+    // `--json`: one JSON object per line on stdout as the tests run (the Studio's Tests panel);
+    // the plain-text report then goes to stderr so both can be had at once
+    let results = match gobo_core::testing::run_tests_with(&src, filter, &mut |e| {
+        if json {
+            println!("{}", gobo_core::testing::json_line(file, e));
+        }
+    }) {
         Ok(r) => r,
         Err(d) => {
+            if json {
+                println!("{}", gobo_core::testing::json_compile_error(file, &src, &d));
+            }
             eprintln!("{}", render_diagnostics(file, &src, &d));
             return ExitCode::FAILURE;
         }
     };
-    print!("{}", gobo_core::testing::report(file, &results));
+    if json {
+        eprint!("{}", gobo_core::testing::report(file, &results));
+    } else {
+        print!("{}", gobo_core::testing::report(file, &results));
+    }
     if let Some(p) = junit_path
         && let Err(e) = std::fs::write(&p, gobo_core::testing::junit(file, &results))
     {
