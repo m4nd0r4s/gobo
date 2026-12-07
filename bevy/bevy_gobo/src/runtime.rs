@@ -1279,7 +1279,8 @@ impl GoboRuntime {
                     .position(|n| *n == res.name)
                     .is_some_and(|i| l.q.res_removed.get(i).copied().unwrap_or(false))
             });
-            q.res_removed.push(was_removed && old.as_ref().is_some_and(|o| o.len() == words.len()));
+            q.res_removed
+                .push(was_removed && old.as_ref().is_some_and(|o| o.len() == words.len()));
             q.resource_names.push(res.name.clone());
             q.resources.push(match old {
                 Some(o) if o.len() == words.len() => o,

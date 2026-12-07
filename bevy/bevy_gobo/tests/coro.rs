@@ -670,7 +670,11 @@ impl Counter {
             .unwrap();
     }
     frames(&mut app, 2);
-    assert_eq!(int(&app, e, "Counter", "in_hook"), 3, "a hook queries the world");
+    assert_eq!(
+        int(&app, e, "Counter", "in_hook"),
+        3,
+        "a hook queries the world"
+    );
     frames(&mut app, 40);
     // the coroutine added 10 to each of the three, then summed them
     assert_eq!(int(&app, e, "Counter", "in_coro"), 33);

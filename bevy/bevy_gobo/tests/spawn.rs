@@ -451,14 +451,31 @@ impl Ship {
     load(&mut app, src);
     frames(&mut app, 3);
     let mut seen = Vec::new();
-    for e in app.world_mut().query::<Entity>().iter(app.world()).collect::<Vec<_>>() {
+    for e in app
+        .world_mut()
+        .query::<Entity>()
+        .iter(app.world())
+        .collect::<Vec<_>>()
+    {
         if let Some(Value::Struct(fs)) = app.world().behaviour_value(e, "Ship") {
-            let get = |n: &str| fs.iter().find(|(k, _)| k == n).map(|(_, v)| v.clone()).unwrap();
-            seen.push((get("speed").as_f64().unwrap(), get("lives").as_i64().unwrap()));
+            let get = |n: &str| {
+                fs.iter()
+                    .find(|(k, _)| k == n)
+                    .map(|(_, v)| v.clone())
+                    .unwrap()
+            };
+            seen.push((
+                get("speed").as_f64().unwrap(),
+                get("lives").as_i64().unwrap(),
+            ));
         }
     }
     seen.sort_by(|a, b| a.partial_cmp(b).unwrap());
-    assert_eq!(seen, vec![(9.0, 3), (12.0, 3)], "the literal sets speed, the rest keep defaults");
+    assert_eq!(
+        seen,
+        vec![(9.0, 3), (12.0, 3)],
+        "the literal sets speed, the rest keep defaults"
+    );
 }
 
 #[test]
@@ -484,13 +501,26 @@ use log
     load(&mut app, src);
     frames(&mut app, 1);
     // frame 1 removed it
-    assert!(app.world().resource::<GoboRuntime>().resource_value("Wave").is_none());
+    assert!(
+        app.world()
+            .resource::<GoboRuntime>()
+            .resource_value("Wave")
+            .is_none()
+    );
     frames(&mut app, 1);
     // frame 2 saw it gone and inserted it again
-    let v = app.world().resource::<GoboRuntime>().resource_value("Wave").unwrap();
+    let v = app
+        .world()
+        .resource::<GoboRuntime>()
+        .resource_value("Wave")
+        .unwrap();
     assert_eq!(v.field("n").unwrap().as_i64(), Some(8));
     frames(&mut app, 1);
-    let v = app.world().resource::<GoboRuntime>().resource_value("Seen").unwrap();
+    let v = app
+        .world()
+        .resource::<GoboRuntime>()
+        .resource_value("Seen")
+        .unwrap();
     assert_eq!(v.field("gone").unwrap().as_i64(), Some(1));
     assert_eq!(v.field("back").unwrap().as_i64(), Some(1));
 }

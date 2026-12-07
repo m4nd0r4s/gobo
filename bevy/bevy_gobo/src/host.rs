@@ -10,8 +10,8 @@ use bevy::ecs::storage::Column;
 use bevy::prelude::*;
 use gobo::{EntityId, Trap};
 use gobo_core::ecs::{
-    GET_BASE, HAS_BASE, OP_ATTACH, OP_INSERT, OP_REMOVE, OP_REMOVE_RES, OP_SEND, OP_SET_RES, OP_SHIFT, OP_TRIGGER,
-    REMOVED_BASE, RES_BASE, SPAWN_BASE,
+    GET_BASE, HAS_BASE, OP_ATTACH, OP_INSERT, OP_REMOVE, OP_REMOVE_RES, OP_SEND, OP_SET_RES,
+    OP_SHIFT, OP_TRIGGER, REMOVED_BASE, RES_BASE, SPAWN_BASE,
 };
 use std::sync::Arc;
 
