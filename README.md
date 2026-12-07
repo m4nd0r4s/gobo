@@ -4,12 +4,15 @@ A statically typed, hot-reloadable scripting language embedded in Rust. A *gobo*
 
 Gobo is designed as **the scripting language of [Prism Studio](../prism-studio)**: behaviours, editor extensions, data validation and gameplay for an opinionated Bevy workflow. Its core has **no dependency on Bevy or Prism** and can be embedded in any Rust host; `bevy_gobo` adds the Bevy ECS binding.
 
-> Status: **L1 "Gobo Lite" delivered** (L1 on 2026-12-06, L1b on 2026-12-07): heap objects, enums, `match`, `Result`, tuples, closures, `Map`/`Set`, generics, traits, the Studio-facing type table, host binding with strings and structs and the `.goboi` interface, `gobo fmt` and `gobo test`, the CLI and REPL. See [docs/language-l1b.md](docs/language-l1b.md) and [docs/language-l1.md](docs/language-l1.md) (what was built, the measurements, what is left) and the L0 verdicts in [docs/language-spikes.md](docs/language-spikes.md). Next: L2 (behaviours, the ECS, hot reload).
+> Status: **L2 delivered (2026-12-07): behaviours, the ECS vocabulary, `bevy_gobo`, hot reload with state, the scene round trip of exports, and the decision gate** (Gobo against Luau and Rhai; verdict: continue with Gobo, for the editor's sake, not for speed). See [docs/language-l2.md](docs/language-l2.md) and the guide [docs/guide/behaviours.md](docs/guide/behaviours.md). Next: L3 (coroutines), starting with the cost of component byte access.
+>
+> Earlier: **L1 "Gobo Lite" delivered** (L1 on 2026-12-06, L1b on 2026-12-07): heap objects, enums, `match`, `Result`, tuples, closures, `Map`/`Set`, generics, traits, the Studio-facing type table, host binding with strings and structs and the `.goboi` interface, `gobo fmt` and `gobo test`, the CLI and REPL. See [docs/language-l1b.md](docs/language-l1b.md) and [docs/language-l1.md](docs/language-l1.md) (what was built, the measurements, what is left) and the L0 verdicts in [docs/language-spikes.md](docs/language-spikes.md). 
 
 - **Proposal:** [docs/language-proposal.md](docs/language-proposal.md)
 - **L0 report (verdicts and numbers):** [docs/language-spikes.md](docs/language-spikes.md)
 - **L1 report:** [docs/language-l1.md](docs/language-l1.md)
 - **L1b report:** [docs/language-l1b.md](docs/language-l1b.md)
+- **L2 report and the decision gate:** [docs/language-l2.md](docs/language-l2.md); **guide:** [docs/guide/behaviours.md](docs/guide/behaviours.md)
 - **History:** it grew out of the *Ferrule* design ([v0.1](docs/history/ferrule-proposta.md), [review](docs/history/ferrule-review-v1.md), [v2](docs/history/ferrule-proposta-v2.md), in Portuguese).
 - **Companion projects:** [Prism](../prism) (materials, compute, VFX and shader graph for Bevy) and [Prism Studio](../prism-studio) (the editor).
 - **Roadmap:** in beads (`bd ready`, `bd list --type epic`).
@@ -20,10 +23,14 @@ Gobo is designed as **the scripting language of [Prism Studio](../prism-studio)*
 crates/                     the Cargo workspace (edition 2024, stable Rust)
   gobo-syntax               lexer, event parser, flat lossless tree, AST, diagnostics   (no dependencies)
   gobo-core                 types, checker, HIR, bytecode, compiler, verifier, split-slot VM (depends on gobo-syntax)
-  gobo-host-macros          #[gobo_host::module]
-  gobo-host                 Engine / Runtime / typed calls in both directions
+  gobo-host-macros          #[gobo::module], #[derive(GoboData)]
+  gobo-host                 Engine / Runtime / typed calls in both directions, GoboData, row-mode host functions
+  gobo                      the facade crate: gobo-core + gobo-host in one dependency
   gobo-cli                  the `gobo` command: check, schema, run, validate, repl, fmt, test, disasm
   gobo-bench                benchmarks against Lua 5.4 (mlua is a dev-dependency here and nowhere else)
+bevy/                       NOT a member of the workspace: its own workspace, lockfile and target dir (Bevy 0.20.1)
+  bevy_gobo                 GoboPlugin, behaviours as components over a dense arena, systems and queries, reload, scenes
+  gate                      the L2 decision gate: Gobo, Luau (mlua) and Rhai on the same Bevy world
 spikes/                     NOT workspace members: own lockfile and target dir
   lossless-tree             rowan against the hand-rolled tree (rowan lives only here)
   bevy                      10,000 behaviours in a Bevy 0.20.1 exclusive system; reflection bridge cost

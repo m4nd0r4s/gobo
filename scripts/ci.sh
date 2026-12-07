@@ -12,9 +12,12 @@
 #    `threaded_dispatch_does_not_grow_the_native_stack` (50 M iterations and a 3,000-deep
 #    recursion): if LLVM stops emitting sibling calls on a target, that test overflows the stack
 #    or fails, and `Dispatch::Threaded` must not be the default there (keep `Match`);
-# 5. the swap seam: the rowan differential test of the spikes (skipped if rowan is not
+# 5. bevy_gobo (its own workspace under bevy/): fmt, clippy -D warnings and its tests (the
+#    behaviours, systems, queries, reload and scene round trips, headless in a Bevy app);
+#    GOBO_CI_BEVY=0 skips it (it compiles Bevy);
+# 6. the swap seam: the rowan differential test of the spikes (skipped if rowan is not
 #    available offline, unless GOBO_CI_STRICT is set);
-# 6. a short libFuzzer run of every target (parse, pipeline, verify, ron, fmt, interface) when
+# 7. a short libFuzzer run of every target (parse, pipeline, verify, ron, fmt, interface) when
 #    nightly and cargo-fuzz exist (GOBO_FUZZ_SECS, default 20; set 0 to skip).
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -55,6 +58,13 @@ for t in $targets; do
     echo "SKIP: target $t is not installed (rustup target add $t)"
   fi
 done
+
+if [ "${GOBO_CI_BEVY:-1}" != 0 ]; then
+  step "bevy_gobo: fmt, clippy, tests (bevy/, its own workspace)"
+  (cd bevy && cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace)
+else
+  echo "SKIP: bevy_gobo (GOBO_CI_BEVY=0)"
+fi
 
 step "swap seam: rowan differential test"
 if (cd spikes/lossless-tree && cargo test --release --offline >/dev/null 2>&1); then

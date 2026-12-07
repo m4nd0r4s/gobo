@@ -5,12 +5,13 @@
 #     (normal, build and dev edges);
 #  2. mlua (Lua 5.4, for the comparison benchmarks) and rowan (the tree spike) never reach a core
 #     crate either, and mlua is only a dev-dependency of gobo-bench;
-#  3. the spikes (the only place Bevy may appear) are not workspace members;
+#  3. the spikes and `bevy/` (bevy_gobo and the gate harness: the only places Bevy may appear,
+#     each with its own workspace and lockfile) are not members of this workspace;
 #  4. no manifest under crates/ names a forbidden crate.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-CORE=(gobo-syntax gobo-core gobo-host gobo-host-macros gobo-cli)
+CORE=(gobo-syntax gobo-core gobo-host gobo-host-macros gobo gobo-cli)
 FORBID='^(bevy|prism|wgpu|winit|mlua|rowan)'
 fail=0
 
@@ -35,8 +36,8 @@ fi
 
 # spikes are outside the workspace
 members=$(cargo metadata --no-deps --format-version 1 --offline | python3 -c 'import json,sys; print("\n".join(sorted(p["name"] for p in json.load(sys.stdin)["packages"])))')
-if echo "$members" | grep -qE '^spike'; then
-  echo "FAIL: a spike crate is a workspace member"
+if echo "$members" | grep -qE '^(spike|bevy_gobo|gobo-gate)'; then
+  echo "FAIL: a spike, bevy_gobo or the gate harness is a workspace member"
   fail=1
 else
   echo "ok:   workspace members: $(echo "$members" | tr '\n' ' ')"
