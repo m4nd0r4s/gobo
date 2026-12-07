@@ -1,0 +1,70 @@
+{
+  "name": "gobo",
+  "displayName": "Gobo",
+  "description": "The Gobo scripting language: syntax highlighting and the gobo-lsp language server (diagnostics, completion, hover, rename, outline, inlay hints, semantic tokens).",
+  "version": "0.0.1",
+  "publisher": "m4nd0r4s",
+  "private": true,
+  "license": "MIT OR Apache-2.0",
+  "engines": { "vscode": "^1.82.0" },
+  "categories": ["Programming Languages"],
+  "activationEvents": ["onLanguage:gobo", "onLanguage:goboi"],
+  "main": "./extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "gobo",
+        "aliases": ["Gobo", "gobo"],
+        "extensions": [".gobo"],
+        "configuration": "./language-configuration.json"
+      },
+      {
+        "id": "goboi",
+        "aliases": ["Gobo interface", "goboi"],
+        "extensions": [".goboi"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      { "language": "gobo", "scopeName": "source.gobo", "path": "./syntaxes/gobo.tmLanguage.json" },
+      { "language": "goboi", "scopeName": "source.gobo", "path": "./syntaxes/gobo.tmLanguage.json" }
+    ],
+    "configuration": {
+      "title": "Gobo",
+      "properties": {
+        "gobo.server.path": {
+          "type": "string",
+          "default": "",
+          "description": "The gobo-lsp executable. Empty: look for target/editor/gobo-lsp, target/release/gobo-lsp and target/debug/gobo-lsp in the workspace, then gobo-lsp on the PATH."
+        },
+        "gobo.hints.types": { "type": "boolean", "default": true, "description": "Inlay hints for inferred types (let x: float)." },
+        "gobo.hints.parameters": { "type": "boolean", "default": true, "description": "Inlay hints for parameter names in calls." },
+        "gobo.hints.mutation": { "type": "boolean", "default": true, "description": "A `var` hint where a method call changes its receiver." },
+        "gobo.hints.suspends": { "type": "boolean", "default": false, "description": "A hint after a call that may suspend (a coroutine)." },
+        "gobo.rename.addWas": { "type": "boolean", "default": true, "description": "Renaming an export or an enum variant adds @was(\"old\") so scenes and assets migrate." },
+        "gobo.assetsRoot": { "type": "string", "default": "", "description": "The folder whose files complete `use asset \"...\"` (default: assets/ or the workspace)." },
+        "gobo.trace.server": { "type": "string", "enum": ["off", "messages", "verbose"], "default": "off", "description": "Trace the messages between VS Code and gobo-lsp." }
+      }
+    },
+    "commands": [
+      { "command": "gobo.restartServer", "title": "Gobo: Restart the language server" },
+      { "command": "gobo.showTasks", "title": "Gobo: Show tasks" },
+      { "command": "gobo.reloadPolicy", "title": "Gobo: What a reload does with this coroutine" }
+    ],
+    "semanticTokenScopes": [
+      {
+        "language": "gobo",
+        "scopes": {
+          "function.async": ["entity.name.function.coroutine.gobo"],
+          "decorator": ["entity.other.attribute-name.gobo"]
+        }
+      }
+    ]
+  },
+  "scripts": {
+    "check": "node check.js",
+    "package": "vsce package"
+  },
+  "dependencies": { "vscode-languageclient": "^9.0.1" },
+  "devDependencies": { "@vscode/vsce": "^3.0.0" }
+}
