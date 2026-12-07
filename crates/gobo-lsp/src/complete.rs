@@ -297,10 +297,6 @@ pub fn complete(ws: &Workspace, doc: &Document, offset: u32) -> Json {
                 "reload",
                 "what a reload does with live tasks: restart, finish or abort",
             ),
-            ("schedule", "the stage a system runs in"),
-            ("before", "run before another behaviour or system"),
-            ("after", "run after another behaviour or system"),
-            ("editor", "also run this hook in the Edit World"),
             ("tool", "a behaviour that runs in the editor VM"),
             ("menu", "put this function in the editor's menu"),
             ("shortcut", "a keyboard shortcut for the command"),
@@ -308,7 +304,62 @@ pub fn complete(ws: &Workspace, doc: &Document, offset: u32) -> Json {
         ] {
             it.add(n, kind::PROPERTY, "attribute", d, "1");
         }
+        // the attributes of the host modules, with the `use` that imports them
+        let sc = gobo_core::hostgate::scan(&doc.parsed);
+        for m in gobo_core::hostmod::modules() {
+            for at in m.attrs {
+                let detail = format!("@{} ({})", at.name, m.name);
+                let doc_text = format!("`{}`\n\n{}", at.usage, at.doc);
+                if sc.visible(m, at.name) {
+                    it.add(at.name, kind::PROPERTY, &detail, &doc_text, "1");
+                } else {
+                    let parent = at.companion_of.unwrap_or(at.name);
+                    let (sp, text) = gobo_core::hostgate::use_edit(
+                        text,
+                        sc.uses_end,
+                        &format!("use {}::{parent}", m.name),
+                    );
+                    let edit = obj([("range", range_json(doc, sp)), ("newText", text.into())]);
+                    it.add_import(at.name, kind::PROPERTY, &detail, &doc_text, "2", edit);
+                }
+            }
+        }
         return it.json();
+    }
+    // 2b. `use ` and `use ecs::`: the host modules and their items
+    if let Some(rest) = line_prefix.trim_start().strip_prefix("use ") {
+        let rest = rest.trim_start_matches(['{', ' ']);
+        let rest = rest
+            .rsplit(',')
+            .next()
+            .unwrap_or(rest)
+            .trim_start_matches(['{', ' ']);
+        if let Some((module, _)) = rest.split_once("::")
+            && let Some(m) = gobo_core::hostmod::module(module.trim())
+        {
+            for f in m.fns {
+                it.add(f.name, kind::FUNCTION, f.signature, f.doc, "0");
+            }
+            for at in m.attrs.iter().filter(|a| a.companion_of.is_none()) {
+                it.add(
+                    at.name,
+                    kind::PROPERTY,
+                    &format!("@{}", at.name),
+                    &format!("`{}`\n\n{}", at.usage, at.doc),
+                    "0",
+                );
+            }
+            for t in m.types {
+                it.add(t, kind::STRUCT, "type", "", "0");
+            }
+            it.add("*", kind::KEYWORD, "everything", "", "9");
+            return it.json();
+        }
+        if !rest.contains("::") && !rest.contains('{') {
+            for m in gobo_core::hostmod::modules() {
+                it.add(m.name, kind::MODULE, "host module", m.doc, "1");
+            }
+        }
     }
     // 3. hook names after `on `
     let trimmed = line_prefix.trim_start();
@@ -410,6 +461,29 @@ pub fn complete(ws: &Workspace, doc: &Document, offset: u32) -> Json {
     // 8. fields of a struct literal
     if let Some(items) = struct_fields(&cx) {
         return items.json();
+    }
+    // 8b. the functions of the host modules, with their import
+    {
+        let sc = gobo_core::hostgate::scan(&doc.parsed);
+        for m in gobo_core::hostmod::modules() {
+            for f in m.fns {
+                if !f.name.starts_with(cx.typed) || cx.typed.is_empty() {
+                    continue;
+                }
+                let detail = f.signature.to_string();
+                if sc.visible(m, f.name) {
+                    it.add(f.name, kind::FUNCTION, &detail, f.doc, "1");
+                } else {
+                    let (sp, t) = gobo_core::hostgate::use_edit(
+                        text,
+                        sc.uses_end,
+                        &format!("use {}::{}", m.name, f.name),
+                    );
+                    let edit = obj([("range", range_json(doc, sp)), ("newText", t.into())]);
+                    it.add_import(f.name, kind::FUNCTION, &detail, f.doc, "2", edit);
+                }
+            }
+        }
     }
     // 9. everything in scope
     scope(&cx, &mut it);

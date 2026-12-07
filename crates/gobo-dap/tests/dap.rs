@@ -11,27 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::Duration;
 
-const SRC: &str = "coro fn brain(n: int) {
-    let a = n + 1
-    wait(1.0)
-    let b = a + 1
-    wait(1.0)
-    let c = b + 1
-}
-coro fn run() {
-    brain(10)
-}
-coro fn idle() {
-    wait(100.0)
-}
-fn boom(d: int) -> int {
-    10 / d
-}
-coro fn crash() {
-    wait(0.5)
-    let z = boom(0)
-}
-";
+const SRC: &str = "use time::wait\n\ncoro fn brain(n: int) {\n    let a = n + 1\n    wait(1.0)\n    let b = a + 1\n    wait(1.0)\n    let c = b + 1\n}\ncoro fn run() {\n    brain(10)\n}\ncoro fn idle() {\n    wait(100.0)\n}\nfn boom(d: int) -> int {\n    10 / d\n}\ncoro fn crash() {\n    wait(0.5)\n    let z = boom(0)\n}\n";
 
 struct NoInstance;
 impl TaskHost for NoInstance {
@@ -260,7 +240,7 @@ fn thread_id(e: &Json) -> i64 {
 #[test]
 fn a_breakpoint_inside_a_coroutine_shows_the_tasks_as_threads_with_their_own_stacks() {
     let mut ed = start(&["run", "idle"]);
-    ed.setup(&[4]);
+    ed.setup(&[6]);
     let stopped = ed.event("stopped");
     assert_eq!(
         stopped.path("body.reason").and_then(Json::as_str),
@@ -283,10 +263,10 @@ fn a_breakpoint_inside_a_coroutine_shows_the_tasks_as_threads_with_their_own_sta
     // the stopped task: brain at line 4, called from run at line 9
     assert_eq!(
         ed.stack(tid),
-        vec![("brain".to_string(), 4), ("run".to_string(), 9)]
+        vec![("brain".to_string(), 6), ("run".to_string(), 11)]
     );
     // the other task has its own stack: idle, waiting at line 12
-    assert_eq!(ed.stack(idle), vec![("idle".to_string(), 12)]);
+    assert_eq!(ed.stack(idle), vec![("idle".to_string(), 14)]);
     // variables of the stopped frame: n = 10, a = 11 (b is not in scope yet)
     let frame = tid * 1000;
     let vars = ed.variables_of(frame, "Locals");
@@ -332,20 +312,20 @@ fn a_breakpoint_inside_a_coroutine_shows_the_tasks_as_threads_with_their_own_sta
 fn stepping_over_a_wait_ends_on_the_next_line_when_the_task_resumes() {
     let mut ed = start(&["run"]);
     // (line 2 has already run by the time the editor is connected: stop after the first wait)
-    ed.setup(&[4]);
+    ed.setup(&[6]);
     let s = ed.event("stopped");
     let tid = thread_id(&s);
-    assert_eq!(ed.stack(tid)[0], ("brain".to_string(), 4));
+    assert_eq!(ed.stack(tid)[0], ("brain".to_string(), 6));
     ed.ok("next", obj([("threadId", tid.into())]));
     let s = ed.event("stopped");
     assert_eq!(s.path("body.reason").and_then(Json::as_str), Some("step"));
-    assert_eq!(ed.stack(thread_id(&s))[0], ("brain".to_string(), 5)); // at the wait
+    assert_eq!(ed.stack(thread_id(&s))[0], ("brain".to_string(), 7)); // at the wait
     ed.ok("next", obj([("threadId", tid.into())])); // over the wait: the task suspends
     let s = ed.event("stopped");
     let top = ed.stack(thread_id(&s))[0].clone();
     assert_eq!(
         top,
-        ("brain".to_string(), 6),
+        ("brain".to_string(), 8),
         "after the wait, in the same task"
     );
     let vars = ed.variables_of(thread_id(&s) * 1000, "Locals");
@@ -409,9 +389,9 @@ fn conditional_breakpoints_hit_counts_and_log_points() {
             (
                 "breakpoints",
                 Json::Arr(vec![
-                    obj([("line", 4u32.into()), ("condition", "a > 100".into())]),
+                    obj([("line", 6u32.into()), ("condition", "a > 100".into())]),
                     obj([
-                        ("line", 5u32.into()),
+                        ("line", 7u32.into()),
                         ("logMessage", "a is {a} and n is {n}".into()),
                     ]),
                 ]),
@@ -516,7 +496,7 @@ fn the_tcp_transport_carries_the_same_conversation() {
         &mut s,
         2,
         "setBreakpoints",
-        obj([("breakpoints", Json::Arr(vec![obj([("line", 4u32.into())])]))]),
+        obj([("breakpoints", Json::Arr(vec![obj([("line", 6u32.into())])]))]),
     );
     send(&mut s, 3, "configurationDone", obj([]));
     let mut stopped = false;

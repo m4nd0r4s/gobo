@@ -1,2 +1,0 @@
-on message(m: EnemySpawned) {  `self.`: alive entity last_wave
-on message(m: EnemySpawned) {  scope: alive last_wave m self

@@ -1,13 +1,18 @@
 // A moving platform: tween a place between two points, with an easing curve you can pick in
 // Details (`Ease` is a payload-free enum, so it is a plain export).
-behaviour MovingPlatform requires Transform {
+use ecs::{behaviour, on}
+use time::{wait, tween}
+@behaviour(requires: [Transform])
+struct MovingPlatform {
     export a: Vec3 = Vec3(0.0, 0.0, 0.0)
     export b: Vec3 = Vec3(6.0, 0.0, 0.0)
     @unit("s") export secs: float = 2.0
     export curve: Ease = Ease::InOutCubic
     var trips: int = 0
+}
 
-    coro run() {
+impl MovingPlatform {
+    @on(run) coro run(var self) {
         self.entity.pos = a
         loop {
             tween(self.entity.pos, b, secs, curve)

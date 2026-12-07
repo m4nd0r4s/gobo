@@ -1,22 +1,27 @@
 // A wave spawner. The waves are a table of `data` (what a data asset will hold once
 // `use asset` lands, bead gobo-i2v.47); the coroutine walks it with `wait`.
+use ecs::{send, message, behaviour, on}
+use time::wait
 data Wave {
     export count: int = 3
     @unit("s") export gap: float = 0.5
     @unit("s") export pause: float = 2.0
 }
-message EnemySpawned { wave: int, index: int }
+@message struct EnemySpawned { wave: int, index: int }
 
 fn waves() -> [Wave] {
     [Wave { count: 2, gap: 0.5, pause: 1.0 }, Wave { count: 3, gap: 0.25, pause: 1.0 }, Wave { count: 1, gap: 0.5, pause: 0.5 }]
 }
 
-behaviour Spawner {
+@behaviour
+struct Spawner {
     var wave_no: int = 0
     var spawned: int = 0
     var done: bool = false
+}
 
-    coro run() {
+impl Spawner {
+    @on(run) coro run(var self) {
         for w in waves() {
             wave_no += 1
             for i in 0..w.count {
@@ -30,10 +35,14 @@ behaviour Spawner {
     }
 }
 
-behaviour Field {
+@behaviour
+struct Field {
     var alive: int = 0
     var last_wave: int = 0
-    on message(m: EnemySpawned) {
+}
+
+impl Field {
+    @on(message) fn message(var self, m: EnemySpawned) {
         alive += 1
         last_wave = m.wave
     }

@@ -1,51 +1,51 @@
-5:6 Mood [enum]
+7:6 Mood [enum]
     enum Mood
-5:13 Idle [variant]
+7:13 Idle [variant]
     Mood::Idle
-5:19 Patrolling [variant]
+7:19 Patrolling [variant]
     Mood::Patrolling
-5:31 Chasing [variant]
+7:31 Chasing [variant]
     Mood::Chasing
-7:11 Guard [behaviour]
-    behaviour Guard requires Transform
-8:23 sight [export · float]
+10:8 Guard [behaviour]
+    @behaviour(requires: [Transform]) struct Guard
+11:23 sight [export · float]
     export sight: float
     Shown in Details as a number field (m)
-9:25 speed [export · float]
+12:25 speed [export · float]
     export speed: float
     Shown in Details as a number field (m/s)
-10:23 memory [export · float]
+13:23 memory [export · float]
     export memory: float
     Shown in Details as a number field (s)
-12:12 route [export · [Vec3]]
+15:12 route [export · [Vec3]]
     export route: [Vec3]
     The patrol route: a list export (a path gizmo in the viewport edits it).
     Shown in Details as a list
-13:9 player [var · Entity]
+16:9 player [var · Entity]
     var player: Entity
-14:9 mood [var · Mood]
+17:9 mood [var · Mood]
     var mood: Mood
-15:9 leg [var · int]
+18:9 leg [var · int]
     var leg: int
-16:9 legs_done [var · int]
+19:9 legs_done [var · int]
     var legs_done: int
-17:9 chases [var · int]
+20:9 chases [var · int]
     var chases: int
-19:8 sees_player [fn · () -> bool]
+24:8 sees_player [fn · () -> bool]
     fn sees_player(self) -> bool
-28:10 run [coro · ()]
+33:19 run [coro · ()]
     coro fn run()
     The brain: restarts from the top on a hot reload (the default for `run`).
     _a coroutine: it can `wait`; a reload restarts it unless `@reload(finish)`_
-38:10 patrol [coro · ()]
+43:10 patrol [coro · ()]
     coro fn patrol()
     _a coroutine: it can `wait`; a reload restarts it unless `@reload(finish)`_
-48:10 walk_to [coro · (p: Vec3)]
+53:10 walk_to [coro · (p: Vec3)]
     coro fn walk_to(p: Vec3)
     _a coroutine: it can `wait`; a reload restarts it unless `@reload(finish)`_
-54:8 step_towards [fn · (p: Vec3, dt: float)]
+59:8 step_towards [fn · (p: Vec3, dt: float)]
     fn step_towards(var self, p: Vec3, dt: float)
     _changes the receiver (`var self`)_
-60:10 chase [coro · ()]
+65:10 chase [coro · ()]
     coro fn chase()
     _a coroutine: it can `wait`; a reload restarts it unless `@reload(finish)`_

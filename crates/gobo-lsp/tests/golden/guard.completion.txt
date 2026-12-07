@@ -1,8 +1,6 @@
-coro run() {  `self.`: chases entity leg legs_done memory mood player route sight speed transform chase patrol run sees_player step_towards walk_to
-coro run() {  scope: chase chases leg legs_done memory mood patrol player route run sees_player self sight speed step_towards walk_to
 coro patrol() {  `self.`: chases entity leg legs_done memory mood player route sight speed transform chase patrol run sees_player step_towards walk_to
-coro patrol() {  scope: chase chases leg legs_done memory mood patrol player route run sees_player self sight speed step_towards walk_to
+coro patrol() {  scope: 
 coro walk_to(p: Vec3) {  `self.`: chases entity leg legs_done memory mood player route sight speed transform chase patrol run sees_player step_towards walk_to
-coro walk_to(p: Vec3) {  scope: chase chases leg legs_done memory mood p patrol player route run sees_player self sight speed step_towards walk_to
+coro walk_to(p: Vec3) {  scope: p
 coro chase() {  `self.`: chases entity leg legs_done memory mood player route sight speed transform chase patrol run sees_player step_towards walk_to
-coro chase() {  scope: chase chases leg legs_done memory mood patrol player route run sees_player self sight speed step_towards walk_to
+coro chase() {  scope: 

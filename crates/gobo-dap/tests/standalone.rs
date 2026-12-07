@@ -5,27 +5,7 @@ use gobo_lsp::json::{Json, obj};
 use gobo_lsp::server::{read_message, write_message};
 use std::io::BufReader;
 
-const SRC: &str = "fn helper(x: int) -> int {
-    let y = x * 2
-    y + 1
-}
-fn main() {
-    let a = helper(20)
-    let b = a + 1
-}
-@test coro fn waits() {
-    let t = 3
-    wait(0.5)
-    let u = t + 1
-}
-fn chatty() {
-    print(\"plain {1 + 1}\")
-    log::info(\"fine\")
-    log::debug(\"hidden unless logLevel is debug\")
-    log::warn(\"careful\")
-}
-use log
-";
+const SRC: &str = "fn helper(x: int) -> int {\n    let y = x * 2\n    y + 1\n}\nfn main() {\n    let a = helper(20)\n    let b = a + 1\n}\n@test coro fn waits() {\n    let t = 3\n    wait(0.5)\n    let u = t + 1\n}\nfn chatty() {\n    print(\"plain {1 + 1}\")\n    log::info(\"fine\")\n    log::debug(\"hidden unless logLevel is debug\")\n    log::warn(\"careful\")\n}\nuse log\nuse time::wait\n";
 
 struct Editor {
     w: std::io::PipeWriter,

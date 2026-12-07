@@ -1,15 +1,20 @@
 // The same turret written twice: `on update` + `Timer` (the default form), and `coro` (the form
 // for phased logic). They fire on exactly the same frames; tests/coro_examples.rs asserts it.
-message ShotA { n: int }
-message ShotB { n: int }
+use ecs::{send, message, behaviour, on}
+use time::wait
+@message struct ShotA { n: int }
+@message struct ShotB { n: int }
 
 /// A turret that fires `shots` times, half a second apart: a repeating Timer in `on update`.
-behaviour TurretTimer requires Transform {
+@behaviour(requires: [Transform])
+struct TurretTimer {
     export shots: int = 3
     var cooldown: Timer = Timer { duration: 0.5, repeating: true }
     var fired: int = 0
+}
 
-    on update(dt: float) {
+impl TurretTimer {
+    @on(update) fn update(var self, dt: float) {
         cooldown.tick(dt)
         if cooldown.just_finished() and fired < shots {
             fired += 1
@@ -19,11 +24,14 @@ behaviour TurretTimer requires Transform {
 }
 
 /// The same turret as a coroutine: the order of the code is the order of events.
-behaviour TurretCoro requires Transform {
+@behaviour(requires: [Transform])
+struct TurretCoro {
     export shots: int = 3
     var fired: int = 0
+}
 
-    coro run() {
+impl TurretCoro {
+    @on(run) coro run(var self) {
         while fired < shots {
             wait(0.5)
             fired += 1
@@ -33,9 +41,13 @@ behaviour TurretCoro requires Transform {
 }
 
 /// Counts what the turrets said, so a test can read it frame by frame.
-behaviour Recorder {
+@behaviour
+struct Recorder {
     var a: int = 0
     var b: int = 0
-    on message(m: ShotA) { a += 1 }
-    on message(m: ShotB) { b += 1 }
+}
+
+impl Recorder {
+    @on(message) fn message(var self, m: ShotA) { a += 1 }
+    @on(message) fn message(var self, m: ShotB) { b += 1 }
 }

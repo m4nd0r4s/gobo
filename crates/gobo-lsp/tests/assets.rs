@@ -170,7 +170,7 @@ fn schemas_are_read_from_the_project_and_reloaded_when_the_file_changes() {
 #[test]
 fn every_test_has_run_and_debug_lenses() {
     let mut c = Client::new();
-    let src = "test \"adds\" { assert_eq(1 + 1, 2) }\n@test coro fn waits() {\n    wait(0.5)\n}\nfn plain() {}\n";
+    let src = "use time::wait\n\ntest \"adds\" { assert_eq(1 + 1, 2) }\n@test coro fn waits() {\n    wait(0.5)\n}\nfn plain() {}\n";
     c.open(URI, src);
     let lenses = c.request(
         "textDocument/codeLens",

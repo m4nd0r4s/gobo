@@ -8,7 +8,7 @@ fn big_source(groups: usize) -> String {
     let mut s = String::new();
     for i in 0..groups {
         s.push_str(&format!(
-            "/// Group {i}.\nstruct S{i} {{ a: float, b: int, c: Vec3 }}\n\nfn f{i}(x: float, n: int) -> float {{\n    var acc = 0.0\n    var k = 0\n    while k < n {{\n        acc += x * 2.0 + (k as float)\n        k += 1\n    }}\n    let s = S{i} {{ a: acc, b: n, c: Vec3(1.0, 2.0, 3.0) }}\n    if s.a > 10.0 {{ s.a }} else {{ acc + length(s.c) }}\n}}\n\nbehaviour B{i} requires Transform {{\n    @range(0, 10) export speed: float = 1.0\n    var t: float = 0.0\n    on update(dt: float) {{\n        t += dt * speed\n        self.entity.pos.y = f{i}(t, 3)\n    }}\n    @reload(finish)\n    coro run() {{\n        loop {{\n            wait(1.0)\n            t = 0.0\n        }}\n    }}\n}}\n\n"
+            "use ecs::{{behaviour, on}}\nuse time::wait\n/// Group {i}.\nstruct S{i} {{ a: float, b: int, c: Vec3 }}\n\nfn f{i}(x: float, n: int) -> float {{\n    var acc = 0.0\n    var k = 0\n    while k < n {{\n        acc += x * 2.0 + (k as float)\n        k += 1\n    }}\n    let s = S{i} {{ a: acc, b: n, c: Vec3(1.0, 2.0, 3.0) }}\n    if s.a > 10.0 {{ s.a }} else {{ acc + length(s.c) }}\n}}\n\n@behaviour(requires: [Transform])\nstruct B{i} {{\n    @range(0, 10) export speed: float = 1.0\n    var t: float = 0.0\n}}\n\nimpl B{i} {{\n    @on(update) fn update(var self, dt: float) {{\n        t += dt * speed\n        self.entity.pos.y = f{i}(t, 3)\n    }}\n    @reload(finish)\n    @on(run) coro run(var self) {{\n        loop {{\n            wait(1.0)\n            t = 0.0\n        }}\n    }}\n}}\n\n"
         ));
     }
     s
@@ -21,7 +21,7 @@ fn percentile(v: &mut [f64], p: f64) -> f64 {
 
 #[test]
 fn keystroke_to_diagnostics_on_2000_lines_is_under_50_ms() {
-    let src = big_source(68);
+    let src = big_source(56);
     let lines = src.matches('\n').count();
     assert!((1900..2300).contains(&lines), "{lines} lines");
     let mut c = Client::new();
@@ -119,7 +119,7 @@ fn keystroke_to_diagnostics_on_2000_lines_is_under_50_ms() {
 #[test]
 fn what_an_edit_costs_in_the_parser() {
     use gobo_syntax::incremental::reparse;
-    let src = big_source(68);
+    let src = big_source(56);
     let old = gobo_syntax::parse_module(&src);
     let at = src.find("acc += x * 2.0").unwrap() + 14;
     let edited = format!("{}0{}", &src[..at], &src[at..]);

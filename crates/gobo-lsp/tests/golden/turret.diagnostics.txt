@@ -1,3 +1,3 @@
-W0304 26:10 `run` restarts on reload: add @reload(finish) to keep it
+W0304 34:19 `run` restarts on reload: add @reload(finish) to keep it
 -- a typo in a call --
-E0113 28:13 cannot find function `waitt` in this scope | fixes: Change to `wait`
+E0113 36:13 cannot find function `waitt` in this scope | fixes: Change to `wait`

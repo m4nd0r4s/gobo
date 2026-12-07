@@ -748,19 +748,24 @@ impl Resolver<'_> {
         );
         d.doc = b.doc.clone();
         d.detail = if b.requires.is_empty() {
-            format!("behaviour {}", b.name.name)
+            format!("@behaviour struct {}", b.name.name)
         } else {
             format!(
-                "behaviour {} requires {}",
-                b.name.name,
+                "@behaviour(requires: [{}]) struct {}",
                 b.requires
                     .iter()
                     .map(|r| r.name.as_str())
                     .collect::<Vec<_>>()
-                    .join(", ")
+                    .join(", "),
+                b.name.name
             )
         };
-        d.attrs = b.attrs.iter().map(|a| a.text.clone()).collect();
+        d.attrs = b
+            .attrs
+            .iter()
+            .filter(|a| a.name.name != "behaviour")
+            .map(|a| a.text.clone())
+            .collect();
         let bid = self.add_def(d);
         self.global(&b.name.name, bid, origin);
         for f in &b.fields {

@@ -15,8 +15,9 @@ fn lerp2(a: float, b: float) -> float
 ";
 
 const BULLETS: &str = "\
+use ecs::component
 /// A bullet in flight.
-component Bullet { vx: float = 60.0 }
+@component struct Bullet { vx: float = 60.0 }
 enum Kind { Slow, Fast }
 fn speed_boost() -> float { 2.0 }
 ";
@@ -24,8 +25,9 @@ fn speed_boost() -> float { 2.0 }
 const PLAYER: &str = "\
 use bullets::{Bullet, Kind, speed_boost}
 use math::lerp2
+use ecs::{system, query}
 
-system fly(dt: float) {
+@system fn fly(dt: float) {
     for (var b, var t) in query<mut Bullet, mut Transform>() {
         t.translation = Vec3(t.translation.x + b.vx * dt * speed_boost(), 0.0, 0.0)
         b.vx = lerp2(b.vx, 1.0)
@@ -155,7 +157,7 @@ fn go_to_definition_and_references_cross_files() {
         r
     };
     assert_eq!(s(&loc, "uri"), p.uri("bullets.gobo"), "{loc}");
-    assert_eq!(loc.path("range.start.line").and_then(Json::as_i64), Some(3));
+    assert_eq!(loc.path("range.start.line").and_then(Json::as_i64), Some(4));
     // the type of a component
     let (l, ch) = find(PLAYER, "query<mut Bullet", 12);
     let r = c.at("textDocument/definition", &p.uri("player.gobo"), l, ch);
@@ -167,7 +169,7 @@ fn go_to_definition_and_references_cross_files() {
     assert_eq!(s(&loc, "uri"), p.uri("bullets.gobo"), "{loc}");
     // references of `Bullet` asked in bullets.gobo reach player.gobo and formation.gobo
     c.open(&p.uri("bullets.gobo"), BULLETS);
-    let (l, ch) = find(BULLETS, "component Bullet", 12);
+    let (l, ch) = find(BULLETS, "@component struct Bullet", 18);
     let refs = c.request(
         "textDocument/references",
         obj([
@@ -194,7 +196,7 @@ fn rename_changes_every_file_of_the_project() {
     let p = Proj::new("rename");
     let mut c = p.client();
     c.open(&p.uri("bullets.gobo"), BULLETS);
-    let (l, ch) = find(BULLETS, "component Bullet", 12);
+    let (l, ch) = find(BULLETS, "@component struct Bullet", 18);
     let r = c.request(
         "textDocument/rename",
         obj([

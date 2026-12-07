@@ -1,10 +1,13 @@
 use math
+use ecs::{behaviour, on}
+use time::{wait, next_frame, wait_until}
 // A guard: patrols between two points; the moment it sees the player it stops and chases,
 // and when it has lost the player for two seconds it goes back to its patrol.
 //   race { patrol()  wait_until(|| sees_player()) }   (the first branch to finish cancels the other)
 enum Mood { Idle, Patrolling, Chasing }
 
-behaviour Guard requires Transform {
+@behaviour(requires: [Transform])
+struct Guard {
     @unit("m") export sight: float = 6.0
     @unit("m/s") export speed: float = 4.0
     @unit("s") export memory: float = 2.0
@@ -15,7 +18,9 @@ behaviour Guard requires Transform {
     var leg: int = 0
     var legs_done: int = 0
     var chases: int = 0
+}
 
+impl Guard {
     fn sees_player(self) -> bool {
         if let Some(t) = player.get<Transform>() {
             length(t.translation - self.entity.pos) < sight
@@ -25,7 +30,7 @@ behaviour Guard requires Transform {
     }
 
     /// The brain: restarts from the top on a hot reload (the default for `run`).
-    coro run() {
+    @on(run) coro run(var self) {
         loop {
             race {
                 patrol()
