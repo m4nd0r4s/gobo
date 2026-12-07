@@ -351,6 +351,7 @@ fn tiny(code: Vec<u32>, prim: u16) -> Program {
             closure_sig: None,
             may_yield: false,
             self_stride: 0,
+            locals: vec![],
         }],
         host: vec![],
         structs: vec![],
@@ -358,6 +359,7 @@ fn tiny(code: Vec<u32>, prim: u16) -> Program {
         strings: vec![],
         ecs: Default::default(),
         asset_deps: vec![],
+        prelude_fns: 0,
     }
 }
 

@@ -151,6 +151,25 @@ pub struct Function {
     /// refreshes these from the host's instance on every resume and writes them back when it
     /// suspends (0: none).
     pub self_stride: u16,
+    /// Debug info: the locals of the function (parameters first), with where each lives and while
+    /// the code is inside its scope. Data only: the VM never reads it (the debugger does).
+    pub locals: Vec<LocalVar>,
+}
+
+/// A local variable as the debugger shows it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LocalVar {
+    pub name: String,
+    pub ty: Ty,
+    /// The first register of the value: a prim register (the value takes `width(ty)` slots) or,
+    /// for a heap value, an rc register (`rc`).
+    pub reg: u8,
+    pub rc: bool,
+    /// In scope for `start <= pc < end` (instruction indices).
+    pub start: u32,
+    pub end: u32,
+    /// A parameter.
+    pub param: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -167,9 +186,29 @@ pub struct Program {
     /// The assets the script's `use asset` declarations named, with the schema each had when the
     /// script was compiled (a host reloads the script when one changes: `assets::stale`).
     pub asset_deps: Vec<crate::assets::AssetDep>,
+    /// The first `prelude_fns` functions come from the prelude (their spans are offsets in the
+    /// prelude's text, not the user's: a debugger leaves them out).
+    pub prelude_fns: u32,
 }
 
 impl Program {
+    /// Is function `i` the user's code (not the prelude, nor an instance of a prelude generic)?
+    pub fn is_user_fn(&self, i: usize) -> bool {
+        if i < self.prelude_fns as usize {
+            return false;
+        }
+        match self.funcs.get(i) {
+            // an instance of a generic is named `base<args>`: the prelude's generics are not the user's
+            Some(f) => match f.name.split_once('<') {
+                Some((base, _)) => !self.funcs[..self.prelude_fns as usize]
+                    .iter()
+                    .any(|p| p.name == base),
+                None => true,
+            },
+            None => false,
+        }
+    }
+
     pub fn func_index(&self, name: &str) -> Option<u32> {
         self.funcs
             .iter()

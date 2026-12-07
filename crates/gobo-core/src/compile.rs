@@ -123,6 +123,7 @@ pub fn compile_with(hir: &Hir, opts: Options) -> Result<Program, Vec<Diagnostic>
             strings: hir.strings.clone(),
             ecs: hir.ecs.clone(),
             asset_deps: hir.asset_deps.clone(),
+            prelude_fns: hir.prelude_fns as u32,
         })
     } else {
         Err(errors)
@@ -150,6 +151,9 @@ struct FnCompiler<'a> {
     depth: u32,
     /// The loops being compiled, innermost last.
     loops: Vec<LoopCtx>,
+    /// Debug info under construction: every local with its register and scope (see
+    /// [`LocalVar`]); an `end` of `u32::MAX` is closed in `finish`.
+    dbg: Vec<(LocalVar, LocalId)>,
 }
 
 /// The jumps of `break` and `continue` waiting for their targets.
@@ -192,10 +196,78 @@ impl<'a> FnCompiler<'a> {
             rc_max: 0,
             depth: 0,
             loops: Vec::new(),
+            dbg: Vec::new(),
         }
     }
 
+    /// Record that local `id` now lives in its register (`reg_of`), from the next instruction.
+    fn note_local(&mut self, id: LocalId, param: bool) {
+        let l = &self.f.locals[id as usize];
+        let (rc, w) = (self.rc(l.ty), self.width(l.ty));
+        let _ = w;
+        self.dbg.push((
+            LocalVar {
+                name: l.name.clone(),
+                ty: l.ty,
+                reg: self.reg_of[id as usize] as u8,
+                rc,
+                start: self.code.len() as u32,
+                end: u32::MAX,
+                param,
+            },
+            id,
+        ));
+    }
+
+    /// A `let` whose value is built: the variable is in scope from here.
+    fn local_ready(&mut self, id: LocalId) {
+        let here = self.code.len() as u32;
+        if let Some((v, _)) = self.dbg.iter_mut().rev().find(|(_, i)| *i == id) {
+            v.start = here;
+        }
+    }
+
+    /// The scope of these `let`s ends here.
+    fn locals_end(&mut self, ids: &[LocalId]) {
+        let here = self.code.len() as u32;
+        for (v, i) in self.dbg.iter_mut().rev() {
+            if ids.contains(i) && v.end == u32::MAX {
+                v.end = here;
+            }
+        }
+    }
+
+    /// Close the scopes still open: until the end of the function, or until another local takes
+    /// over (part of) its registers.
+    fn debug_locals(&self) -> Vec<LocalVar> {
+        let n = self.code.len() as u32;
+        let mut out: Vec<LocalVar> = Vec::with_capacity(self.dbg.len());
+        for (k, (v, _)) in self.dbg.iter().enumerate() {
+            let mut v = v.clone();
+            if v.end == u32::MAX {
+                let w = if v.rc { 1 } else { self.width(v.ty).max(1) } as u32;
+                let (lo, hi) = (v.reg as u32, v.reg as u32 + w);
+                v.end = self.dbg[k + 1..]
+                    .iter()
+                    .filter(|(o, _)| {
+                        let ow = if o.rc { 1 } else { self.width(o.ty).max(1) } as u32;
+                        o.rc == v.rc
+                            && o.start >= v.start
+                            && (o.reg as u32) < hi
+                            && (o.reg as u32 + ow) > lo
+                    })
+                    .map(|(o, _)| o.start)
+                    .min()
+                    .unwrap_or(n)
+                    .max(v.start);
+            }
+            out.push(v);
+        }
+        out
+    }
+
     fn finish(self, m: Meta) -> Function {
+        let locals = self.debug_locals();
         let rc_locals = self.rc_max as u16;
         let (may_yield, self_stride) = (self.f.may_yield, self.self_stride());
         Function {
@@ -221,6 +293,7 @@ impl<'a> FnCompiler<'a> {
             closure_sig: self.f.closure_sig,
             may_yield,
             self_stride,
+            locals,
         }
     }
 
@@ -459,6 +532,7 @@ impl<'a> FnCompiler<'a> {
                 let r = self.alloc(self.width(t));
                 self.reg_of[p.local as usize] = r as u32;
             }
+            self.note_local(p.local, true);
         }
         let body = &self.f.body;
         self.cur_span = body.span.start;
@@ -883,12 +957,14 @@ impl<'a> FnCompiler<'a> {
                     if self.rc(ty) {
                         let r = self.alloc_rc();
                         self.reg_of[*id as usize] = r as u32;
+                        self.note_local(*id, false);
                         self.rc_to(init, r);
                         held.push(r);
                     } else {
                         let w = self.width(ty);
                         let r = self.alloc(w);
                         self.reg_of[*id as usize] = r as u32;
+                        self.note_local(*id, false);
                         let mark = self.next;
                         match &init.kind {
                             // a fresh local: build the call frame right on top of it
@@ -909,12 +985,29 @@ impl<'a> FnCompiler<'a> {
                 }
                 HStmt::Expr(e) => self.effect(e),
             }
+            if let HStmt::Let(id, _) = s {
+                self.local_ready(*id);
+            }
         }
         held
     }
 
     /// Release the heap values a finished block's `let`s held (unless the block diverged).
     fn release_held(&mut self, held: &[u8], block: &HExpr) {
+        // the scopes of the block's `let`s end after its tail expression
+        if let HKind::Block(stmts, _) = &block.kind {
+            let lets: Vec<LocalId> = stmts
+                .iter()
+                .filter_map(|s| {
+                    if let HStmt::Let(id, _) = s {
+                        Some(*id)
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            self.locals_end(&lets);
+        }
         if block.ty == Ty::Never {
             return;
         }
@@ -952,6 +1045,7 @@ impl<'a> FnCompiler<'a> {
             let lr = self.alloc_rc();
             self.reg_of[local as usize] = lr as u32;
             self.emit(abc(Op::RcMove, lr, t, 0));
+            self.note_local(local, false);
             vec![j]
         } else {
             let w = self.width(lty);
@@ -961,6 +1055,7 @@ impl<'a> FnCompiler<'a> {
             let lr = self.alloc(w);
             self.reg_of[local as usize] = lr as u32;
             self.move_n(lr, tmp + 1, w);
+            self.note_local(local, false);
             vec![j]
         }
     }
@@ -1352,11 +1447,13 @@ impl<'a> FnCompiler<'a> {
                     let lr = self.alloc(w);
                     self.move_n(lr, r, w);
                     self.reg_of[*l as usize] = lr as u32;
+                    self.note_local(*l, false);
                 }
                 Val::R(t) => {
                     let lr = self.alloc_rc();
                     self.emit(abc(Op::RcCopy, lr, t, 0));
                     self.reg_of[*l as usize] = lr as u32;
+                    self.note_local(*l, false);
                 }
             },
             HPatKind::Int(k) => {

@@ -13,6 +13,7 @@
 //!   [`ScriptError`] with a backtrace.
 #![allow(unsafe_code)]
 
+pub mod debug;
 mod dispatch_match;
 mod dispatch_threaded;
 pub mod obj;
@@ -136,6 +137,9 @@ pub enum Dispatch {
     Match,
     /// Function-pointer table with tail calls (sibling-call optimized; release builds only).
     Threaded,
+    /// The `match` dispatcher with the debugger's hooks (a debugger is attached: see
+    /// [`Vm::attach_debugger`]); never chosen with `set_dispatch`.
+    Debug,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -177,6 +181,8 @@ pub(crate) struct FuncRt {
     pub sig: u32,
     /// Slots of a leading behaviour `var self` (0: none), see `Function::self_stride`.
     pub self_stride: u32,
+    /// The debugger's flags of each instruction (null unless a debugger is attached).
+    pub flags: *const u8,
 }
 
 #[derive(Clone, Copy)]
@@ -233,6 +239,10 @@ pub struct Vm {
     /// Closure objects `Spawn` moved here (owned), waiting for the join that starts them.
     pub(crate) spawned: Vec<usize>,
     pub(crate) tasks: task::TaskPool,
+    /// The task whose code is running (`None` in a plain call or a hook).
+    pub(crate) cur_task: Option<TaskRef>,
+    /// The debugger, if one is attached (see [`debug`]).
+    pub(crate) dbg: Option<Box<debug::DebugState>>,
 }
 
 // SAFETY: the raw pointers point into memory the Vm owns (or into the Arc<Program> it holds);
@@ -402,6 +412,7 @@ impl Vm {
                 rc_regs: f.rc_regs as u32,
                 sig: f.closure_sig.unwrap_or(u32::MAX),
                 self_stride: f.self_stride as u32,
+                flags: std::ptr::null(),
             })
             .collect();
         // start small: an idle VM costs a few KiB; the stacks double when a call needs more
@@ -442,6 +453,8 @@ impl Vm {
             resume_pc: std::ptr::null(),
             spawned: Vec::new(),
             tasks: task::TaskPool::default(),
+            cur_task: None,
+            dbg: None,
         })
     }
 
@@ -473,14 +486,20 @@ impl Vm {
     /// builds do not do (the native stack would grow with every op): in a build with
     /// `debug_assertions` it silently falls back to `Match`.
     pub fn set_dispatch(&mut self, d: Dispatch) {
-        self.dispatch = if cfg!(debug_assertions) && d == Dispatch::Threaded {
+        // `Threaded` needs tail calls (not in debug builds); `Debug` is only a debugger's choice
+        let d = if (cfg!(debug_assertions) && d == Dispatch::Threaded) || d == Dispatch::Debug {
             Dispatch::Match
         } else {
             d
         };
+        // with a debugger attached the choice is remembered for the detach
+        match self.dbg.as_mut() {
+            Some(s) => s.saved = d,
+            None => self.dispatch = d,
+        }
     }
     pub fn dispatch(&self) -> Dispatch {
-        self.dispatch
+        self.dbg.as_ref().map_or(self.dispatch, |d| d.saved)
     }
     pub fn set_fuel(&mut self, fuel: i64) {
         self.limits.fuel = fuel;
@@ -678,6 +697,7 @@ impl Vm {
             let r = match self.dispatch {
                 Dispatch::Match => dispatch_match::run(self, ctx, func as usize),
                 Dispatch::Threaded => dispatch_threaded::run(self, ctx, func as usize),
+                Dispatch::Debug => dispatch_match::run_debug(self, ctx, func as usize),
             };
             match r {
                 Ok(()) => Ok(()),

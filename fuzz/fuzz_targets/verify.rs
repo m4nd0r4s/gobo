@@ -37,11 +37,13 @@ fuzz_target!(|data: &[u8]| {
             // half the inputs may yield, so `Suspend` and `Spawn` are verified both ways
             may_yield: n % 2 == 0,
             self_stride: 0,
+            locals: vec![],
         }],
         host: vec![],
         structs: vec![],
         tab: Default::default(),
         strings: vec!["a".into(), "bc".into()], ecs: Default::default(), asset_deps: vec![],
+        prelude_fns: 0,
     };
     if gobo_core::verify::verify(&prog).is_ok() {
         for d in [Dispatch::Match, Dispatch::Threaded] {

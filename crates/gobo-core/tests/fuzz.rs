@@ -454,6 +454,7 @@ fn rand_func(rng: &mut Rng, name: &str, nfuncs: usize) -> Function {
         closure_sig: None,
         may_yield: false,
         self_stride: 0,
+        locals: vec![],
     }
 }
 
@@ -473,6 +474,7 @@ fn random_bytecode_is_verified_or_rejected_and_verified_code_cannot_crash_the_vm
             strings: vec!["a".into(), "bc".into()],
             ecs: Default::default(),
             asset_deps: vec![],
+            prelude_fns: 0,
         };
         let r = std::panic::catch_unwind(|| verify(&prog));
         let ok = match r {

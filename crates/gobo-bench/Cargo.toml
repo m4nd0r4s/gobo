@@ -42,3 +42,7 @@ harness = false
 [[bench]]
 name = "binary_trees"
 harness = false
+
+[[bench]]
+name = "debugger"
+harness = false

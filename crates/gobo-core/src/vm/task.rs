@@ -176,6 +176,49 @@ impl TaskPool {
     pub fn record_bytes() -> usize {
         std::mem::size_of::<Task>()
     }
+    /// A suspended task's machine for the debugger: its frames (innermost first) and stacks.
+    pub fn stack_of(&self, r: TaskRef) -> Option<super::debug::TaskStack<'_>> {
+        use super::debug::{DbgFrame, TaskStack};
+        let t = self.get(r)?;
+        let mut frames = vec![DbgFrame {
+            func: t.func,
+            pc: t.pc.saturating_sub(1),
+            pbase: t.pbase,
+            rbase: t.rbase,
+        }];
+        for sf in t.frames.iter().rev() {
+            frames.push(DbgFrame {
+                func: sf.func,
+                pc: sf.ret_off.saturating_sub(1),
+                pbase: sf.pbase,
+                rbase: sf.rbase,
+            });
+        }
+        Some(TaskStack {
+            frames,
+            prim: &t.prim,
+            rc: &t.rc,
+        })
+    }
+
+    /// The task's owner, parent and what it waits for (the debugger's thread list).
+    pub fn describe(&self, r: TaskRef) -> Option<(u64, Option<TaskRef>, Wait, bool)> {
+        self.get(r).map(|t| (t.owner, t.parent, t.wait, t.paused))
+    }
+
+    /// Every live task, in creation order.
+    pub fn live_tasks(&self) -> Vec<TaskRef> {
+        self.order
+            .iter()
+            .filter_map(|&s| {
+                self.slab[s as usize].as_ref().map(|t| TaskRef {
+                    slot: s,
+                    seq: t.seq,
+                })
+            })
+            .collect()
+    }
+
     fn get(&self, r: TaskRef) -> Option<&Task> {
         self.slab
             .get(r.slot as usize)?
@@ -561,7 +604,12 @@ impl Vm {
         obj::set_heap_limit(
             pre.saturating_add(self.limits.heap_bytes.saturating_sub(self.leaked_bytes)),
         );
+        self.cur_task = Some(r);
+        if self.dbg.is_some() {
+            self.debug_task_resumes(r);
+        }
         let res = unsafe { self.run_resumed(ctx) };
+        self.cur_task = None;
         obj::set_heap_limit(usize::MAX);
         match res {
             Err(err) => {
@@ -790,6 +838,7 @@ impl Vm {
             match self.dispatch {
                 super::Dispatch::Match => super::dispatch_match::resume(self, ctx),
                 super::Dispatch::Threaded => super::dispatch_threaded::resume(self, ctx),
+                super::Dispatch::Debug => super::dispatch_match::resume_debug(self, ctx),
             }
         };
         match r {

@@ -624,6 +624,39 @@ impl Cx<'_> {
     }
 }
 
+/// The value of a local of a stopped (or suspended) machine: from its prim registers or the heap
+/// object an rc register points at. A register that holds no object any more (a scope that
+/// ended) reads as `none`.
+pub(crate) fn read_local(
+    prog: &crate::bytecode::Program,
+    v: &crate::bytecode::LocalVar,
+    f: &super::debug::DbgFrame,
+    prim: &[u64],
+    rc: &[usize],
+) -> Value {
+    let cx = Cx {
+        tys: Types {
+            structs: &prog.structs,
+            tab: &prog.tab,
+        },
+    };
+    if v.rc {
+        let at = f.rbase as usize + v.reg as usize;
+        match rc.get(at) {
+            // SAFETY: a non-null rc register of a live frame holds a retained object
+            Some(&p) if p != 0 => unsafe { cx.decode_obj(p, v.ty) },
+            _ => Value::None,
+        }
+    } else {
+        let w = cx.tys.width(v.ty) as usize;
+        let at = f.pbase as usize + v.reg as usize;
+        match prim.get(at..at + w.max(1)) {
+            Some(ws) if w > 0 => cx.decode_flat(v.ty, ws),
+            _ => Value::None,
+        }
+    }
+}
+
 impl crate::bytecode::Program {
     /// The VM words of a **flat** value of type `ty` (every field prim-shaped): what a host writes
     /// into an instance arena. `Entity` values are the integer `Value::Int(bits)`.

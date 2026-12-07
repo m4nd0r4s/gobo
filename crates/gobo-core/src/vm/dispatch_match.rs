@@ -8,16 +8,31 @@ use crate::bytecode::*;
 pub(super) unsafe fn run(vm: &mut Vm, ctx: *mut (), func: usize) -> Result<(), Trap> {
     unsafe {
         let f = vm.rt.as_ptr().add(func);
-        run_at(vm, ctx, f, (*f).code, 0, 0)
+        run_at::<false>(vm, ctx, f, (*f).code, 0, 0)
     }
 }
 
 /// Continue a suspended task: the machine state is the one `Suspend` saved in the `Vm`.
 pub(super) unsafe fn resume(vm: &mut Vm, ctx: *mut ()) -> Result<(), Trap> {
-    unsafe { run_at(vm, ctx, vm.cur, vm.resume_pc, vm.pbase, vm.rb) }
+    unsafe { run_at::<false>(vm, ctx, vm.cur, vm.resume_pc, vm.pbase, vm.rb) }
 }
 
-unsafe fn run_at(
+/// [`run`] with the debugger's hooks.
+pub(super) unsafe fn run_debug(vm: &mut Vm, ctx: *mut (), func: usize) -> Result<(), Trap> {
+    unsafe {
+        let f = vm.rt.as_ptr().add(func);
+        run_at::<true>(vm, ctx, f, (*f).code, 0, 0)
+    }
+}
+
+/// [`resume`] with the debugger's hooks.
+pub(super) unsafe fn resume_debug(vm: &mut Vm, ctx: *mut ()) -> Result<(), Trap> {
+    unsafe { run_at::<true>(vm, ctx, vm.cur, vm.resume_pc, vm.pbase, vm.rb) }
+}
+
+/// The machine, with `DEBUG` choosing at compile time whether the debugger's hooks exist: the
+/// plain instantiation is exactly the code of a VM that has no debugger.
+unsafe fn run_at<const DEBUG: bool>(
     vm: &mut Vm,
     ctx: *mut (),
     start: *const super::FuncRt,
@@ -37,12 +52,22 @@ unsafe fn run_at(
         let mut rb = start_rb;
         let mut fuel = vm.fuel;
 
+        let mut dmask = if DEBUG { vm.debug_mask() } else { 0 };
         macro_rules! trap {
             ($t:expr) => {{
+                let t = $t;
                 vm.fail_pc = pc;
                 vm.fail_f = f;
                 vm.fuel = fuel;
-                return Err($t);
+                if DEBUG {
+                    // an exception breakpoint stops here, with the machine at the faulting op
+                    vm.cur = f;
+                    vm.pbase = pbase;
+                    vm.rb = rb;
+                    vm.resume_pc = pc;
+                    vm.debug_trap(t, ctx);
+                }
+                return Err(t);
             }};
         }
         macro_rules! jump {
@@ -108,6 +133,32 @@ unsafe fn run_at(
         }
 
         loop {
+            if DEBUG {
+                let fl = if (*f).flags.is_null() {
+                    0
+                } else {
+                    *(*f).flags.add(pc.offset_from((*f).code) as usize)
+                };
+                if fl & dmask != 0
+                    || vm.debug_interrupt()
+                    || vm
+                        .dbg
+                        .as_ref()
+                        .is_some_and(|d| d.pause.load(std::sync::atomic::Ordering::Relaxed))
+                {
+                    // save the machine in the `Vm` for the hook to read
+                    vm.cur = f;
+                    vm.pbase = pbase;
+                    vm.rb = rb;
+                    vm.resume_pc = pc;
+                    vm.fuel = fuel;
+                    vm.debug_stop(fl, ctx);
+                    dmask = vm.debug_mask();
+                    fuel = vm.fuel;
+                    r_base = vm.r_ptr;
+                    p = vm.p_ptr.add(pbase);
+                }
+            }
             let ins = *pc;
             let op: Op = std::mem::transmute::<u8, Op>(op_of(ins));
             match op {
