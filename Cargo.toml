@@ -18,6 +18,7 @@ gobo-core = { path = "crates/gobo-core" }
 gobo-host = { path = "crates/gobo-host" }
 gobo-cli = { path = "crates/gobo-cli" }
 gobo-lsp = { path = "crates/gobo-lsp" }
+gobo-dap = { path = "crates/gobo-dap" }
 gobo-host-macros = { path = "crates/gobo-host-macros" }
 
 [workspace.lints.rust]

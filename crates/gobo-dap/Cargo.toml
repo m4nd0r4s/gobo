@@ -1,0 +1,15 @@
+[package]
+name = "gobo-dap"
+description = "The Gobo debugger: the Debug Adapter Protocol over the VM's hooks, coroutines as threads, watch and REPL under fuel (no Bevy)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+gobo-core.workspace = true
+gobo-syntax.workspace = true
+gobo-lsp.workspace = true
+
+[lints]
+workspace = true
