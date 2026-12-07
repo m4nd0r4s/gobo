@@ -184,6 +184,7 @@ fn check_impl<'a>(
                 .chain(cx.host_extra.iter().cloned())
                 .collect(),
             ecs: Default::default(),
+            asset_deps: Vec::new(),
         },
         diags: cx.diags,
         trace: cx.trace.unwrap_or_default(),
@@ -291,16 +292,23 @@ fn hx(ty: Ty, kind: HKind, span: Span) -> HExpr {
     HExpr { ty, kind, span }
 }
 
-fn edit_distance(a: &str, b: &str) -> usize {
+pub fn edit_distance(a: &str, b: &str) -> usize {
+    // optimal string alignment: an adjacent swap (`glwo` for `glow`) costs one edit
     let a: Vec<char> = a.chars().collect();
     let b: Vec<char> = b.chars().collect();
+    let mut prev2: Vec<usize> = vec![0; b.len() + 1];
     let mut prev: Vec<usize> = (0..=b.len()).collect();
     for i in 1..=a.len() {
         let mut cur = vec![i];
         for j in 1..=b.len() {
             let c = usize::from(a[i - 1] != b[j - 1]);
-            cur.push((prev[j] + 1).min(cur[j - 1] + 1).min(prev[j - 1] + c));
+            let mut v = (prev[j] + 1).min(cur[j - 1] + 1).min(prev[j - 1] + c);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                v = v.min(prev2[j - 2] + 1);
+            }
+            cur.push(v);
         }
+        prev2 = prev;
         prev = cur;
     }
     prev[b.len()]
@@ -1266,7 +1274,12 @@ impl Checker<'_> {
                 if let Some((_, ty)) = self.tparams.iter().rev().find(|(p, _)| p == n) {
                     return *ty;
                 }
+                // `alias::Type` of a `use asset` is a struct of that full name
+                if let Some(&id) = self.struct_ids.get(n.as_str()) {
+                    return Ty::Struct(id);
+                }
                 // `module::Type`: the module part only qualifies the name
+                let full = n.as_str();
                 let n = n.rsplit("::").next().unwrap_or(n);
                 match n {
                     "int" => Ty::Int,
@@ -1287,7 +1300,7 @@ impl Checker<'_> {
                                 .chain(self.enum_ids.keys().map(String::as_str));
                             let mut d = Diagnostic::error(
                                 "E0122",
-                                format!("cannot find type `{n}` in this scope"),
+                                format!("cannot find type `{full}` in this scope"),
                                 t.span,
                             );
                             if let Some(s) = suggest(n, cands) {
@@ -3469,10 +3482,10 @@ impl Checker<'_> {
         {
             return h;
         }
-        let Some(&sid) = self
-            .struct_ids
-            .get(name.name.rsplit("::").next().unwrap_or(&name.name))
-        else {
+        let Some(&sid) = self.struct_ids.get(name.name.as_str()).or_else(|| {
+            self.struct_ids
+                .get(name.name.rsplit("::").next().unwrap_or(&name.name))
+        }) else {
             let mut d = Diagnostic::error(
                 "E0122",
                 format!("cannot find struct `{}` in this scope", name.name),

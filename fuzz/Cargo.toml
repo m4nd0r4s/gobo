@@ -71,3 +71,10 @@ path = "fuzz_targets/lsp.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "asset"
+path = "fuzz_targets/asset.rs"
+test = false
+doc = false
+bench = false

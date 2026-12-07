@@ -357,6 +357,7 @@ fn tiny(code: Vec<u32>, prim: u16) -> Program {
         tab: Default::default(),
         strings: vec![],
         ecs: Default::default(),
+        asset_deps: vec![],
     }
 }
 

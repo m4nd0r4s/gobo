@@ -52,8 +52,9 @@ fn go(m: Mood, xs: [int]) -> Result<int, string> {
 test "t" { assert_eq(pick(1, 2), 2) }
 "#;
 
-const SEEDS: [&str; 9] = [
+const SEEDS: [&str; 10] = [
     NEW_SYNTAX,
+    include_str!("../../gobo-syntax/tests/corpus/l4b.gobo"),
     include_str!("../../gobo-syntax/tests/corpus/l3.gobo"),
     include_str!("../../gobo-syntax/tests/corpus/l2.gobo"),
     include_str!("../../gobo-syntax/tests/corpus/weapon.gobo"),
@@ -65,6 +66,13 @@ const SEEDS: [&str; 9] = [
 ];
 
 const TOKENS: &[&str] = &[
+    "use asset \"materials/crystal.mat.ron\" as crystal",
+    "use asset \"",
+    "use asset ",
+    " as ",
+    "crystal::Instance",
+    "beam_hit::Hit",
+    "beam_hit::Params { intensity: 1.0 }",
     "coro ",
     "coro fn ",
     "coro run() {",
@@ -207,6 +215,21 @@ fn pipeline(src: &str) {
         for d in &a.diagnostics {
             assert!(d.span.start <= d.span.end, "{:?}", d.span);
         }
+        // `use asset`: with a provider, without one, and with a provider that has nothing
+        let demo = gobo_core::assets::TestAssets::demo();
+        let b = gobo_core::analysis::analyze_with_assets(&parsed, None, &[], true, Some(&demo));
+        // (a user type named like a prelude type makes the *prelude's* diagnostics carry prelude
+        // offsets, a known limit; the invariant checked here is for the generated asset text)
+        if src.contains("use asset") && !src.contains("struct float") {
+            for d in &b.diagnostics {
+                assert!(
+                    d.span.start <= d.span.end && d.span.start as usize <= src.len(),
+                    "a diagnostic outside the file: {d:?}"
+                );
+            }
+        }
+        let _ = gobo_core::check_source_assets(src, None, &[], true, Some(&demo));
+        let _ = gobo_core::check_source_assets(src, None, &[], true, None);
         let _ = type_table("fuzz", src, &[]);
         if let Ok(p) = compile_source(src, &[]) {
             // a program the compiler emits must verify (the compiler and verifier agree)
@@ -449,6 +472,7 @@ fn random_bytecode_is_verified_or_rejected_and_verified_code_cannot_crash_the_vm
             tab: Default::default(),
             strings: vec!["a".into(), "bc".into()],
             ecs: Default::default(),
+            asset_deps: vec![],
         };
         let r = std::panic::catch_unwind(|| verify(&prog));
         let ok = match r {
@@ -582,4 +606,32 @@ fn programs_nested_up_to_the_limit_compile_on_a_tiny_stack() {
         .unwrap();
     t.join()
         .expect("a program nested within the limit crashed the compiler");
+}
+
+/// The schema text a RON asset provider reads is untrusted too (it comes from the project): any
+/// text is an `Err` or a provider, and a provider that is not what the script expects gives
+/// diagnostics inside the file, never a panic.
+#[test]
+fn asset_schemas_from_hostile_text_never_panic() {
+    const GOOD: &str = r#"(assets: {
+    "materials/crystal.mat.ron": (kind: "material", instance: [(name: "glow", ty: "float", default: "0.0"), (name: "tint", ty: "Color")]),
+    "vfx/beam_hit.vfx.ron": (kind: "vfx", params: [(name: "intensity", ty: "float", default: "1.0")], events: { "Hit": [(name: "energy", ty: "float")] }),
+})"#;
+    let script = include_str!("../../gobo-syntax/tests/corpus/l4b.gobo");
+    let mut rng = Rng(0xA55E_7000_1234_5678);
+    for _ in 0..4_000 {
+        let schema = mutate(GOOD, &mut rng);
+        let r = std::panic::catch_unwind(|| {
+            if let Ok(p) = gobo_core::assets::RonAssets::from_text(&schema) {
+                let parsed = gobo_syntax::parse_module(script);
+                let a =
+                    gobo_core::analysis::analyze_with_assets(&parsed, None, &[], true, Some(&p));
+                for d in &a.diagnostics {
+                    assert!(d.span.start as usize <= script.len(), "{d:?}");
+                }
+                let _ = gobo_core::compile_with_assets(script, "", &[], &p);
+            }
+        });
+        assert!(r.is_ok(), "the asset provider panicked on:\n{schema}");
+    }
 }

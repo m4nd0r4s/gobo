@@ -822,6 +822,30 @@ impl<'a> Parser<'a> {
     /// `use a::b`, `use a::b::{c, d}`
     fn use_inner(&mut self) {
         self.bump();
+        // `use asset "materials/crystal.mat.ron" as crystal`: the schema of a project asset as types
+        if self.at(K::Ident)
+            && self.text() == "asset"
+            && matches!(self.tok(1).kind, K::StringLit | K::StrBegin)
+        {
+            self.bump(); // `asset`
+            if self.at(K::StrBegin) {
+                self.diags.push(
+                    Diagnostic::error(
+                        "E0240",
+                        "the path of `use asset` must be a plain string",
+                        self.tok(0).span,
+                    )
+                    .with_help("write the path without `{..}` interpolation"),
+                );
+                self.interp_expr();
+            } else {
+                self.bump(); // the path
+            }
+            if self.expect(K::AsKw, "`as` and a name for the asset") {
+                self.expect(K::Ident, "a name for the asset");
+            }
+            return;
+        }
         self.expect(K::Ident, "a module name");
         while self.at(K::ColonColon) {
             self.bump();

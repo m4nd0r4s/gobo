@@ -71,6 +71,29 @@ pub fn lower(tree: &SyntaxTree, diags: &mut Vec<Diagnostic>) -> Module {
                     );
                 items.push(Item::Module(name));
             }
+            K::UseDecl if n.child_tokens().any(|t| t.kind() == K::StringLit) => {
+                let toks: Vec<_> = n.child_tokens().collect();
+                let lit = toks.iter().find(|t| t.kind() == K::StringLit).unwrap();
+                let text = lit.text();
+                let path = text.strip_prefix('"').unwrap_or(text);
+                let path = path.strip_suffix('"').unwrap_or(path).to_string();
+                let alias = toks
+                    .iter()
+                    .skip_while(|t| t.kind() != K::AsKw)
+                    .find(|t| t.kind() == K::Ident)
+                    .map(|t| Ident {
+                        name: t.text().to_string(),
+                        span: t.span(),
+                    });
+                if let Some(alias) = alias {
+                    items.push(Item::UseAsset(UseAssetDecl {
+                        path,
+                        path_span: lit.span(),
+                        alias,
+                        span: trimmed(n),
+                    }));
+                }
+            }
             K::UseDecl => {
                 let toks: Vec<_> = n.child_tokens().collect();
                 let mut path = Vec::new();

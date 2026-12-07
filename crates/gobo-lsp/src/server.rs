@@ -232,6 +232,9 @@ impl Server {
 
     fn add_root(&mut self, path: &std::path::Path) {
         self.ws.add_root(path);
+        if self.ws.schemas.is_none() {
+            self.ws.load_asset_schemas();
+        }
         if self.ws.roots.len() == 1 {
             let dir = path.join("assets");
             self.ws.assets = Box::new(DirAssets {
@@ -435,6 +438,10 @@ impl Server {
                     let uri = c.get("uri").and_then(Json::as_str).unwrap_or("");
                     let deleted = c.get("type").and_then(Json::as_u32) == Some(3);
                     self.ws.file_changed(uri, deleted);
+                    if uri.ends_with("assets.schema.ron") {
+                        // the project's asset schemas changed: every `use asset` is checked again
+                        self.ws.load_asset_schemas();
+                    }
                 }
                 self.touch_all();
             }

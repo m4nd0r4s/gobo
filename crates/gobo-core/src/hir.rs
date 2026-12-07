@@ -23,6 +23,8 @@ pub struct Hir {
     pub host: Vec<HostSig>,
     /// Behaviours, components, events, systems and queries (see [`crate::ecs`]).
     pub ecs: crate::ecs::EcsInfo,
+    /// The `use asset` declarations the script was checked against (see [`crate::assets`]).
+    pub asset_deps: Vec<crate::assets::AssetDep>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

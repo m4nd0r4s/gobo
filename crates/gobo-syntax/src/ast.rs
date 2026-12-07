@@ -21,6 +21,8 @@ pub enum Item {
     Trait(TraitDecl),
     Impl(ImplDecl),
     Use(UseDecl),
+    /// `use asset "path" as name`: the schema of a project asset as types (`name::Instance`).
+    UseAsset(UseAssetDecl),
     Test(TestDecl),
     /// `behaviour Door requires Transform { .. }` (desugared by `gobo_core::ecs`).
     Behaviour(BehaviourDecl),
@@ -143,6 +145,19 @@ pub struct UseDecl {
     pub path: Vec<Ident>,
     /// The imported names; empty for `use a::b` (the last segment is then the imported name).
     pub names: Vec<Ident>,
+    pub span: Span,
+}
+
+/// `use asset "materials/crystal.mat.ron" as crystal`. The host's asset provider supplies the
+/// schema; `gobo_core::assets` turns it into the structs `crystal::Instance`, `crystal::Params`
+/// and one per typed event.
+#[derive(Clone, Debug)]
+pub struct UseAssetDecl {
+    /// The asset path, as written (forward slashes, relative to the project).
+    pub path: String,
+    /// The span of the path literal (quotes included).
+    pub path_span: Span,
+    pub alias: Ident,
     pub span: Span,
 }
 

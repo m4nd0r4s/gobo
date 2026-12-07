@@ -45,6 +45,18 @@ pub fn analyze(
     host: &[HostSig],
     bodies: bool,
 ) -> Analysis {
+    analyze_with_assets(parsed, interface, host, bodies, None)
+}
+
+/// As [`analyze`], with the host's asset provider for `use asset`. The dependencies of the
+/// script are in `hir.asset_deps`.
+pub fn analyze_with_assets(
+    parsed: &Parsed,
+    interface: Option<&Parsed>,
+    host: &[HostSig],
+    bodies: bool,
+    assets: Option<&dyn crate::assets::AssetSchemaProvider>,
+) -> Analysis {
     let mut diags = parsed.diagnostics.clone();
     let (mut module, prelude_items) = crate::with_prelude(&parsed.module);
     let mut interface_items = 0;
@@ -54,6 +66,8 @@ pub fn analyze(
         module.items.extend(ip.module.items.iter().cloned());
         module.items.extend(user);
     }
+    let ex = crate::assets::expand(&mut module, parsed.tree.source().len() as u32, assets);
+    diags.extend(ex.diags.iter().cloned());
     sugar::apply(&mut module, prelude_items);
     let ds = ecs::desugar(module, prelude_items);
     diags.extend(ds.diags);
@@ -85,6 +99,8 @@ pub fn analyze(
         diags.extend(coro::analyze(&mut hir, &ds.info));
     }
     hir.ecs = ds.info;
+    hir.asset_deps = ex.deps.clone();
+    ex.adjust(&mut diags);
     diags.sort_by_key(|d| (d.span.start, d.span.end));
     diags.dedup_by(|a, b| a.code == b.code && a.span == b.span && a.message == b.message);
     Analysis {

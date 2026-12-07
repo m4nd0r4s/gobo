@@ -59,7 +59,7 @@ pub fn def_location(ws: &Workspace, doc: &Document, a: &FileAnalysis, def: DefId
             ("uri", doc.uri.clone().into()),
             ("range", range_json(doc, d.span)),
         ])),
-        Origin::Prelude => None,
+        Origin::Prelude | Origin::Asset => None,
         Origin::Interface(i) => {
             let uri = ws.interface_uri(i)?;
             let text = text_of(ws, &uri)?;
@@ -248,6 +248,14 @@ pub fn hover(doc: &Document, a: &FileAnalysis, offset: u32) -> Json {
             ("range", range_json(doc, span)),
         ])
     };
+    // the path of `use asset "..."`: what the asset's schema offers
+    if let Some(info) = a
+        .assets
+        .iter()
+        .find(|i| i.path_span.start <= offset && offset <= i.path_span.end)
+    {
+        return md(info.summary(), info.path_span);
+    }
     if let Some((span, id)) = a.index.at(offset) {
         let d = &a.index.defs[id];
         let mut head = d.detail.clone();
@@ -688,7 +696,7 @@ pub fn declared_symbols(m: &Module) -> Vec<Sym> {
                 sel: Span::new(t.span.start, t.span.start),
                 children: vec![],
             }),
-            Item::Use(_) | Item::Module(_) => {}
+            Item::Use(_) | Item::UseAsset(_) | Item::Module(_) => {}
         }
     }
     out

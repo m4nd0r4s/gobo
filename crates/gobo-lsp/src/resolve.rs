@@ -112,6 +112,8 @@ pub enum Origin {
     Prelude,
     /// The i-th interface file of the workspace.
     Interface(usize),
+    /// A type a `use asset` made from an asset's schema (no place to go to).
+    Asset,
 }
 
 #[derive(Clone, Debug)]
@@ -158,6 +160,61 @@ pub struct SymbolIndex {
     pub fields: HashMap<(String, String), DefId>,
     pub variants: HashMap<(String, String), DefId>,
     pub host_qualified: HashMap<String, DefId>,
+    /// The types `use asset` made, by `alias::Type`.
+    pub asset_types: HashMap<String, DefId>,
+}
+
+/// One `use asset "path" as alias` of the file, with what the provider said about it.
+#[derive(Clone, Debug)]
+pub struct AssetInfo {
+    pub alias: String,
+    pub path: String,
+    pub alias_span: Span,
+    pub path_span: Span,
+    pub schema: Option<gobo_core::assets::AssetSchema>,
+}
+
+impl AssetInfo {
+    /// The markdown the editor shows for the asset: kind, path and the types it provides.
+    pub fn summary(&self) -> String {
+        let mut s = format!(
+            "```gobo
+use asset \"{}\" as {}\n```",
+            self.path, self.alias
+        );
+        match &self.schema {
+            None => s.push_str("\n\n_no schema: the asset provider does not know this path_"),
+            Some(sc) => {
+                if !sc.kind.is_empty() {
+                    s.push_str(&format!("\n\nA {} asset.", sc.kind));
+                }
+                for ty in sc.type_names() {
+                    let fields = sc.fields_of(&ty).unwrap_or(&[]);
+                    s.push_str(&format!(
+                        "\n\n```gobo\n{}\n```",
+                        asset_struct_text(&self.alias, &ty, fields)
+                    ));
+                }
+            }
+        }
+        s
+    }
+}
+
+pub fn asset_struct_text(
+    alias: &str,
+    ty: &str,
+    fields: &[gobo_core::assets::AssetField],
+) -> String {
+    let mut s = format!("struct {alias}::{ty} {{\n");
+    for f in fields {
+        match &f.default {
+            Some(d) => s.push_str(&format!("    {}: {} = {d}\n", f.name, f.ty)),
+            None => s.push_str(&format!("    {}: {}\n", f.name, f.ty)),
+        }
+    }
+    s.push('}');
+    s
 }
 
 impl SymbolIndex {
@@ -225,6 +282,9 @@ struct Resolver<'a> {
     scope: Vec<(String, DefId)>,
     behaviour_methods: HashMap<String, DefId>,
     impl_type: Option<String>,
+    assets: &'a [AssetInfo],
+    asset_types: HashMap<String, DefId>,
+    asset_alias: HashMap<String, DefId>,
 }
 
 /// Build the index of one file. `iface` are the interface files, in order; `user` the parsed
@@ -236,6 +296,7 @@ pub fn index(
     iface: &[InterfaceFile<'_>],
     an: &Analysis,
     ty_at: &HashMap<(u32, u32), gobo_core::ty::Ty>,
+    assets: &[AssetInfo],
 ) -> SymbolIndex {
     let mut r = Resolver {
         src,
@@ -253,6 +314,9 @@ pub fn index(
         scope: Vec::new(),
         behaviour_methods: HashMap::new(),
         impl_type: None,
+        assets,
+        asset_types: HashMap::new(),
+        asset_alias: HashMap::new(),
     };
     // 1. declarations: the prelude, the interfaces, then the file (the user's names win)
     r.declare_items(prelude, Origin::Prelude);
@@ -274,6 +338,7 @@ pub fn index(
         fields: r.fields,
         variants: r.variants,
         host_qualified: r.host_qualified,
+        asset_types: r.asset_types,
     }
 }
 
@@ -503,7 +568,53 @@ impl Resolver<'_> {
                 }
                 Item::Behaviour(b) => self.declare_behaviour(b, origin),
                 Item::Module(id) => module = id.name.clone(),
-                Item::Use(_) | Item::Test(_) | Item::Validate(_) => {}
+                Item::UseAsset(u) if origin == Origin::User => self.declare_asset(u),
+                Item::UseAsset(_) | Item::Use(_) | Item::Test(_) | Item::Validate(_) => {}
+            }
+        }
+    }
+
+    /// `use asset "path" as alias`: the alias, the types its schema makes and their fields.
+    fn declare_asset(&mut self, u: &UseAssetDecl) {
+        let Some(info) = self.assets.iter().find(|a| a.alias == u.alias.name) else {
+            return;
+        };
+        let mut d = Self::base_def(
+            &u.alias.name,
+            DefKind::Module,
+            Origin::User,
+            u.alias.span,
+            u.span,
+        );
+        d.detail = format!("asset \"{}\"", u.path);
+        d.doc = info.summary();
+        let alias_def = self.add_def(d);
+        self.asset_alias.insert(u.alias.name.clone(), alias_def);
+        let Some(schema) = &info.schema else { return };
+        for ty in schema.type_names() {
+            let fields = schema.fields_of(&ty).unwrap_or(&[]);
+            let qualified = format!("{}::{ty}", u.alias.name);
+            let mut sd = Self::base_def(
+                &qualified,
+                DefKind::Struct,
+                Origin::Asset,
+                u.alias.span,
+                u.span,
+            );
+            sd.detail = asset_struct_text(&u.alias.name, &ty, fields);
+            sd.doc = format!("From the asset \"{}\".", u.path);
+            let sid = self.add_def(sd);
+            self.asset_types.insert(qualified.clone(), sid);
+            for f in fields {
+                let mut fd =
+                    Self::base_def(&f.name, DefKind::Field, Origin::Asset, u.alias.span, u.span);
+                fd.parent = Some(sid);
+                fd.doc = f.doc.clone();
+                fd.detail = format!("{}: {}", f.name, f.ty);
+                let id = self.add_def(fd);
+                self.fields
+                    .entry((qualified.clone(), f.name.clone()))
+                    .or_insert(id);
             }
         }
     }
@@ -691,6 +802,11 @@ impl Resolver<'_> {
                 if self.text(span) != tail {
                     return;
                 }
+                if n.contains("::")
+                    && self.asset_ref(n, Span::new(t.span.end - n.len() as u32, t.span.end))
+                {
+                    return;
+                }
                 if let Some(&(_, id)) = self
                     .scope
                     .iter()
@@ -796,6 +912,9 @@ impl Resolver<'_> {
         if self.text(span) != name {
             return;
         }
+        if name.contains("::") && self.asset_ref(name, span) {
+            return;
+        }
         if let Some((head, tail)) = name.rsplit_once("::") {
             let tail_span = Span::new(span.end - tail.len() as u32, span.end);
             let head_ty = head.rsplit("::").next().unwrap_or(head);
@@ -825,6 +944,21 @@ impl Resolver<'_> {
         } else if let Some(d) = self.resolve_fn_name(name) {
             self.add_ref(span, d, false);
         }
+    }
+
+    /// `alias::Type` written at `span`: refer to the alias and to the type the asset made.
+    fn asset_ref(&mut self, name: &str, span: Span) -> bool {
+        let Some(&ty) = self.asset_types.get(name) else {
+            return false;
+        };
+        let (alias, tail) = name.split_once("::").unwrap_or((name, ""));
+        let alias_span = Span::new(span.start, span.start + alias.len() as u32);
+        let tail_span = Span::new(span.end - tail.len() as u32, span.end);
+        if let Some(&a) = self.asset_alias.get(alias) {
+            self.add_ref(alias_span, a, false);
+        }
+        self.add_ref(tail_span, ty, false);
+        true
     }
 
     // ---- the walk -------------------------------------------------------------------------
@@ -898,6 +1032,11 @@ impl Resolver<'_> {
                 }
             }
             Item::Behaviour(b) => self.walk_behaviour(b),
+            Item::UseAsset(u) => {
+                if let Some(&id) = self.asset_alias.get(&u.alias.name) {
+                    self.add_ref(u.alias.span, id, false);
+                }
+            }
             Item::Module(_) => {}
         }
     }

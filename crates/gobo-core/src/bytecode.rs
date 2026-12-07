@@ -164,6 +164,9 @@ pub struct Program {
     pub strings: Vec<String>,
     /// The ECS side: behaviours and their hooks, components, systems, queries.
     pub ecs: crate::ecs::EcsInfo,
+    /// The assets the script's `use asset` declarations named, with the schema each had when the
+    /// script was compiled (a host reloads the script when one changes: `assets::stale`).
+    pub asset_deps: Vec<crate::assets::AssetDep>,
 }
 
 impl Program {

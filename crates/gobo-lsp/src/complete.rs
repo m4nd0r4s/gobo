@@ -484,6 +484,13 @@ fn paths(cx: &Cx<'_>, it: &mut Items, head: &str) {
         }
     }
     let prefix = format!("{head}::");
+    // `crystal::`: the types an asset's schema made
+    for (q, id) in &ix.asset_types {
+        if let Some(n) = q.strip_prefix(&prefix) {
+            let d = &ix.defs[*id];
+            it.add(n, kind::STRUCT, "asset type", &d.doc, "0");
+        }
+    }
     for (q, id) in &ix.host_qualified {
         if let Some(n) = q.strip_prefix(&prefix) {
             let d = &ix.defs[*id];
@@ -609,7 +616,13 @@ fn placeholder_type(cx: &Cx<'_>, dot: u32) -> Option<String> {
     patched.insert_str(cx.offset as usize, "__c");
     let (parsed, _) = gobo_syntax::incremental::reparse(&cx.doc.parsed, &patched, false);
     let iface = cx.ws.interface();
-    let a = FileAnalysis::build(&parsed, &iface, cx.ws.interface_version(), true);
+    let a = FileAnalysis::build(
+        &parsed,
+        &iface,
+        cx.ws.interface_version(),
+        true,
+        cx.ws.schemas.as_deref(),
+    );
     find(&a)
 }
 

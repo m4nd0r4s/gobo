@@ -22,7 +22,7 @@
 #    every edit) and the keystroke latency budget (2,000 lines, 50 ms); and the VS Code extension's
 #    files are valid (node, if present);
 # 7. a short libFuzzer run of every target (parse, pipeline, verify, ron, fmt, interface,
-#    reparse, lsp) when
+#    reparse, lsp, asset) when
 #    nightly and cargo-fuzz exist (GOBO_FUZZ_SECS, default 20; set 0 to skip), seeded with the
 #    syntax corpus (L2 ECS and L3 coroutine syntax included) and fuzz/gobo.dict;
 #    the deterministic fuzz of the core tests (`mutated_sources_never_panic`) runs in step 3.
@@ -94,7 +94,7 @@ fi
 
 secs="${GOBO_FUZZ_SECS:-20}"
 if [ "$secs" != 0 ] && command -v cargo-fuzz >/dev/null 2>&1 && rustup toolchain list | grep -q '^nightly'; then
-  for t in parse pipeline verify ron fmt interface reparse lsp; do
+  for t in parse pipeline verify ron fmt interface reparse lsp asset; do
     step "fuzz $t (${secs}s)"
     # the sanitizer retains freed memory on macOS: do not trip over its RSS accounting
     # the corpus of the syntax tests (including the L3 coroutine syntax) seeds every target, and

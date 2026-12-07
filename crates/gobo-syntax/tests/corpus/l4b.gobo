@@ -1,0 +1,23 @@
+// L4b: `use asset "path" as name` (the schema of a project asset as types of the script)
+use asset "materials/crystal.mat.ron" as crystal
+use asset "vfx/beam_hit.vfx.ron" as beam_hit
+use asset "materials/dissolve.mat.ron"   as dissolve
+
+/// The glow of a crystal, from its per-instance record.
+fn glow_of(i: crystal::Instance) -> float { i.glow * 4.0 }
+
+fn make(k: float) -> crystal::Instance {
+    crystal::Instance { glow: k, tint: Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 } }
+}
+
+fn params(c: Color) -> beam_hit::Params { beam_hit::Params { tint: c, intensity: 3.0 } }
+
+fn energy(h: beam_hit::Hit) -> float { h.energy }
+
+fn fade(d: dissolve::Instance, k: float) -> dissolve::Instance {
+    dissolve::Instance { threshold: d.threshold + k }
+}
+
+test "an asset type is a struct" {
+    assert_eq(glow_of(make(0.5)), 2.0)
+}

@@ -485,6 +485,8 @@ pub struct Engine<C> {
     /// The function behind `ecs$q::rc_get_*` and `rc_set_*` (a behaviour's reference-counted
     /// fields, which cross as `Value`s).
     rc_values: Option<gobo_core::vm::ValuesHostFn>,
+    /// Where `use asset "path" as name` finds the asset's schema (none: it is an error).
+    assets: Option<Arc<dyn gobo_core::assets::AssetSchemaProvider>>,
     _c: PhantomData<fn(&mut C)>,
 }
 
@@ -503,8 +505,15 @@ impl<C> Engine<C> {
             dispatch: Dispatch::Match,
             rows: None,
             rc_values: None,
+            assets: None,
             _c: PhantomData,
         }
+    }
+    /// Give scripts `use asset "path" as name`: the provider answers what each asset holds
+    /// (`gobo_core::assets`). Prism's `prism_gobo` plugs its asset database in here.
+    pub fn assets(mut self, p: Arc<dyn gobo_core::assets::AssetSchemaProvider>) -> Engine<C> {
+        self.assets = Some(p);
+        self
     }
     /// Bind the host functions the ECS vocabulary compiles to: `fetch` fills the rows of
     /// `query<..>` (and the entities of `removed<..>()`), `commit` receives the rows back, and
@@ -565,16 +574,15 @@ impl<C> Engine<C> {
     /// the program.
     pub fn compile(&self, src: &str) -> Result<(gobo_core::hir::Hir, Program), Vec<Diagnostic>> {
         let iface = self.goboi();
-        let hir = gobo_core::check_source_with(src, Some(&iface), &[], true)?;
+        let hir =
+            gobo_core::check_source_assets(src, Some(&iface), &[], true, self.assets.as_deref())?;
         let prog = gobo_core::compile::compile_with(&hir, gobo_core::compile::Options::default())?;
         Ok((hir, prog))
     }
 
     /// Compile, verify and instantiate a VM for `src`.
     pub fn load(&self, src: &str) -> Result<Runtime<C>, LoadError> {
-        let iface = self.goboi();
-        let prog: Program =
-            gobo_core::compile_with_interface(src, &iface, &[]).map_err(LoadError::Compile)?;
+        let (_, prog) = self.compile(src).map_err(LoadError::Compile)?;
         self.instantiate(prog)
     }
 

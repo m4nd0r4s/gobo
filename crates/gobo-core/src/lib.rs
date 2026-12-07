@@ -4,6 +4,7 @@
 #![deny(unsafe_code)]
 
 pub mod analysis;
+pub mod assets;
 pub mod bytecode;
 pub mod check;
 pub mod compile;
@@ -292,6 +293,17 @@ pub fn compile_with_interface(
     compile::compile_with(&hir, compile::Options::default())
 }
 
+/// As [`compile_with_interface`], with an asset provider for `use asset`.
+pub fn compile_with_assets(
+    src: &str,
+    interface: &str,
+    host: &[HostSig],
+    assets: &dyn assets::AssetSchemaProvider,
+) -> Result<bytecode::Program, Vec<Diagnostic>> {
+    let hir = check_source_assets(src, Some(interface), host, true, Some(assets))?;
+    compile::compile_with(&hir, compile::Options::default())
+}
+
 /// Parse and type-check (no code generation).
 pub fn check_source(
     src: &str,
@@ -308,6 +320,18 @@ pub fn check_source_with(
     host: &[HostSig],
     bodies: bool,
 ) -> Result<hir::Hir, Vec<Diagnostic>> {
+    check_source_assets(src, interface, host, bodies, None)
+}
+
+/// As [`check_source_with`], with the host's asset provider for `use asset "path" as name`
+/// (without one, every `use asset` is an error: the host cannot say what the asset holds).
+pub fn check_source_assets(
+    src: &str,
+    interface: Option<&str>,
+    host: &[HostSig],
+    bodies: bool,
+    assets: Option<&dyn assets::AssetSchemaProvider>,
+) -> Result<hir::Hir, Vec<Diagnostic>> {
     let parsed = gobo_syntax::parse_module(src);
     if parse_errors(&parsed) {
         return Err(parsed.diagnostics);
@@ -323,6 +347,15 @@ pub fn check_source_with(
         let user: Vec<_> = module.items.split_off(prelude_items);
         module.items.extend(ip.module.items);
         module.items.extend(user);
+    }
+    // `use asset "path" as name` becomes the structs of the asset's schema
+    let ex = assets::expand(&mut module, src.len() as u32, assets);
+    if ex
+        .diags
+        .iter()
+        .any(|d| d.severity == gobo_syntax::Severity::Error)
+    {
+        return Err(ex.diags);
     }
     // the coroutine sugar (`wait_until(|| ..)`, `tween`, `ease::name`), then behaviours,
     // components, systems and queries become structs, impls and functions
@@ -352,13 +385,19 @@ pub fn check_source_with(
             interface_items,
             bodies,
         },
-    )?;
+    )
+    .map_err(|mut d| {
+        ex.adjust(&mut d);
+        d
+    })?;
     let mut post = ecs::validate(&hir, &ds.info);
     post.extend(coro::analyze(&mut hir, &ds.info));
     if !post.is_empty() {
+        ex.adjust(&mut post);
         return Err(post);
     }
     hir.ecs = ds.info;
+    hir.asset_deps = ex.deps;
     Ok(hir)
 }
 

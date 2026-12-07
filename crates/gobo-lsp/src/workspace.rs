@@ -203,6 +203,9 @@ pub struct Workspace {
     disk_scripts: BTreeMap<String, Parsed>,
     pub roots: Vec<PathBuf>,
     pub assets: Box<dyn AssetProvider>,
+    /// What `use asset "path" as name` makes of an asset (its schema): the Studio plugs in the
+    /// asset database (`prism_gobo`), the stand-alone server reads `assets.schema.ron`.
+    pub schemas: Option<std::sync::Arc<dyn gobo_core::assets::AssetSchemaProvider>>,
     /// What the running game reports (the debugger's and the Studio's task list).
     pub tasks: TaskView,
     /// Rename of an export or variant adds `@was("old")`.
@@ -229,6 +232,7 @@ impl Workspace {
             disk_scripts: BTreeMap::new(),
             roots: Vec::new(),
             assets: Box::new(NoAssets),
+            schemas: None,
             tasks: TaskView::default(),
             rename_adds_was: true,
             hints: HintConfig::default(),
@@ -405,9 +409,43 @@ impl Workspace {
             &iface,
             self.iface_version,
             true,
+            self.schemas.as_deref(),
         ));
         *d.analysis.borrow_mut() = Some(a.clone());
         Some(a)
+    }
+
+    /// Plug in the schemas of `use asset` (or remove them with `None`); every open script is
+    /// analysed again.
+    pub fn set_asset_schemas(
+        &mut self,
+        p: Option<std::sync::Arc<dyn gobo_core::assets::AssetSchemaProvider>>,
+    ) {
+        self.schemas = p;
+        self.bump_interfaces();
+    }
+
+    /// Read `assets.schema.ron` from the project roots (the first that has one) and use it as
+    /// the schema provider. Returns what happened, for the log.
+    pub fn load_asset_schemas(&mut self) -> Option<Result<usize, String>> {
+        for r in self.roots.clone() {
+            for candidate in [
+                r.join("assets.schema.ron"),
+                r.join("assets").join("assets.schema.ron"),
+            ] {
+                if candidate.is_file() {
+                    return Some(match gobo_core::assets::RonAssets::from_file(&candidate) {
+                        Ok(a) => {
+                            let n = a.len();
+                            self.set_asset_schemas(Some(std::sync::Arc::new(a)));
+                            Ok(n)
+                        }
+                        Err(e) => Err(e),
+                    });
+                }
+            }
+        }
+        None
     }
 
     /// The uri of the i-th interface file of the merge.

@@ -1,7 +1,8 @@
 //! Everything the editor knows about one file at one version: the parse, the checker's
 //! diagnostics, the type trace and the name index.
-use crate::resolve::{self, InterfaceFile, SymbolIndex};
+use crate::resolve::{self, AssetInfo, InterfaceFile, SymbolIndex};
 use gobo_core::analysis::{self, Analysis};
+use gobo_core::assets::AssetSchemaProvider;
 use gobo_core::ty::Ty;
 use gobo_syntax::{Parsed, Span};
 use std::collections::HashMap;
@@ -55,6 +56,8 @@ pub struct FileAnalysis {
     pub ty_at: HashMap<(u32, u32), Ty>,
     /// The version of the interface set this analysis used.
     pub iface_version: u64,
+    /// The `use asset` declarations of the file with the schemas the provider gave.
+    pub assets: Vec<AssetInfo>,
 }
 
 impl FileAnalysis {
@@ -63,9 +66,25 @@ impl FileAnalysis {
         iface: &MergedInterface,
         iface_version: u64,
         bodies: bool,
+        schemas: Option<&dyn AssetSchemaProvider>,
     ) -> FileAnalysis {
         let interface = (!iface.files.is_empty()).then_some(&iface.parsed);
-        let core = analysis::analyze(parsed, interface, &[], bodies);
+        let core = analysis::analyze_with_assets(parsed, interface, &[], bodies, schemas);
+        let assets: Vec<AssetInfo> = parsed
+            .module
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                gobo_syntax::ast::Item::UseAsset(u) => Some(AssetInfo {
+                    alias: u.alias.name.clone(),
+                    path: u.path.clone(),
+                    alias_span: u.alias.span,
+                    path_span: u.path_span,
+                    schema: schemas.and_then(|p| p.schema(&u.path).ok()),
+                }),
+                _ => None,
+            })
+            .collect();
         let ty_at: HashMap<(u32, u32), Ty> = core
             .trace
             .exprs
@@ -88,12 +107,14 @@ impl FileAnalysis {
             &files,
             &core,
             &ty_at,
+            &assets,
         );
         FileAnalysis {
             core,
             index,
             ty_at,
             iface_version,
+            assets,
         }
     }
 
