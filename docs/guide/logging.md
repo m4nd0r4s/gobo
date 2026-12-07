@@ -4,6 +4,7 @@
 > VS Code and a Bevy game (`bevy_gobo`). The Studio's Console panel is not built yet (see the end).
 
 ```gobo
+use log
 fn on_hit(damage: float, hp: float) {
     print("hp={hp}")                           // plain text, never filtered
     log::trace("raw damage {damage}")          // the five levels, finest first

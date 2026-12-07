@@ -15,6 +15,7 @@ A behaviour is a component. `behaviour Door { .. }` becomes one Bevy component p
 ## 2. A behaviour
 
 ```gobo
+use math
 event Interacted { by: Entity }
 
 /// A hinged door.
@@ -25,7 +26,7 @@ behaviour Door requires Transform {
     var target: float = 0.0
 
     on update(dt: float) {
-        openness = approach(openness, target, 2.0 * dt)
+        openness = math::approach(openness, target, 2.0 * dt)
         self.entity.rotation = Quat { x: 0.0, y: openness * open_angle, z: 0.0, w: 1.0 }
     }
 
@@ -236,6 +237,7 @@ behaviour Watcher {
 ## 7. Systems and queries
 
 ```gobo
+use math
 component Health { max: float = 100.0, current: float = 100.0 }
 component Regen { per_second: float = 2.0 }
 component Dead { }
@@ -243,7 +245,7 @@ component Dead { }
 @schedule(Update)
 system regenerate(dt: float) {
     for (var health, regen) in query<mut Health, Regen>(without: Dead) {
-        health.current = min(health.max, health.current + regen.per_second * dt)
+        health.current = math::min(health.max, health.current + regen.per_second * dt)
     }
 }
 
@@ -260,7 +262,7 @@ system reap() {
 * **`removed<C>()`** is an iterator over the entities that lost `C` since the world's trackers were last cleared (once per frame in a normal app): `for e in removed<Marker>() { .. }`.
 * **Change ticks, as Bevy has them:** `changed:` and `added:` mean *since this system last ran*; a system does not see its own writes from its previous run. A `mut` item is written back **only for the cells the script changed**, so an unchanged value never marks `Changed`. `a ?= b` assigns only if different (`if a != b { a = b }`).
 * **Cost:** a query is two host calls, not two per entity: the host copies the rows into a list of flat structs, the loop runs over the list inside the VM, and the changed cells are written back once. Rust components cross by `#[derive(GoboData)]` (direct field loads) or by reflection (any `#[reflect(Component, Default)]` struct of numbers and math types, no derive).
-* **Commands:** `insert(e, C { .. })`, `remove(e, C)`, `trigger(e, Ev { .. })` (or `e.trigger(Ev { .. })`), `send(Msg { .. })` and `despawn(e)` take effect at the points the stage order above says. `trigger` and `send` take a *literal* of an `event` or `message` type.
+* **Commands:** `spawn(C { .. }, ..)`, `insert(e, C { .. })`, `remove(e, C)`, `trigger(e, Ev { .. })` (or `e.trigger(Ev { .. })`), `send(Msg { .. })`, `set_res(r)` and `despawn(e)` take effect at the points the stage order above says. See [spawning](spawning.md): `spawn`, `insert`, `set_res`, `send` and `trigger` take any expression of the right kind of type, not only literals, and `despawn` is applied after the stage.
 
 `system` parameters are `dt: float` or none. A trap in a system disables that system and reports a Problem.
 

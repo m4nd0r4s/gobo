@@ -109,6 +109,7 @@ The tour is written as the scripts a Studio user actually writes. Syntax decisio
 ### 3.1 A door that opens (a behaviour with exported fields)
 
 ```gobo
+use math
 // assets/scripts/door.gobo
 use game::audio::play_sound
 
@@ -127,8 +128,8 @@ behaviour Door {
     var target: float = 0.0
 
     on update(dt: float) {
-        openness = approach(openness, target, speed * dt)
-        self.entity.rotation = Quat::from_axis_angle(Vec3::Y, radians(open_angle * openness))
+        openness = math::approach(openness, target, speed * dt)
+        self.entity.rotation = Quat::from_axis_angle(Vec3::Y, math::radians(open_angle * openness))
     }
 
     on event(e: Interacted) {
@@ -269,6 +270,8 @@ A `data` type is a struct whose instances live in `.data.ron` files and that the
 ### 3.8 An enemy with a coroutine brain
 
 ```gobo
+use rand
+use time
 // assets/scripts/ai/shade.gobo
 use game::{nearest_player, can_see}
 use gobo::{time, rand}
@@ -512,6 +515,7 @@ Bevy's two notification mechanisms are used as Bevy uses them: observer **events
 ### 6.3 Queries and systems
 
 ```gobo
+use math
 // assets/scripts/game/regen.gobo
 component Health { max: float = 100.0, current: float = 100.0 }
 component Regen  { per_second: float = 2.0 }
@@ -521,7 +525,7 @@ component Dead
 @schedule(Update)
 system regenerate(dt: float) {
     for (var health, regen) in query<mut Health, Regen>(without: Dead) {
-        health.current = min(health.max, health.current + regen.per_second * dt)
+        health.current = math::min(health.max, health.current + regen.per_second * dt)
     }
 }
 
@@ -584,6 +588,7 @@ On a **prefab instance**, the same blob is the *resolved* value of the chain (pr
 ### 6.6 A UI binding
 
 ```gobo
+use math
 // assets/scripts/ui/health_bar.gobo
 use asset "ui/hud.scene.ron" as hud
 
@@ -602,7 +607,7 @@ behaviour HealthBar {
 
     on update(dt: float) {
         let h = owner.get<Health>() ?? return
-        shown = lerp(shown, h.current / h.max, 1.0 - pow(smoothing, dt * 60.0))
+        shown = math::lerp(shown, h.current / h.max, 1.0 - pow(smoothing, dt * 60.0))
         fill.ui.width = Percent(shown * 100.0)
     }
 }
@@ -672,6 +677,7 @@ behaviour Burn {
 ### 7.3 `VfxPlayer`, parameters and GPU events
 
 ```gobo
+use math
 use asset "vfx/beam_hit.vfx.ron" as beam_hit
 use prism::vfx
 
@@ -687,7 +693,7 @@ behaviour BeamTarget {
     }
 
     on update(dt: float) {
-        charge = max(0.0, charge - dt * 0.4)               // it cools
+        charge = math::max(0.0, charge - dt * 0.4)               // it cools
         if charge >= needs {
             vfx::play(beam_hit, at: self.entity.pos, params: beam_hit::Params { tint: color, intensity: 3.0 })
             self.entity.trigger(Charged {})
@@ -707,6 +713,7 @@ behaviour BeamTarget {
 | render layers, `NotShadowCaster`, `RenderLayers` on `GpuInstances` | ordinary components through the schema |
 
 ```gobo
+use time
 @schedule(Update)
 system gusts(dt: float) {
     var wind = prism::globals<Wind>()
@@ -1328,3 +1335,19 @@ Findings of the L4d session ([language-l4d.md](language-l4d.md), 2026-12-07): th
 | §11.3 debugger | one script | breakpoints and stepping in any file of a project (`setBreakpoints` per source path, frames name their file); watch and REPL see the frame's locals and, through `use module::*` in a module of their own, its items | `gobo-dap/tests/standalone.rs` |
 | §11.5 `gobo test` | one file | `gobo test|check|run|disasm DIR` (or a file under a `gobo.toml`); `run` accepts a bare function name when one module has it (`Program::resolve_fn`) | |
 
+
+
+## Deviations (L4e)
+
+Findings of the L4e session ([language-l4e.md](language-l4e.md), 2026-12-07), from the game Volley. Guides: [spawning](guide/spawning.md), [std](guide/std.md).
+
+| Where | The proposal said | L4e found, and the design now is | Why (measured or tested) |
+|---|---|---|---|
+| §6.4 `spawn`, `despawn`, `commands`-like operations | `spawn`/`despawn` applied immediately | `spawn(A { .. }, B { .. }, Ship)` returns an `Entity`; the entity and its components exist **at once**; `despawn(e)` / `e.despawn()` after the stage (as since L2); a behaviour in `spawn`/`insert` attaches after the stage. `e.insert(C { .. })`, `insert(e, C { .. })`, `e.remove<C>()`, `remove(e, C)` | `bevy_gobo/tests/spawn.rs` |
+| §6.4 `set`, `edit`, `res<R>()` | `e.set(..)`, `edit` | no `edit`: a resource is read as a copy and written with `set_res(x)`, which (like `send`, `insert(e, x)`, `trigger(e, x)`) takes **any expression** of the right kind of type; `e.get<C>() -> C?` works for marker components too | value semantics |
+| §3.x struct literals | field list only | **update syntax** `Foo { x: 1.0, ..base }` | `tests/stdlib.rs` |
+| §6.4 messages, §10 | script `message` types | Rust `Message` types registered with `register_gobo_message::<M>()` are `@message` in the `.goboi`; a script's `send` writes to `Messages<M>` too, and Rust's writes reach `on message` at the next stage | `tests/spawn.rs` |
+| §7.1 hot reload, exports | a new field takes its default | an `export` whose **default changed** takes the new default on every instance still holding the old one; `ReloadReport::exports_updated` | `tests/spawn.rs` |
+| §12 std ("minimal std") | `sqrt abs min max` bare; `clamp lerp` in the prelude | `math::{sin cos tan asin acos atan atan2 exp ln pow sqrt floor ceil round trunc fract abs min max clamp lerp approach sign radians degrees imin imax iabs iclamp PI TAU E}` and `rand::{float range int seed}` as **VM ops**; xoshiro256++ per VM | `tests/stdlib.rs`, fib(30) 17.2 ms |
+| (new) std is namespaced | a flat prelude | **the std modules `math rand log time` need `use`** (`E0256`, quick fix), the numeric globals are gone with a "moved to" error. **The prelude is now:** the types `int float bool string Vec3 Vec2 Vec4 Quat Color Entity Option Result [T] Map Set Timer Ease Curve CurveKey Gradient GradientStop Problem`; the intrinsics `Some Ok Err none assert assert_eq assert_ne fail print Vec3 dot length wait wait_frames yield_frame next_frame wait_until animate race all`; the ECS intrinsics `query removed res get has remove spawn insert set_res send trigger despawn is_alive`; and, **still to move into modules** (follow-up), the list helpers `map filter fold any all contains index_of sum reversed range sort_by set first_where`, `warn error`, `ease_apply` | the user's decision; `tests/stdlib.rs::std_modules_need_a_use` |
+| §11.5 `gobo check DIR` | one project, no host | reads the `.goboi` files under the project root | `gobo-cli` test |

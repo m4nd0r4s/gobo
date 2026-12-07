@@ -71,7 +71,7 @@ pub fn nbody_unrolled(lang: Lang) -> String {
     let g = lang == Lang::Gobo;
     let (mut s, field_names) = (String::new(), ["x", "y", "z", "vx", "vy", "vz", "mass"]);
     if g {
-        s += "struct Body { x: float, y: float, z: float, vx: float, vy: float, vz: float, mass: float }\n";
+        s += "use math\nstruct Body { x: float, y: float, z: float, vx: float, vy: float, vz: float, mass: float }\n";
         s += "fn run(steps: int) -> float {\n";
     } else {
         s += "function run(steps)\n";
@@ -114,7 +114,7 @@ pub fn nbody_unrolled(lang: Lang) -> String {
             s += &format!(
                 "            {decl} dx = b{i}.x - b{j}.x\n            {decl} dy = b{i}.y - b{j}.y\n            {decl} dz = b{i}.z - b{j}.z\n"
             );
-            let sqrt = if g { "sqrt" } else { "math.sqrt" };
+            let sqrt = if g { "math::sqrt" } else { "math.sqrt" };
             s += &format!(
                 "            {decl} d2 = dx * dx + dy * dy + dz * dz\n            {decl} mag = 0.01 / (d2 * {sqrt}(d2))\n"
             );
@@ -163,7 +163,7 @@ pub fn nbody_unrolled(lang: Lang) -> String {
             "0.5 * b{i}.mass * (b{i}.vx * b{i}.vx + b{i}.vy * b{i}.vy + b{i}.vz * b{i}.vz)"
         ));
         for j in i + 1..5 {
-            let sqrt = if g { "sqrt" } else { "math.sqrt" };
+            let sqrt = if g { "math::sqrt" } else { "math.sqrt" };
             s += &format!(
                 "    {{ let dx = b{i}.x - b{j}.x\n    let dy = b{i}.y - b{j}.y\n    let dz = b{i}.z - b{j}.z\n    e -= b{i}.mass * b{j}.mass / {sqrt}(dx * dx + dy * dy + dz * dz) }}\n"
             );
@@ -199,7 +199,7 @@ pub fn nbody_arrays(lang: Lang) -> String {
     let names = ["x", "y", "z", "vx", "vy", "vz", "m"];
     let mut s = String::new();
     if g {
-        s += "fn run(steps: int) -> float {\n    let days = 365.24\n    let sm = 39.47841760435743\n";
+        s += "use math\nfn run(steps: int) -> float {\n    let days = 365.24\n    let sm = 39.47841760435743\n";
     } else {
         s += "function run(steps)\n    local days = 365.24\n    local sm = 39.47841760435743\n";
     }
@@ -222,7 +222,7 @@ pub fn nbody_arrays(lang: Lang) -> String {
             s += &format!("    {v}[1] = -({}) / sm\n", sum.join(" + "));
         }
     }
-    let sqrt = if g { "sqrt" } else { "math.sqrt" };
+    let sqrt = if g { "math::sqrt" } else { "math.sqrt" };
     if g {
         s += "    var s = 0\n    while s < steps {\n        var i = 0\n        while i < 5 {\n            var j = i + 1\n            while j < 5 {\n";
     } else {

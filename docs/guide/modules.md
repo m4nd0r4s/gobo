@@ -38,7 +38,7 @@ use enemies::formation              // a module (then `formation::volley(3)`)
 use math::lerp                      // a host module, exactly as before: one `use` for both
 
 system fly(dt: float) {
-    for var b in query<mut Bullet>() { b.vx = lerp(b.vx, 0.0, dt) }
+    for var b in query<mut Bullet>() { b.vx = math::lerp(b.vx, 0.0, dt) }
 }
 fn shoot() -> Bullet { spawn(Kind::Fast) }
 fn again() -> Bullet { bullets::spawn(bullets::Kind::Slow) }   // a qualified path needs no `use`
