@@ -1,6 +1,6 @@
 # Behaviours, systems and hot reload
 
-> Guide page for Gobo L2. Everything below runs today in `bevy_gobo` (see `bevy/bevy_gobo/tests/`), except where a section says *next step* or *not yet*.
+> Guide page for Gobo L2 and L3. Everything below runs today in `bevy_gobo` (see `bevy/bevy_gobo/tests/`), except where a section says *not yet*.
 
 ## 1. Behaviour or system?
 
@@ -67,9 +67,9 @@ behaviour Door requires Transform {
 6. events and messages scripts and Rust sent, delivered at the end of the batches (handlers may send more; delivery repeats a few rounds);
 7. despawns scripts asked for (`despawn(e)` is applied *after* the stage, so the entity's own hooks see a consistent world), then `on destroy`.
 
-Due coroutine tasks (L3) run between 5 and 6 and are not part of L2. `on fixed_update` runs with the `FixedUpdate` systems; `on late_update` with the `PostUpdate` ones.
+Due coroutine tasks (§6) run between 5 and 6. `on fixed_update` runs with the `FixedUpdate` systems; `on late_update` with the `PostUpdate` ones.
 
-**Hooks cannot wait.** A hook runs to completion; there is no `wait` inside (a coroutine can, see §6).
+**Hooks cannot wait.** A hook runs to completion; `wait` inside one is a compile error (a coroutine can wait, see §6).
 
 **A trap disables only that behaviour.** A hook that traps (index out of bounds, out of fuel, a failed `assert`) leaves its instance **exactly as it was before the hook** (nothing half-written), marks it `Faulted`, and reports a *Problem* with the file, line and backtrace. The other instances of the type and every other behaviour keep running. A reload clears faults; `resume_behaviour(entity, "Door")` is the editor's *Resume*.
 
@@ -104,12 +104,12 @@ A boss is not a `Boss extends Enemy`: it is an entity with `Health`, `Regen`, `F
 
 ## 6. `on update` + `Timer`, and `coro` as the next step
 
-The default form of timed logic is `on update` with a `Timer` (Bevy's `Timer`: `Timer::once`, `Timer::repeating`, `tick`, `finished`, `just_finished`):
+The default form of timed logic is `on update` with a `Timer` (Bevy's `Timer`: `Timer::once`, `Timer::repeating`, `tick`, `finished`, `just_finished`). It is cheap (a few words of state), serializable, and survives a hot reload with its timer running. Start here:
 
 ```gobo
-message ShotFired { n: int }
+message ShotA { n: int }
 
-behaviour Turret requires Transform {
+behaviour TurretTimer requires Transform {
     export shots: int = 3
     var cooldown: Timer = Timer { duration: 0.5, repeating: true }
     var fired: int = 0
@@ -118,24 +118,120 @@ behaviour Turret requires Transform {
         cooldown.tick(dt)
         if cooldown.just_finished() and fired < shots {
             fired += 1
-            send(ShotFired { n: fired })
+            send(ShotA { n: fired })
         }
     }
 }
 ```
 
-This is cheap (a few words of state), serializable, and survives a hot reload with its timer running.
-
-**Next step (L3, not in L2): `coro`.** When you would otherwise hand-write a phase enum (`Idle`, `Windup`, `Strike`, `Recover`) with a timer per phase, a coroutine says the same thing in order: cutscenes, boss patterns, tutorials, chained animation, dialogue.
+**The next step: `coro`.** When you would otherwise hand-write a phase enum (`Idle`, `Windup`, `Strike`, `Recover`) with a timer per phase, a coroutine says the same thing in order: cutscenes, boss patterns, tutorials, chained animation, dialogue. Here is the same turret:
 
 ```gobo
-// L3
-coro run() {
-    loop { wait(2.0)  aim()  wait(0.4)  fire()  wait(1.0) }
+message ShotB { n: int }
+
+behaviour TurretCoro requires Transform {
+    export shots: int = 3
+    var fired: int = 0
+
+    coro run() {
+        while fired < shots {
+            wait(0.5)
+            fired += 1
+            send(ShotB { n: fired })
+        }
+    }
 }
 ```
 
-A `coro` is compiled into the **same state machine** you would write by hand (an enum of resume points and timers): the same semantics and the same cost, different expression. `coro run()` is just a coroutine that starts itself when the behaviour starts and is cancelled when it is destroyed or disabled. Examples start with `on update` and introduce `coro` when the phases appear. The IR and the scheduler of L2 leave room for it: a hook is a function entered with the instance and its arguments in the frame, a task will be the same frame kept alive.
+The two fire on **exactly the same frames** (32, 64 and 96 at 64 frames per second), and tell the same listeners in the same frame: a test runs both next to each other and compares them frame by frame (`bevy/bevy_gobo/tests/coro_examples.rs`, the scripts are in `tests/scripts/turret.gobo`).
+
+**It is the same state machine.** A coroutine is not a thread and keeps nothing on the native stack. It is the thing you would write by hand: *where it is* (a resume point in the compiled function), *what it remembers* (its registers: `fired`'s copy, loop counters, lists) and *what it is waiting for* (a `wait(0.5)` is a timer that makes it due). The runtime keeps exactly that for each task, about 230 bytes for a small one, and resumes it after all the `on update` hooks of the frame. The `Timer` version keeps `elapsed` and `fired` in the behaviour; the `coro` version keeps the resume point and the timer in a task. Same cost class (a few hundred nanoseconds a frame at the very most, see `language-l3.md`), same semantics, different expression. The compiled form has explicit suspension points, so a release build can later turn a coroutine into a Rust state machine.
+
+### What you can write in a coroutine
+
+| | |
+|---|---|
+| `coro run()` | the behaviour's own coroutine: **starts after `on start`**, is owned by the behaviour (removing the behaviour or despawning the entity **cancels** it; disabling it **pauses** it and its timers; enabling continues) |
+| `coro name(args)` | a coroutine you call from another one: `patrol()`, `chase(target)`. Inside a behaviour it is a method with `self` implied, and a bare call means `self.name(..)` |
+| `coro fn name(args)` | the same, outside a behaviour |
+| `wait(secs)` | suspend for game time. Waits do not drift: a loop of `wait(0.5)` ticks at the cadence of a repeating 0.5 s `Timer` |
+| `wait_frames(n)`, `yield_frame()` | suspend for frames |
+| `next_frame()` | `yield_frame()` that returns the frame's `dt` (`let dt = next_frame()`) |
+| `wait_until(\|\| cond)` | check `cond` once per frame; it reads the live behaviour |
+| `race { a; b }` | each statement is a **branch**, a task of its own: the first to finish ends the others (cancelled at once, with whatever they hold) |
+| `all { a; b }` | wait for every branch |
+| `tween(place, to, secs, ease)` | move any assignable `float` or `Vec3` place (`width`, `self.entity.pos`) to `to`, one step per frame, landing exactly on `to`. `tween_from(place, from, to, secs, ease)` starts from `from` |
+| `ease::in_out_cubic` | the `Ease` enum: `Linear`, `InQuad`, `OutQuad`, `InOutQuad`, `InCubic`, `OutCubic`, `InOutCubic`, `OutBack`, `OutBounce`, `Smooth` (written `ease::in_out_cubic` or `Ease::InOutCubic`; it is a plain enum, so it can be an `export`) |
+| `animate(secs, ease, \|k\| ..)` | call a closure with the eased progress every frame (the closure is plain code) |
+
+A `race` or `all` branch inside a behaviour sees the **live instance**: another hook may change a field between two frames and the branch reads the new value. (A closure, by contrast, copies what it captures when it is created, so `wait_until(|| cond)` with a closure literal is rewritten into a loop that reads the live state.)
+
+```gobo
+behaviour Guard requires Transform {
+    var player: Entity
+    fn sees_player(self) -> bool { /* .. */ false }
+
+    coro run() {
+        loop {
+            race {
+                patrol()
+                wait_until(|| sees_player())
+            }
+            if sees_player() { chase() }
+        }
+    }
+    // coro patrol(), coro chase() ..
+}
+```
+
+### What cannot wait
+
+Hooks and systems run to completion in one frame, so **`wait` inside `on update` (or `on start`, `on event`, a system, a closure, a `validate`) is a compile error**, with the chain of calls that gets there:
+
+```
+error[E0230]: `on update` cannot wait: `pause` can suspend
+help: hooks run to completion in one frame: start a coroutine instead (`coro run()` runs after `on start` and may `wait`)
+```
+
+There is no `async` colouring: a plain `fn` that calls `wait` is simply a coroutine (inferred), and the only mistake is calling one from a place that must not wait. A trap in a coroutine faults that behaviour only (state as before the resume; a Problem named `coro`), like a trap in a hook.
+
+### Order, ownership and the debugger
+
+* **Order.** The stage runs the due tasks **after every `on update`**, in **creation order**, then delivers events and messages. A task a `race` or `all` makes ready runs at once, in the same pass.
+* **Time.** Tasks use the frame's game `dt` (Bevy's `Time`, or the test's fixed `dt`).
+* **Where is it?** `GoboRuntime::tasks()` lists every task with the entity, the behaviour, the stack of functions and the **source line of the resume point** ("`patrol` waiting at line 8, called from `run` at line 4") and what it waits for. The debugger (L4b) is built on it.
+
+### Hot reload and `@reload`
+
+A live task is a piece of compiled code in the middle of a call; nothing patches it. So a reload decides, per coroutine, with a policy you write on it:
+
+| Policy | A reload does | Default for |
+|---|---|---|
+| `@reload(restart)` | cancels the task and starts the **new** function from the top; the behaviour's fields are kept, locals are lost | `coro run()` |
+| `@reload(finish)` | the task runs to its end on the **old** code | every other coroutine |
+| `@reload(abort)` | cancels the task | opt-in |
+
+A `finish` task stays on the old code only while the behaviour keeps the same fields (a changed layout aborts it and the report says so). The reload report counts them: `tasks: ( kept: 0, restarted: 41, aborted: [], finished_on_old_code: 0 )`, and the toast says *"1 tasks restarted · 0 aborted · 0 finishing on old code"*. Only a behaviour's `run` is started by the runtime, so the policy that matters is the one on `run`: the coroutines it calls run inside its task.
+
+### Reading other entities and resources
+
+```gobo
+component Health { current: float = 10.0 }
+resource Score { points: int = 5 }
+
+behaviour Watcher {
+    var target: Entity
+    var seen: float = -1.0
+    on update(dt: float) {
+        if target.has<Health>() { seen = 1.0 }
+        if let Some(h) = target.get<Health>() { seen = h.current }
+        let s = res<Score>()
+        set_res(Score { points: s.points + 1 })
+    }
+}
+```
+
+`e.get<C>()` is `C?`, `e.has<C>()` a `bool`, `res<R>()` the value of a script `resource` (they live in the runtime and survive a reload when the layout is unchanged). To change another entity's component use `insert(e, C { .. })`.
 
 ## 7. Systems and queries
 
