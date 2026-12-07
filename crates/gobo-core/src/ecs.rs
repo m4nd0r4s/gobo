@@ -1098,7 +1098,7 @@ impl Pass {
         let is_spawn = matches!(
             b.tail.as_deref(),
             Some(Expr { kind: ExprKind::Call { callee, .. }, .. })
-                if matches!(&callee.kind, ExprKind::Path(f) if f == "spawn")
+                if matches!(&callee.kind, ExprKind::Path(f) if f == "spawn" || f == "ecs::spawn")
                     && !self.user_fns.contains("spawn")
         );
         if is_spawn && let Some(t) = b.tail.take() {
@@ -1904,6 +1904,18 @@ impl Pass {
     fn rewrite(&mut self, e: &mut Expr) {
         let span = e.span;
         self.get_mut_binding(e);
+        // `time::wait(1.0)` and `ecs::spawn(..)`: a qualified call of a host module's function is the
+        // call of the function (the gate already checked that the module is imported)
+        if let ExprKind::Call { callee, .. } = &mut e.kind
+            && let ExprKind::Path(p) = &callee.kind
+            && let Some((m, n)) = p.split_once("::")
+            && let Some(hm) = crate::hostmod::module(m)
+            && hm.function(n).is_some_and(|f| !f.generic)
+            && !self.user_fns.contains(n)
+        {
+            let n = n.to_string();
+            callee.kind = ExprKind::Path(n);
+        }
         // `e.insert(x)` / `e.trigger(x)` with a value that is not a literal: the checker turns
         // it into the method `x.$insert(e)`, which every component (event) gets
         if let ExprKind::Call { callee, args } = &e.kind

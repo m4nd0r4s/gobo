@@ -739,24 +739,24 @@ fn members(cx: &Cx<'_>, it: &mut Items, dot: u32) {
         }
     }
     if ty == "Entity" {
-        it.add_with(
-            "get",
-            kind::METHOD,
-            "fn get<C>() -> C?",
-            "read a component of this entity",
-            "1",
-            Some("get<$0>()"),
-        );
-        it.add_with(
-            "has",
-            kind::METHOD,
-            "fn has<C>() -> bool",
-            "does this entity have the component",
-            "1",
-            Some("has<$0>()"),
-        );
-        for (n, t) in [("pos", "Vec3"), ("rotation", "Quat"), ("scale", "Vec3")] {
-            it.add(n, kind::PROPERTY, t, "needs `requires Transform`", "0");
+        // the methods the host module `ecs` declares on `Entity`
+        for m in gobo_core::hostmod::modules().iter().flat_map(|m| m.methods) {
+            if m.ty != "Entity" {
+                continue;
+            }
+            let snippet = match m.name {
+                "get" | "has" | "remove" => Some(format!("{}<$0>()", m.name)),
+                "despawn" | "is_alive" => Some(format!("{}()", m.name)),
+                _ => Some(format!("{}($0)", m.name)),
+            };
+            it.add_with(
+                m.name,
+                kind::METHOD,
+                m.signature,
+                m.doc,
+                "1",
+                snippet.as_deref(),
+            );
         }
     }
     for (m, sig) in builtin_members(&ty) {

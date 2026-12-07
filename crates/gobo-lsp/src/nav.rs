@@ -235,6 +235,41 @@ pub fn word_at(text: &str, offset: u32) -> Option<(Span, &str)> {
     (s < e).then(|| (Span::new(s as u32, e as u32), &text[s..e]))
 }
 
+/// What the host registry says about the word at `span`: `@system` (an attribute), `.despawn`
+/// (a method of `Entity`), `spawn` or `query` (a function of a module), `Transform` (a type and the
+/// module it is imported from).
+fn registry_doc(text: &str, span: Span, w: &str) -> Option<String> {
+    use gobo_core::hostmod;
+    let before = text[..span.start as usize].trim_end();
+    if before.ends_with('@') {
+        let (m, a) = hostmod::module_with_attr(w)?;
+        return Some(format!(
+            "```gobo\n{}\n```\n\n{}\n\n_attribute of the host module `{}`: `use {}::@{}`_",
+            a.usage,
+            a.doc,
+            m.name,
+            m.name,
+            a.companion_of.unwrap_or(a.name)
+        ));
+    }
+    if before.ends_with('.') {
+        let (m, me) = hostmod::modules()
+            .iter()
+            .find_map(|m| m.methods.iter().find(|me| me.name == w).map(|me| (m, me)))?;
+        return Some(format!(
+            "```gobo\n{}\n```\n\n{}\n\n_a method of `{}`, declared by the host module `{}`_",
+            me.signature, me.doc, me.ty, m.name
+        ));
+    }
+    let (m, f) = hostmod::modules()
+        .iter()
+        .find_map(|m| m.function(w).map(|f| (m, f)))?;
+    Some(format!(
+        "```gobo\n{}\n```\n\n{}\n\n_function of the host module `{}`: `use {}::{}`_",
+        f.signature, f.doc, m.name, m.name, f.name
+    ))
+}
+
 pub fn hover(doc: &Document, a: &FileAnalysis, offset: u32) -> Json {
     let md = |s: String, span: Span| {
         obj([
@@ -294,6 +329,12 @@ pub fn hover(doc: &Document, a: &FileAnalysis, offset: u32) -> Json {
             out.push_str("\n\n_standard prelude_");
         }
         return md(out, span);
+    }
+    // the host registry: the functions, attributes, types and methods a host module declares
+    if let Some((span, w)) = word_at(&doc.text, offset)
+        && let Some(text) = registry_doc(&doc.text, span, w)
+    {
+        return md(text, span);
     }
     // an intrinsic: no declaration to point at
     if let Some((span, w)) = word_at(&doc.text, offset)

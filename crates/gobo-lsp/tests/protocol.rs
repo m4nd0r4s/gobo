@@ -243,7 +243,10 @@ fn hover_shows_types_docs_and_the_details_line() {
     // an intrinsic
     let (l, ch) = find(SRC, "wait(1.0)", 1);
     let v = str_of(&c.at("textDocument/hover", uri, l, ch), "contents.value").to_string();
-    assert!(v.contains("coro fn wait(seconds: float)"), "{v}");
+    assert!(
+        v.contains("wait(seconds: float)") && v.contains("use time::wait"),
+        "{v}"
+    );
 }
 
 #[test]
@@ -1034,5 +1037,33 @@ fn an_unused_query_item_is_a_lint_that_suggests_with() {
         str_of(w[0], "message").contains("with: Enemy"),
         "{:?}",
         w[0]
+    );
+}
+
+#[test]
+fn hover_comes_from_the_host_registry_for_attributes_functions_and_entity_methods() {
+    let (mut c, uri) = setup();
+    let src = "use ecs::{@component, @system, query, spawn, Entity}\n\n@component struct Mark { n: int = 0 }\n@system fn s(dt: float) {\n    let e = spawn(Mark { n: 1 })\n    e.despawn()\n}\n";
+    c.open(uri, src);
+    let (l, ch) = find(src, "@system fn", 3);
+    let h = c.at("textDocument/hover", uri, l, ch);
+    let v = str_of(&h, "contents.value");
+    assert!(
+        v.contains("@system(Update, after:") && v.contains("`ecs`"),
+        "{v}"
+    );
+    let (l, ch) = find(src, "spawn(Mark", 2);
+    let h = c.at("textDocument/hover", uri, l, ch);
+    let v = str_of(&h, "contents.value");
+    assert!(
+        v.contains("spawn(components..) -> Entity") && v.contains("use ecs::spawn"),
+        "{v}"
+    );
+    let (l, ch) = find(src, "despawn()", 2);
+    let h = c.at("textDocument/hover", uri, l, ch);
+    let v = str_of(&h, "contents.value");
+    assert!(
+        v.contains("e.despawn()") && v.contains("method of `Entity`"),
+        "{v}"
     );
 }

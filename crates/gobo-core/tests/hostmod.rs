@@ -238,3 +238,13 @@ fn data_validate_and_test_are_attributes_of_the_editor_module() {
         "{d:?}"
     );
 }
+
+#[test]
+fn a_host_module_can_be_used_by_a_qualified_path() {
+    let ok = "use time\nuse ecs\nuse ecs::@component\n\n@component struct A { x: float = 0.0 }\ncoro fn c() { time::wait(1.0)\n ecs::spawn(A { x: 1.0 }) }\n";
+    compile_with_interface(ok, IFACE, &[]).unwrap_or_else(|d| panic!("{d:?}"));
+    // without the `use` it is the usual error
+    let bad = "coro fn c() { time::wait(1.0) }\n";
+    let d = compile_with_interface(bad, IFACE, &[]).unwrap_err();
+    assert!(d.iter().any(|d| d.code == "E0256"), "{d:?}");
+}
