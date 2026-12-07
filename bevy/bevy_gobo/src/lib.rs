@@ -15,6 +15,7 @@
 //!   RON blob, read and write exports, enable and disable, resume a faulted behaviour.
 #![allow(unsafe_code)]
 mod codec;
+mod columns;
 mod host;
 mod runtime;
 

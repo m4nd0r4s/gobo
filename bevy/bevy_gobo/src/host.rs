@@ -1,9 +1,12 @@
 //! What scripts call: the context the VM runs in, the host modules (`entity`, `time`, `log`) and
 //! the row functions queries and commands compile to.
 use crate::codec::ComponentCodec;
+use crate::columns::Columns;
+use bevy::ecs::archetype::ArchetypeId;
 use bevy::ecs::change_detection::Tick;
 use bevy::ecs::component::ComponentId;
 use bevy::ecs::query::QueryState;
+use bevy::ecs::storage::Column;
 use bevy::prelude::*;
 use gobo::{EntityId, Trap};
 use gobo_core::ecs::{OP_INSERT, OP_REMOVE, OP_SEND, OP_SHIFT, OP_TRIGGER, REMOVED_BASE};
@@ -134,8 +137,80 @@ fn ctx_of<'a>(ctx: *mut ()) -> &'a mut HostCtx {
     unsafe { &mut *(ctx as *mut HostCtx) }
 }
 
+/// One row of a query for an entity the fast path cannot read (a component in a sparse set):
+/// the dynamic path. Returns whether the entity passed the filters and the row was written.
+#[allow(clippy::too_many_arguments)]
+fn fetch_row_slow(
+    world: &World,
+    qr: &QueryRt,
+    last_run: Tick,
+    this_run: Tick,
+    e: Entity,
+    out: &mut Vec<u64>,
+) -> bool {
+    let Ok(er) = world.get_entity(e) else {
+        return false;
+    };
+    if !qr.changed.is_empty()
+        && !qr.changed.iter().any(|c| {
+            er.get_change_ticks_by_id(*c)
+                .is_some_and(|t| t.is_changed(last_run, this_run))
+        })
+    {
+        return false;
+    }
+    if !qr.added.is_empty()
+        && !qr.added.iter().any(|c| {
+            er.get_change_ticks_by_id(*c)
+                .is_some_and(|t| t.is_added(last_run, this_run))
+        })
+    {
+        return false;
+    }
+    if !qr.any_of.is_empty() && !qr.any_of.iter().any(|c| er.contains_id(*c)) {
+        return false;
+    }
+    let base = out.len();
+    out.resize(base + qr.stride, 0);
+    let row = &mut out[base..];
+    for it in &qr.items {
+        match it {
+            ItemRt::Entity { off } => row[*off] = e.to_bits(),
+            ItemRt::Comp {
+                codec,
+                cid,
+                off,
+                optional,
+                ..
+            } => {
+                let Ok(p) = er.get_by_id(*cid) else {
+                    if !*optional {
+                        out.truncate(base); // the entity changed under the query
+                        return false;
+                    }
+                    continue; // an absent optional is tag 0 and zeros
+                };
+                let w = codec.slots();
+                if *optional {
+                    row[*off] = 1;
+                    // SAFETY: `p` is a live component of the codec's type
+                    unsafe { codec.read(p, &mut row[*off + 1..*off + 1 + w]) };
+                } else {
+                    // SAFETY: as above
+                    unsafe { codec.read(p, &mut row[*off..*off + w]) };
+                }
+            }
+        }
+    }
+    true
+}
+
 /// `ecs$q::fetch_N(N)` and `ecs$q::removed_N(..)`: fill the rows of a query, or the entities of
 /// a `removed<C>()`.
+///
+/// A query is read **one archetype at a time**: the columns of its components are resolved once
+/// per table and each row is a pointer computation and the codec's read (bead `.43`); an
+/// archetype with a component in a sparse set takes the dynamic path row by row.
 ///
 /// # Safety
 /// Called by the VM with the arguments of the declared host function.
@@ -155,51 +230,94 @@ pub(crate) unsafe fn fetch(ctx: *mut (), args: *const u64, out: &mut Vec<u64>) -
         return Err(Trap::Host);
     };
     qr.entities.clear();
-    for e in qr.state.iter(world) {
-        let Ok(er) = world.get_entity(e) else {
+    qr.state.update_archetypes(world);
+    let archs: Vec<ArchetypeId> = qr.state.matched_archetypes().collect();
+    for aid in archs {
+        let Some(arch) = world.archetypes().get(aid) else {
             continue;
         };
-        if !qr.changed.is_empty()
-            && !qr.changed.iter().any(|c| {
-                er.get_change_ticks_by_id(*c)
-                    .is_some_and(|t| t.is_changed(last_run, this_run))
-            })
-        {
+        if !qr.any_of.is_empty() && !qr.any_of.iter().any(|c| arch.contains(*c)) {
             continue;
         }
-        if !qr.added.is_empty()
-            && !qr.added.iter().any(|c| {
-                er.get_change_ticks_by_id(*c)
-                    .is_some_and(|t| t.is_added(last_run, this_run))
-            })
-        {
+        let Some(table) = world.storages().tables.get(arch.table_id()) else {
+            continue;
+        };
+        // the columns of this table: item columns (`None` for an Entity item or an absent
+        // optional), and the filter columns; a component in a sparse set has no column
+        let mut cols: Vec<Option<&Column>> = Vec::with_capacity(qr.items.len());
+        let mut fast = true;
+        for it in &qr.items {
+            match it {
+                ItemRt::Entity { .. } => cols.push(None),
+                ItemRt::Comp { cid, .. } => {
+                    let c = table.get_column(*cid);
+                    if c.is_none() && arch.contains(*cid) {
+                        fast = false; // present but not in a table
+                    }
+                    cols.push(c);
+                }
+            }
+        }
+        let tick_cols = |ids: &[ComponentId], fast: &mut bool| -> Vec<&Column> {
+            ids.iter()
+                .filter_map(|c| {
+                    let col = table.get_column(*c);
+                    if col.is_none() {
+                        *fast = false;
+                    }
+                    col
+                })
+                .collect()
+        };
+        let changed_cols = tick_cols(&qr.changed, &mut fast);
+        let added_cols = tick_cols(&qr.added, &mut fast);
+        if !fast {
+            for ae in arch.entities() {
+                let e = ae.id();
+                if fetch_row_slow(world, qr, last_run, this_run, e, out) {
+                    qr.entities.push(e);
+                }
+            }
             continue;
         }
-        if !qr.any_of.is_empty() && !qr.any_of.iter().any(|c| er.contains_id(*c)) {
-            continue;
-        }
-        let base = out.len();
-        out.resize(base + qr.stride, 0);
-        let mut complete = true;
-        {
+        for ae in arch.entities() {
+            let tr = ae.table_row();
+            // SAFETY (all reads below): `tr` is a live row of `table`, and each column belongs
+            // to it
+            if !changed_cols.is_empty()
+                && !changed_cols.iter().any(|c| {
+                    unsafe { *c.get_changed_tick_unchecked(tr).get() }
+                        .is_newer_than(last_run, this_run)
+                })
+            {
+                continue;
+            }
+            if !added_cols.is_empty()
+                && !added_cols.iter().any(|c| {
+                    unsafe { *c.get_added_tick_unchecked(tr).get() }
+                        .is_newer_than(last_run, this_run)
+                })
+            {
+                continue;
+            }
+            let e = ae.id();
+            let base = out.len();
+            out.resize(base + qr.stride, 0);
             let row = &mut out[base..];
-            for it in &qr.items {
+            for (it, col) in qr.items.iter().zip(&cols) {
                 match it {
                     ItemRt::Entity { off } => row[*off] = e.to_bits(),
                     ItemRt::Comp {
                         codec,
-                        cid,
                         off,
                         optional,
                         ..
                     } => {
-                        let Ok(p) = er.get_by_id(*cid) else {
-                            if !*optional {
-                                complete = false; // the entity changed under the query
-                            }
+                        let Some(col) = col else {
                             continue; // an absent optional is tag 0 and zeros
                         };
                         let w = codec.slots();
+                        let p = unsafe { col.get_data_unchecked(tr) };
                         if *optional {
                             row[*off] = 1;
                             // SAFETY: `p` is a live component of the codec's type
@@ -211,12 +329,8 @@ pub(crate) unsafe fn fetch(ctx: *mut (), args: *const u64, out: &mut Vec<u64>) -
                     }
                 }
             }
+            qr.entities.push(e);
         }
-        if !complete {
-            out.truncate(base);
-            continue;
-        }
-        qr.entities.push(e);
     }
     if qr.any_mut {
         qr.snapshot.clear();
@@ -225,13 +339,15 @@ pub(crate) unsafe fn fetch(ctx: *mut (), args: *const u64, out: &mut Vec<u64>) -
     Ok(())
 }
 
-/// `ecs$q::commit_N(N, rows)`: write the cells a script changed back into their components.
+/// `ecs$q::commit_N(N, rows)`: write the cells a script changed back into their components,
+/// through the table columns (a component in a sparse set takes the dynamic path).
 ///
 /// # Safety
 /// Called by the VM with the arguments of the declared host function.
 pub(crate) unsafe fn commit(ctx: *mut (), args: *const u64, rows: &[u64]) -> Result<(), Trap> {
     let cx = ctx_of(ctx);
     let (world, q) = (cx.world(), cx.q());
+    let this_run = q.this_run;
     let id = unsafe { *args } as usize;
     let Some(qr) = q.queries.get_mut(id) else {
         return Err(Trap::Host);
@@ -240,14 +356,73 @@ pub(crate) unsafe fn commit(ctx: *mut (), args: *const u64, rows: &[u64]) -> Res
     if stride == 0 || rows.len() != qr.snapshot.len() {
         return Ok(());
     }
-    for (n, (row, snap)) in rows
-        .chunks_exact(stride)
-        .zip(qr.snapshot.chunks_exact(stride))
-        .enumerate()
+    // the written items, and their component ids in the order the column cache knows them
+    let written: Vec<(&ItemRt, usize)> = qr
+        .items
+        .iter()
+        .filter(|it| matches!(it, ItemRt::Comp { mutable: true, .. }))
+        .zip(0..)
+        .collect();
+    let cids: Vec<ComponentId> = written
+        .iter()
+        .map(|(it, _)| match it {
+            ItemRt::Comp { cid, .. } => *cid,
+            ItemRt::Entity { .. } => unreachable!(),
+        })
+        .collect();
+    let mut slow: Vec<usize> = Vec::new();
     {
-        if row == snap {
-            continue;
+        let wr: *mut World = world;
+        // SAFETY: `wr` is the live `&mut World` this call holds exclusively; the shared view is
+        // dropped before the world is used mutably again
+        let mut cols = Columns::new(unsafe { &*wr }, &cids, this_run);
+        for (n, (row, snap)) in rows
+            .chunks_exact(stride)
+            .zip(qr.snapshot.chunks_exact(stride))
+            .enumerate()
+        {
+            if row == snap {
+                continue;
+            }
+            let Some(&e) = qr.entities.get(n) else {
+                break;
+            };
+            let Some(at) = cols.locate(e) else {
+                slow.push(n);
+                continue;
+            };
+            for (it, k) in &written {
+                let ItemRt::Comp {
+                    codec,
+                    off,
+                    optional,
+                    ..
+                } = it
+                else {
+                    continue;
+                };
+                let (start, w) = if *optional {
+                    (*off + 1, codec.slots())
+                } else {
+                    (*off, codec.slots())
+                };
+                if *optional && row[*off] == 0 {
+                    continue;
+                }
+                if row[start..start + w] == snap[start..start + w] {
+                    continue;
+                }
+                // SAFETY: `at` is the row of `e` in a table of this world and we hold
+                // `&mut World`; writing marks the row changed
+                unsafe { codec.write(cols.write(at, *k), &row[start..start + w]) };
+            }
         }
+    }
+    for n in slow {
+        let (row, snap) = (
+            &rows[n * stride..(n + 1) * stride],
+            &qr.snapshot[n * stride..(n + 1) * stride],
+        );
         let Some(&e) = qr.entities.get(n) else {
             break;
         };

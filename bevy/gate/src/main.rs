@@ -806,7 +806,24 @@ fn ergonomics() {
     );
 }
 
+/// `gobo-gate spin <b1|query>`: run one scenario for a while, for a sampling profiler.
+fn spin(which: &str) {
+    let mut app = match which {
+        "query" => gobo_app(GOBO_REGEN, None),
+        _ => gobo_app(GOBO_MOVE, Some("Mover")),
+    };
+    let t = Instant::now();
+    while t.elapsed() < Duration::from_secs(12) {
+        app.update();
+    }
+}
+
 fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("spin") {
+        spin(args.get(2).map_or("b1", String::as_str));
+        return;
+    }
     println!("# Gobo L2 gate: raw output\n");
     println!(
         "Machine: {} logical cores; release build, thin LTO. N = {N} entities.",

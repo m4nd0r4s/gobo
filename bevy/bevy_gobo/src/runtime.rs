@@ -1,6 +1,7 @@
 //! The runtime: behaviours as dynamic Bevy components over a dense arena, the script stage, hot
 //! reload with state and the scene round trip of exports.
 use crate::codec::{ComponentCodec, ScriptCodec};
+use crate::columns::Columns;
 use crate::host::*;
 use bevy::ecs::change_detection::Tick;
 use bevy::ecs::component::{ComponentCloneBehavior, ComponentDescriptor, ComponentId, StorageType};
@@ -1235,26 +1236,42 @@ impl GoboRuntime {
 // ---- running hooks --------------------------------------------------------------------------------
 
 /// Copy the required components of the instances in `only` (or all running ones) into their
-/// slots, and remember them to see what the hook changed.
+/// slots, and remember them to see what the hook changed. The columns are resolved once per
+/// table ([`Columns`]); an entity whose component is in a sparse set takes the dynamic path.
 fn gather(world: &World, bt: &BType, arena: &mut Arena, only: Option<&[usize]>) {
     if bt.req.is_empty() {
         return;
     }
     let (stride, rw) = (arena.stride, arena.req_words);
     arena.req_snap.resize(arena.len() * rw, 0);
-    let one = |arena: &mut Arena, i: usize| {
-        let Ok(er) = world.get_entity(arena.entities[i]) else {
-            return;
-        };
+    let cids: Vec<ComponentId> = bt.req.iter().map(|r| r.cid).collect();
+    let mut cols = Columns::new(world, &cids, new_tick());
+    let mut one = |arena: &mut Arena, i: usize| {
         let base = i * stride;
-        for r in &bt.req {
-            if let Ok(p) = er.get_by_id(r.cid) {
-                // SAFETY: `p` is a live component of the codec's type
+        let e = arena.entities[i];
+        if let Some(at) = cols.locate(e) {
+            for (k, r) in bt.req.iter().enumerate() {
+                // SAFETY: `at` is the row of `e` in a table of this world; the component is
+                // of the codec's type
                 unsafe {
-                    r.codec
-                        .read(p, &mut arena.data[base + r.off..base + r.off + r.w])
+                    r.codec.read(
+                        cols.read(at, k),
+                        &mut arena.data[base + r.off..base + r.off + r.w],
+                    )
                 };
             }
+        } else if let Ok(er) = world.get_entity(e) {
+            for r in &bt.req {
+                if let Ok(p) = er.get_by_id(r.cid) {
+                    // SAFETY: `p` is a live component of the codec's type
+                    unsafe {
+                        r.codec
+                            .read(p, &mut arena.data[base + r.off..base + r.off + r.w])
+                    };
+                }
+            }
+        } else {
+            return;
         }
         let snap = &mut arena.req_snap[i * rw..(i + 1) * rw];
         snap.copy_from_slice(&arena.data[base + 1..base + 1 + rw]);
@@ -1281,18 +1298,61 @@ fn scatter(world: &mut World, bt: &BType, arena: &Arena, only: Option<&[usize]>,
         return;
     }
     let (stride, rw) = (arena.stride, arena.req_words);
-    let mut one = |i: usize| {
-        if failed.contains(&i) {
-            return;
+    let this_run = world.read_change_tick();
+    let cids: Vec<ComponentId> = bt.req.iter().map(|r| r.cid).collect();
+    // the fast path writes through column pointers and marks the rows changed itself; the
+    // columns are looked up through a shared borrow while `world` stays exclusively ours
+    // the fast path writes through column pointers and marks the rows changed itself; the
+    // columns are looked up through a shared view of the world that ends with the fast loop
+    let wr: *mut World = world;
+    let mut slow: Vec<usize> = Vec::new();
+    {
+        // SAFETY: `wr` is `world`, a live `&mut World` we hold exclusively; this shared view is
+        // dropped before the world is used mutably again
+        let mut cols = Columns::new(unsafe { &*wr }, &cids, this_run);
+        let mut one = |i: usize| {
+            if failed.contains(&i) {
+                return;
+            }
+            let base = i * stride;
+            let cur = &arena.data[base + 1..base + 1 + rw];
+            let snap = &arena.req_snap[i * rw..(i + 1) * rw];
+            if cur == snap {
+                return;
+            }
+            let Some(at) = cols.locate(arena.entities[i]) else {
+                slow.push(i);
+                return;
+            };
+            for (k, r) in bt.req.iter().enumerate() {
+                let (a, b) = (r.off - 1, r.off - 1 + r.w);
+                if cur[a..b] == snap[a..b] {
+                    continue;
+                }
+                // SAFETY: `at` is the row of the entity in a table of this world and we hold
+                // `&mut World`: nothing else reads or writes the column
+                unsafe {
+                    r.codec.write(
+                        cols.write(at, k),
+                        &arena.data[base + r.off..base + r.off + r.w],
+                    )
+                };
+            }
+        };
+        match only {
+            Some(idx) => idx.iter().for_each(|&i| one(i)),
+            None => (0..arena.len())
+                .filter(|&i| !arena.skip[i])
+                .for_each(&mut one),
         }
+    }
+    // entities whose component is not in a table column: the dynamic path
+    for i in slow {
         let base = i * stride;
         let cur = &arena.data[base + 1..base + 1 + rw];
         let snap = &arena.req_snap[i * rw..(i + 1) * rw];
-        if cur == snap {
-            return;
-        }
         let Ok(mut em) = world.get_entity_mut(arena.entities[i]) else {
-            return;
+            continue;
         };
         for r in &bt.req {
             let (a, b) = (r.off - 1, r.off - 1 + r.w);
@@ -1307,12 +1367,6 @@ fn scatter(world: &mut World, bt: &BType, arena: &Arena, only: Option<&[usize]>,
                 };
             }
         }
-    };
-    match only {
-        Some(idx) => idx.iter().for_each(|&i| one(i)),
-        None => (0..arena.len())
-            .filter(|&i| !arena.skip[i])
-            .for_each(&mut one),
     }
 }
 

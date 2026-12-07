@@ -527,3 +527,72 @@ fn the_goboi_generator_says_why_a_type_was_left_out() {
         "{skipped:?}"
     );
 }
+
+#[derive(Component, GoboData, Default, Clone)]
+#[component(storage = "SparseSet")]
+#[gobo(component, name = "Charge")]
+struct ChargeRs {
+    level: f32,
+}
+
+#[derive(Component, Default)]
+struct Mark;
+
+/// The column fast path and the dynamic fallback (a component in a sparse set has no table
+/// column) agree: the same script reads and writes both, across several archetypes.
+#[test]
+fn sparse_set_components_and_many_archetypes_take_the_same_paths() {
+    let mut app = app();
+    app.register_gobo_component::<HpRs>();
+    app.register_gobo_component::<ChargeRs>();
+    load(
+        &mut app,
+        r#"
+system charge(dt: float) {
+    for (var hp, var c) in query<mut Hp, mut Charge>() {
+        c.level = c.level + 1.0
+        hp.cur = hp.cur + c.level
+    }
+}
+system only_hp() {
+    for var hp in query<mut Hp>(changed: Hp) { hp.max = hp.max + 1.0 }
+}
+behaviour Pump requires Charge {
+    on update(dt: float) { charge.level = charge.level + 10.0 }
+}
+"#,
+    );
+    let w = app.world_mut();
+    let mut es = Vec::new();
+    for k in 0..12u8 {
+        let mut em = w.spawn((HpRs { cur: 0.0, max: 5.0 }, ChargeRs { level: k as f32 }));
+        match k % 3 {
+            0 => {}
+            1 => {
+                em.insert(Mark);
+            }
+            _ => {
+                em.insert((Mark, Transform::default()));
+            }
+        }
+        es.push(em.id());
+    }
+    app.world_mut().add_behaviour(es[0], "Pump", None).unwrap();
+    frames(&mut app, 3);
+    for (k, &e) in es.iter().enumerate() {
+        let hp = app.world().get::<HpRs>(e).unwrap();
+        let c = app.world().get::<ChargeRs>(e).unwrap().level;
+        let pump = |n: u32| if k == 0 { 10.0 * (n - 1) as f32 } else { 0.0 };
+        // each frame the system adds one to `level` and then `level` to `cur`; the Pump (entity
+        // 0 only) adds ten after the systems
+        let expect_cur: f32 = (1..=3u32).map(|n| k as f32 + n as f32 + pump(n)).sum();
+        assert_eq!(hp.cur, expect_cur, "cur of entity {k}");
+        assert_eq!(
+            c,
+            k as f32 + 3.0 + if k == 0 { 30.0 } else { 0.0 },
+            "level of {k}"
+        );
+        // `charge` changes `Hp` every frame, so the `changed:` system runs for every entity
+        assert_eq!(hp.max, 8.0, "max of entity {k}");
+    }
+}
