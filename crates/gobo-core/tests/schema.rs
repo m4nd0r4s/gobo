@@ -15,15 +15,15 @@ use editor::@validate
 /// Balance numbers for one weapon.
 @data struct WeaponStats {
     /// Damage dealt per hit.
-    @group("Damage") @range(1, 500) @tooltip("Damage per hit")
-    export damage: float = 10.0
-    @group("Damage") @range(0.05, 5) @unit("s")
-    export cooldown: float = 0.8
-    @group("Damage") @asset_filter("vfx")
-    export projectile: Asset<Vfx>
-    @group("Ammo") @range(0, 100) export mana_cost: int = 5
-    @group("Ammo") @range(1, 12) export burst: int = 1
-    @color(hdr) export tint: Color = Color { r: 1.0, g: 0.5, b: 0.2, a: 1.0 }
+    export @group("Damage") @range(1, 500) @tooltip("Damage per hit")
+    damage: float = 10.0
+    export @group("Damage") @range(0.05, 5) @unit("s")
+    cooldown: float = 0.8
+    export @group("Damage") @asset_filter("vfx")
+    projectile: Asset<Vfx>
+    export @group("Ammo") @range(0, 100) mana_cost: int = 5
+    export @group("Ammo") @range(1, 12) burst: int = 1
+    export @color(hdr) tint: Color = Color { r: 1.0, g: 0.5, b: 0.2, a: 1.0 }
     export label: string = "sword"
     export offsets: [Vec3] = [Vec3(0, 1, 0)]
     export owner: string? = none
@@ -231,12 +231,12 @@ fn codes(src: &str) -> Vec<&'static str> {
 fn attribute_and_declaration_errors() {
     assert_eq!(
         codes(
-            "use editor::@range\nuse editor::@data\n\n@data struct D { @range(0, 1) export s: string = \"\" }"
+            "use editor::@range\nuse editor::@data\n\n@data struct D { export @range(0, 1) s: string = \"\" }"
         ),
         vec!["E0164"]
     );
     assert_eq!(
-        codes("use editor::@data\n\n@data struct D { @rangee(0, 1) export x: float = 0.0 }"),
+        codes("use editor::@data\n\n@data struct D { export @rangee(0, 1) x: float = 0.0 }"),
         vec!["E0162"]
     );
     assert_eq!(codes("struct S { export x: int = 0 }"), vec!["E0160"]);
@@ -252,16 +252,16 @@ fn attribute_and_declaration_errors() {
     );
     assert_eq!(
         codes(
-            "use editor::@range\nuse editor::@data\n\n@data struct D { @range(5, 1) export x: float = 0.0 }"
+            "use editor::@range\nuse editor::@data\n\n@data struct D { export @range(5, 1) x: float = 0.0 }"
         ),
         vec!["E0163"]
     );
     assert_eq!(
-        codes("use editor::@data\n\n@data struct D { @color(hdr) export x: float = 0.0 }"),
+        codes("use editor::@data\n\n@data struct D { export @color(hdr) x: float = 0.0 }"),
         vec!["E0164"]
     );
     assert_eq!(
-        codes("use editor::@data\n\n@data struct D { @asset_filter(\"a\") export x: int = 0 }"),
+        codes("use editor::@data\n\n@data struct D { export @asset_filter(\"a\") x: int = 0 }"),
         vec!["E0164"]
     );
     assert_eq!(
@@ -285,7 +285,7 @@ fn attribute_and_declaration_errors() {
     // the did-you-mean for an attribute
     let d = type_table(
         "t",
-        "use editor::@data\n\n@data struct D { @tooltp(\"a\") export x: int = 0 }",
+        "use editor::@data\n\n@data struct D { export @tooltp(\"a\") x: int = 0 }",
         &[],
     )
     .unwrap_err();

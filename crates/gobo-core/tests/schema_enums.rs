@@ -25,11 +25,11 @@ enum Mode {
 
 @data struct Door {
     export mode: Mode = Mode::Closed
-    @visible_if(mode == Mode::Closed) export locked: bool = false
-    @enabled_if(locked and speed > 1.0) export code: string? = none
-    @on_edit(snap) export angle: float = 90.0
+    export @visible_if(mode == Mode::Closed) locked: bool = false
+    export @enabled_if(locked and speed > 1.0) code: string? = none
+    export @on_edit(snap) angle: float = 90.0
     export speed: float = 2.0
-    @enum_names("Low", "Medium", "High") export quality: int = 1
+    export @enum_names("Low", "Medium", "High") quality: int = 1
     export pair: (int, string) = (1, "one")
     export owner: Entity
     export fade: Curve = Curve { keys: [CurveKey { t: 0.0, value: 0.0 }, CurveKey { t: 1.0, value: 1.0 }] }
@@ -302,27 +302,27 @@ fn bad_attribute_arguments_are_reported() {
         );
     };
     bad(
-        "use editor::@visible_if\nuse editor::@data\n\n@data struct D { export a: int = 1\n @visible_if(missing > 1) export b: int = 2 }",
+        "use editor::@visible_if\nuse editor::@data\n\n@data struct D { export a: int = 1\n export @visible_if(missing > 1) b: int = 2 }",
         "E0167",
         "not a field",
     );
     bad(
-        "use editor::@visible_if\nuse editor::@data\n\n@data struct D { export a: int = 1\n @visible_if(a) export b: int = 2 }",
+        "use editor::@visible_if\nuse editor::@data\n\n@data struct D { export a: int = 1\n export @visible_if(a) b: int = 2 }",
         "E0167",
         "`bool`",
     );
     bad(
-        "use editor::@data\n\n@data struct D { export a: int = 1\n @on_edit(nope) export b: int = 2 }",
+        "use editor::@data\n\n@data struct D { export a: int = 1\n export @on_edit(nope) b: int = 2 }",
         "E0168",
         "not a function",
     );
     bad(
-        "use editor::@data\n\nfn f(x: int) -> int { x } @data struct D { @on_edit(f) export b: float = 2.0 }",
+        "use editor::@data\n\nfn f(x: int) -> int { x } @data struct D { export @on_edit(f) b: float = 2.0 }",
         "E0168",
         "signature",
     );
     bad(
-        "use editor::@data\n\n@data struct D { @enum_names(\"a\") export b: float = 2.0 }",
+        "use editor::@data\n\n@data struct D { export @enum_names(\"a\") b: float = 2.0 }",
         "E0164",
         "`int` and `string`",
     );

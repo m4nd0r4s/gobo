@@ -47,7 +47,10 @@ A behaviour is a component. `behaviour Door { .. }` becomes one Bevy component p
 
 ```gobo
 use math
-use ecs::{event, behaviour, on}
+use ecs::{@event, @behaviour, @on}
+use ecs::Entity
+use editor::{@group, @range, @unit}
+use math::Quat
 @event struct Interacted { by: Entity }
 
 /// A hinged door.
@@ -61,13 +64,13 @@ struct Door {
 
 impl Door {
     @on(update) fn update(var self, dt: float) {
-        openness = math::approach(openness, target, 2.0 * dt)
-        self.entity.rotation = Quat { x: 0.0, y: openness * open_angle, z: 0.0, w: 1.0 }
+        self.openness = math::approach(self.openness, self.target, 2.0 * dt)
+        self.transform.rotation = Quat { x: 0.0, y: self.openness * self.open_angle, z: 0.0, w: 1.0 }
     }
 
     @on(event) fn event(var self, e: Interacted) {
-        if locked { return }
-        target = if target == 0.0 { 1.0 } else { 0.0 }
+        if self.locked { return }
+        self.target = if self.target == 0.0 { 1.0 } else { 0.0 }
     }
 }
 ```
@@ -114,7 +117,9 @@ Due coroutine tasks (§6) run between 5 and 6. `on fixed_update` runs with the `
 ## 4. `requires`: components a behaviour needs
 
 ```gobo
-use ecs::{behaviour, on}
+use ecs::{@behaviour, @on}
+use editor::@range
+use math::Vec3
 
 @behaviour(requires: [Transform, Input])
 struct PlayerMove {
@@ -123,7 +128,7 @@ struct PlayerMove {
 
 impl PlayerMove {
     @on(fixed_update) fn fixed_update(var self, dt: float) {
-        self.entity.pos = self.entity.pos + Vec3(input.x * speed * dt, 0.0, input.y * speed * dt)
+        self.transform.translation = self.transform.translation + Vec3(self.input.x * self.speed * dt, 0.0, self.input.y * self.speed * dt)
     }
 }
 ```
@@ -149,7 +154,8 @@ A boss is not a `Boss extends Enemy`: it is an entity with `Health`, `Regen`, `F
 The default form of timed logic is `on update` with a `Timer` (Bevy's `Timer`: `Timer::once`, `Timer::repeating`, `tick`, `finished`, `just_finished`). It is cheap (a few words of state), serializable, and survives a hot reload with its timer running. Start here:
 
 ```gobo
-use ecs::{send, message, behaviour, on}
+use ecs::{send, @message, @behaviour, @on}
+use time::Timer
 
 @message struct ShotA { n: int }
 
@@ -162,10 +168,10 @@ struct TurretTimer {
 
 impl TurretTimer {
     @on(update) fn update(var self, dt: float) {
-        cooldown.tick(dt)
-        if cooldown.just_finished() and fired < shots {
-            fired += 1
-            send(ShotA { n: fired })
+        self.cooldown.tick(dt)
+        if self.cooldown.just_finished() and self.fired < self.shots {
+            self.fired += 1
+            send(ShotA { n: self.fired })
         }
     }
 }
@@ -174,7 +180,7 @@ impl TurretTimer {
 **The next step: `coro`.** When you would otherwise hand-write a phase enum (`Idle`, `Windup`, `Strike`, `Recover`) with a timer per phase, a coroutine says the same thing in order: cutscenes, boss patterns, tutorials, chained animation, dialogue. Here is the same turret:
 
 ```gobo
-use ecs::{send, message, behaviour, on}
+use ecs::{send, @message, @behaviour, @on}
 use time::wait
 
 @message struct ShotB { n: int }
@@ -187,10 +193,10 @@ struct TurretCoro {
 
 impl TurretCoro {
     @on(run) coro run(var self) {
-        while fired < shots {
+        while self.fired < self.shots {
             wait(0.5)
-            fired += 1
-            send(ShotB { n: fired })
+            self.fired += 1
+            send(ShotB { n: self.fired })
         }
     }
 }
@@ -269,7 +275,8 @@ A `finish` task stays on the old code only while the behaviour keeps the same fi
 ### Reading other entities and resources
 
 ```gobo
-use ecs::{res, set_res, component, resource, behaviour, on}
+use ecs::{res, insert_res, @component, @resource, @behaviour, @on}
+use ecs::Entity
 
 @component struct Health { current: float = 10.0 }
 @resource struct Score { points: int = 5 }
@@ -282,10 +289,10 @@ struct Watcher {
 
 impl Watcher {
     @on(update) fn update(var self, dt: float) {
-        if target.has<Health>() { seen = 1.0 }
-        if let Some(h) = target.get<Health>() { seen = h.current }
+        if self.target.has<Health>() { self.seen = 1.0 }
+        if let Some(h) = self.target.get<Health>() { self.seen = h.current }
         let s = res<Score>()
-        set_res(Score { points: s.points + 1 })
+        insert_res(Score { points: s.points + 1 })
     }
 }
 ```
@@ -296,13 +303,14 @@ impl Watcher {
 
 ```gobo
 use math
-use ecs::{query, insert, component, system}
+use ecs::{query, @component, @system}
+use ecs::Entity
 @component struct Health { max: float = 100.0, current: float = 100.0 }
 @component struct Regen { per_second: float = 2.0 }
 @component struct Dead { }
 
 @system(Update) fn regenerate(dt: float) {
-    for (var health, regen) in query<mut Health, Regen>(without: Dead) {
+    for (health, regen) in query<mut Health, Regen>(without: Dead) {
         health.current = math::min(health.max, health.current + regen.per_second * dt)
     }
 }
@@ -310,7 +318,7 @@ use ecs::{query, insert, component, system}
 
 @system(Update, after: [regenerate]) fn reap() {
     for (e, health) in query<Entity, Health>(without: Dead) {
-        if health.current <= 0.0 { insert(e, Dead {}) }
+        if health.current <= 0.0 { e.insert(Dead {}) }
     }
 }
 ```

@@ -32,18 +32,18 @@ spawn(Pulse);                                  // a behaviour: attached with its
 A resource is read as a copy and written as a value, which fits Gobo's value semantics; there is no `edit_res`.
 
 ```gobo
-use ecs::{res, set_res, resource, system}
+use ecs::{res, insert_res, @resource, @system}
 
 @resource struct Game { score: int = 0, lives: int = 3, speed: float = 1.0 }
 
 fn bumped(g: Game, by: int) -> Game { Game { score: g.score + by, ..g } }   // update syntax
 
 @system fn s() {
-    var g = res<Game>()
+    var g = res<mut Game>()
     g.lives -= 1
-    set_res(g)                                 // any expression of a resource type
-    set_res(bumped(res<Game>(), 10))
-    set_res(Game { speed: 2.5, ..res<Game>() })
+// any expression of a resource type
+    insert_res(bumped(res<Game>(), 10))
+    insert_res(Game { speed: 2.5, ..res<Game>() })
 }
 ```
 

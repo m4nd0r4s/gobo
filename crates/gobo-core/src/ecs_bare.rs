@@ -324,6 +324,19 @@ fn behaviour(b: &BehaviourDecl, comps: &HashSet<String>) -> Vec<Bare> {
         .map(|f| f.name.name.clone())
         .collect();
     let mut out = Vec::new();
+    // one field rule: `export` (shown in Details and saved) or `var` (runtime state), nothing else
+    for f in b.fields.iter().filter(|f| !f.export && !f.state) {
+        out.push(Bare {
+            code: "E0267",
+            span: f.name.span,
+            msg: format!(
+                "the field `{}` of a behaviour needs `export` or `var`",
+                f.name.name
+            ),
+            help: "`export` is shown in Details and saved in scenes; `var` is runtime state (kept across a reload, never saved)".into(),
+            edits: vec![(Span::new(f.span.start, f.span.start), "var ".into())],
+        });
+    }
     let mut run = |params: &[Param], body: &Block| {
         let mut s = Scan {
             comps,
@@ -379,10 +392,10 @@ pub fn diagnostics(module: &Module, skip: usize) -> Vec<Diagnostic> {
     let all = findings(module, skip, &component_names(module));
     let edits: Vec<(Span, String)> = all
         .iter()
-        .filter(|f| f.code == "E0266")
+        .filter(|f| matches!(f.code, "E0266" | "E0267"))
         .flat_map(|f| f.edits.clone())
         .collect();
-    let first_fix = all.iter().position(|f| f.code == "E0266");
+    let first_fix = all.iter().position(|f| matches!(f.code, "E0266" | "E0267"));
     all.into_iter()
         .enumerate()
         .map(|(i, f)| {

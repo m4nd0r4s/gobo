@@ -295,17 +295,14 @@ mod l1_tree {
         ];
         let out = apply_edits(src, &edits).unwrap();
         assert!(
-            out.contains("export damage: float = 12.5 // trailing comment"),
+            out.contains("damage: float = 12.5 // trailing comment"),
             "{out}"
         );
         assert!(
-            out.contains("@was(\"delay\") @group(\"Damage\") @range(0.05, 5)"),
+            out.contains("export @was(\"delay\") @group(\"Damage\") @range(0.05, 5)"),
             "{out}"
         );
-        assert!(
-            out.contains("export projectile: Asset<Vfx> = none"),
-            "{out}"
-        );
+        assert!(out.contains("projectile: Asset<Vfx> = none"), "{out}");
         assert!(out.contains("internal: int = 7"), "{out}");
         // everything else is byte for byte the same
         let q = parse_module(&out);

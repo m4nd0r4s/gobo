@@ -1,4 +1,5 @@
 use bullets::{Bullet, Kind}
+use editor::@test
 
 /// The bullets a wave of `n` enemies fires: every other enemy fires a fast one.
 fn volley(n: int) -> [Bullet] {
@@ -10,6 +11,6 @@ fn volley(n: int) -> [Bullet] {
     out
 }
 
-test "a volley has one bullet per enemy" {
+@test("a volley has one bullet per enemy") fn a_volley_has_one_bullet_per_enemy() {
     assert_eq(volley(5).len(), 5)
 }

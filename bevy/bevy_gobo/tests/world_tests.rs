@@ -16,7 +16,7 @@ use editor::{@range, @test}
 
 @behaviour(requires: [Transform])
 struct Door {
-    @range(0, 180) export open_angle: float = 90.0
+    export @range(0, 180) open_angle: float = 90.0
     export locked: bool = false
     var openness: float = 0.0
     var target: float = 0.0

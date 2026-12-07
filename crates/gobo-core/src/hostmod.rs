@@ -440,26 +440,74 @@ pub const EDITOR: HostModule = HostModule {
     types: &["Curve", "CurveKey", "Gradient", "GradientStop", "Problem"],
 };
 
-static MODULES: [HostModule; 3] = [ECS, TIME, EDITOR];
+static MODULES: [&HostModule; 3] = [&ECS, &TIME, &EDITOR];
 
-/// The host modules the language ships with, in declaration order.
-pub fn modules() -> &'static [HostModule] {
-    &MODULES
+/// The modules a host added with [`register`] (`bevy_gobo` registers the ones it provides).
+static EXTRA: std::sync::RwLock<Vec<&'static HostModule>> = std::sync::RwLock::new(Vec::new());
+
+/// Add a host module to the registry: its functions, attributes and types are then known to the
+/// import gate, `gobo migrate` and the language server (completion, hover, auto-import), like those
+/// of `ecs`. Registering a name twice (or a name the language ships with) does nothing.
+///
+/// ```
+/// use gobo_core::hostmod::{self, HostAttr, HostFn, HostModule, Target};
+/// static GAME: HostModule = HostModule {
+///     name: "game",
+///     doc: "What my game adds.",
+///     fns: &[HostFn {
+///         name: "despawn_all",
+///         signature: "despawn_all<C>()",
+///         doc: "Despawn every entity with the component C.",
+///         generic: true,
+///     }],
+///     attrs: &[HostAttr {
+///         name: "boss",
+///         target: Target::Struct,
+///         usage: "@boss struct Name { .. }",
+///         doc: "A boss behaviour.",
+///         companion_of: None,
+///     }],
+///     methods: &[],
+///     types: &[],
+/// };
+/// hostmod::register(&GAME);
+/// assert!(hostmod::module("game").is_some());
+/// ```
+pub fn register(m: &'static HostModule) {
+    if MODULES.iter().any(|x| x.name == m.name) {
+        return;
+    }
+    if let Ok(mut g) = EXTRA.write()
+        && !g.iter().any(|x| x.name == m.name)
+    {
+        g.push(m);
+    }
+}
+
+/// The host modules: the ones the language ships with, then the ones a host registered.
+pub fn modules() -> Vec<&'static HostModule> {
+    let mut v: Vec<&'static HostModule> = MODULES.to_vec();
+    if let Ok(g) = EXTRA.read() {
+        v.extend(g.iter().copied());
+    }
+    v
 }
 
 /// The module called `name`.
 pub fn module(name: &str) -> Option<&'static HostModule> {
-    MODULES.iter().find(|m| m.name == name)
+    modules().into_iter().find(|m| m.name == name)
 }
 
 /// The host modules that export a function called `name`.
 pub fn modules_with_fn(name: &str) -> impl Iterator<Item = &'static HostModule> + '_ {
-    MODULES.iter().filter(move |m| m.function(name).is_some())
+    modules()
+        .into_iter()
+        .filter(move |m| m.function(name).is_some())
 }
 
 /// The module that defines the attribute `name` (companions included).
 pub fn module_with_attr(name: &str) -> Option<(&'static HostModule, &'static HostAttr)> {
-    MODULES
-        .iter()
+    modules()
+        .into_iter()
         .find_map(|m| m.attribute(name).map(|at| (m, at)))
 }

@@ -826,7 +826,7 @@ fn ergonomics() {
     );
     println!("\n### Details-panel introspection without running code\n");
     let mut app = base_app();
-    app.world_mut().gobo_load("use ecs::@behaviour\nuse editor::{@group, @range, @unit}\n\n@behaviour\nstruct Door {\n  @group(\"Motion\") @range(0, 180) @unit(\"deg\") @tooltip(\"How far the leaf swings\") export open_angle: float = 90.0\n  export locked: bool = false\n  var openness: float = 0.0\n}");
+    app.world_mut().gobo_load("use ecs::@behaviour\nuse editor::{@group, @range, @unit}\n\n@behaviour\nstruct Door {\n  export @group(\"Motion\") @range(0, 180) @unit(\"deg\") @tooltip(\"How far the leaf swings\") open_angle: float = 90.0\n  export locked: bool = false\n  var openness: float = 0.0\n}");
     let t = app
         .world()
         .resource::<GoboRuntime>()

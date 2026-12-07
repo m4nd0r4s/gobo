@@ -25,7 +25,7 @@ use ecs::{@behaviour, @on}
 use editor::@range
 @behaviour
 struct Door {
-    @range(0, 180) export open_angle: float = 90.0
+    export @range(0, 180) open_angle: float = 90.0
     export locked: bool = false
     var openness: float = 0.0
     var hits: int = 0
@@ -47,7 +47,7 @@ use ecs::{@behaviour, @on}
 use editor::{@range, @was}
 @behaviour
 struct Door {
-    @was("open_angle") @range(0, 180) export angle: float = 45.0
+    export @was("open_angle") @range(0, 180) angle: float = 45.0
     export locked: bool = false
     export speed: float = 4.0
     var openness: float = 0.0
@@ -270,7 +270,7 @@ use editor::@range
 
 @behaviour(requires: [Transform, Input])
 struct PlayerMove {
-    @range(0, 20) export speed: float = 4.0
+    export @range(0, 20) speed: float = 4.0
 }
 
 impl PlayerMove {

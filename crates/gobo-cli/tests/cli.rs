@@ -8,8 +8,8 @@ use editor::{@menu, @range, @shortcut}
 use editor::@data
 use editor::@validate
 @data struct Weapon {
-    @range(1, 500) export damage: float = 10.0
-    @range(0.05, 5) export cooldown: float = 0.8
+    export @range(1, 500) damage: float = 10.0
+    export @range(0.05, 5) cooldown: float = 0.8
 }
 @validate(Weapon) fn validate_weapon(self) -> [Problem] {
     var out: [Problem] = []

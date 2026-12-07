@@ -6,8 +6,8 @@ use editor::@unit
 use editor::@data
 @data struct Wave {
     export count: int = 3
-    @unit("s") export gap: float = 0.5
-    @unit("s") export pause: float = 2.0
+    export @unit("s") gap: float = 0.5
+    export @unit("s") pause: float = 2.0
 }
 @message struct EnemySpawned { wave: int, index: int }
 

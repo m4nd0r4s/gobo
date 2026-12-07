@@ -1,6 +1,7 @@
 use math
 use bullets::*
 use enemies::formation
+use editor::@test
 
 fn farthest(dt: float) -> float {
     var best = 0.0
@@ -16,6 +17,6 @@ fn main() -> float {
     d
 }
 
-test "main reaches the fast bullets" {
+@test("main reaches the fast bullets") fn main_reaches_the_fast_bullets() {
     assert_eq(farthest(2.0), 50.0)
 }

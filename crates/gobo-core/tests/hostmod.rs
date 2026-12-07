@@ -95,7 +95,7 @@ fn an_import_of_a_name_the_module_lacks_is_an_error() {
 
 #[test]
 fn hooks_get_injected_parameters() {
-    let src = "use ecs::{@behaviour, @on, Entity}\n\n@behaviour(requires: [Transform])\nstruct B {\n    export speed: float = 1.0\n    angle: float = 0.0\n}\n\nimpl B {\n    @on(update)\n    fn update(var self, dt: float, var t: Transform, e: Entity) {\n        t.translation.x += dt * self.speed\n    }\n    @on(despawn) fn cleanup(self) { }\n}\n";
+    let src = "use ecs::{@behaviour, @on, Entity}\n\n@behaviour(requires: [Transform])\nstruct B {\n    export speed: float = 1.0\n    var angle: float = 0.0\n}\n\nimpl B {\n    @on(update)\n    fn update(var self, dt: float, var t: Transform, e: Entity) {\n        t.translation.x += dt * self.speed\n    }\n    @on(despawn) fn cleanup(self) { }\n}\n";
     assert_eq!(codes(src), Vec::<String>::new(), "{src}");
     // a component the behaviour does not require cannot be injected
     let bad = src.replace("requires: [Transform]", "requires: []");

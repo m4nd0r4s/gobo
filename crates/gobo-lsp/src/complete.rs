@@ -740,7 +740,10 @@ fn members(cx: &Cx<'_>, it: &mut Items, dot: u32) {
     }
     if ty == "Entity" {
         // the methods the host module `ecs` declares on `Entity`
-        for m in gobo_core::hostmod::modules().iter().flat_map(|m| m.methods) {
+        for m in gobo_core::hostmod::modules()
+            .into_iter()
+            .flat_map(|m| m.methods)
+        {
             if m.ty != "Entity" {
                 continue;
             }

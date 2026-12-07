@@ -21,7 +21,7 @@ fn travel(dist: float, speed: float) -> float { dist / speed }
 
 @behaviour(requires: [Transform])
 struct Shade {
-    @range(0, 40) @unit("m") @group("Senses") export sight: float = 8.0
+    export @range(0, 40) @unit("m") @group("Senses") sight: float = 8.0
     export alert: float = 4.0
     var mood: Mood = Mood::Idle
     var log: [int] = []

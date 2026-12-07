@@ -92,6 +92,7 @@ pub fn findings_homes(
     res_mut(root, src, &mut out);
     query_var(root, &mut out);
     use_set_res(root, &mut out);
+    field_order(root, &mut out);
     keyword_decls(root, &mut out);
     use_attrs(root, &mut out);
     use_dropped(root, src, &mut out);
@@ -332,6 +333,49 @@ fn use_dropped(root: Node<'_>, src: &str, out: &mut Vec<Finding>) {
                 .into(),
             help: "write `e.insert(c)`, `e.remove<C>()` and `e.trigger(ev)`".into(),
             edits: vec![edit],
+        });
+    });
+}
+
+/// The modifier comes first, then the attributes: `export @range(0, 10) x: float`.
+fn field_order(root: Node<'_>, out: &mut Vec<Finding>) {
+    walk(root, &mut |n| {
+        if n.kind() != K::FieldDef {
+            return;
+        }
+        let Some(first_attr) = n.child_nodes().find(|c| c.kind() == K::Attr) else {
+            return;
+        };
+        let Some(modifier) = n
+            .child_tokens()
+            .find(|t| matches!(t.kind(), K::ExportKw | K::VarKw))
+        else {
+            return;
+        };
+        if modifier.span().start < first_attr.span().start {
+            return;
+        }
+        // the modifier and the whitespace after it move in front of the first attribute
+        let kids: Vec<Node<'_>> = n.children().collect();
+        let mut end = modifier.span().end;
+        if let Some(i) = kids.iter().position(|k| k.span() == modifier.span()) {
+            for w in &kids[i + 1..] {
+                if w.kind() == K::Whitespace {
+                    end = w.span().end;
+                } else {
+                    break;
+                }
+            }
+        }
+        let at = first_attr.content_span().start;
+        out.push(Finding {
+            span: modifier.span(),
+            msg: "the modifier (`export`, `var`) comes before the attributes of a field".into(),
+            help: "write `export @range(0, 10) x: float`".into(),
+            edits: vec![
+                (Span::new(at, at), format!("{} ", modifier.text())),
+                (Span::new(modifier.span().start, end), String::new()),
+            ],
         });
     });
 }

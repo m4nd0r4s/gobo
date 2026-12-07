@@ -34,7 +34,7 @@ fn loops(n: int) -> int {
 /// A hinged door.
 @behaviour(requires: [Transform, Health], after: [Mover])
 struct Door {
-    @group("Motion") @range(0, 180) export open_angle: float = 90.0
+    export @group("Motion") @range(0, 180) open_angle: float = 90.0
     var openness: float = 0.0
     var cooldown: Timer = Timer { duration: 0.5, repeating: true }
 }

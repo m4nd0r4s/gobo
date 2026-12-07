@@ -254,7 +254,7 @@ fn registry_doc(text: &str, span: Span, w: &str) -> Option<String> {
     }
     if before.ends_with('.') {
         let (m, me) = hostmod::modules()
-            .iter()
+            .into_iter()
             .find_map(|m| m.methods.iter().find(|me| me.name == w).map(|me| (m, me)))?;
         return Some(format!(
             "```gobo\n{}\n```\n\n{}\n\n_a method of `{}`, declared by the host module `{}`_",
@@ -262,7 +262,7 @@ fn registry_doc(text: &str, span: Span, w: &str) -> Option<String> {
         ));
     }
     let (m, f) = hostmod::modules()
-        .iter()
+        .into_iter()
         .find_map(|m| m.function(w).map(|f| (m, f)))?;
     Some(format!(
         "```gobo\n{}\n```\n\n{}\n\n_function of the host module `{}`: `use {}::{}`_",

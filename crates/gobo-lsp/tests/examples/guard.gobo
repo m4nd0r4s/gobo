@@ -12,9 +12,9 @@ enum Mood { Idle, Patrolling, Chasing }
 
 @behaviour(requires: [Transform])
 struct Guard {
-    @unit("m") export sight: float = 6.0
-    @unit("m/s") export speed: float = 4.0
-    @unit("s") export memory: float = 2.0
+    export @unit("m") sight: float = 6.0
+    export @unit("m/s") speed: float = 4.0
+    export @unit("s") memory: float = 2.0
     /// The patrol route: a list export (a path gizmo in the viewport edits it).
     export route: [Vec3] = [Vec3(0.0, 0.0, 0.0), Vec3(10.0, 0.0, 0.0)]
     var player: Entity

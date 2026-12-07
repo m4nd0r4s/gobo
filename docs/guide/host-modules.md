@@ -5,15 +5,16 @@
 > provides them, and a script imports what it uses.
 
 ```gobo
-use ecs::{spawn, query, res, set_res, send, component, resource, system, behaviour, on}
+use ecs::{spawn, query, res, insert_res, send, @component, @resource, @system, @behaviour, @on}
 use time::wait
+use ecs::Entity
 
 @component struct Bullet { vy: float = 14.0, hostile: bool = false }
 @resource struct Game { score: int = 0 }
 
 @system(Update, after: [fire]) 
 fn move_bullets(dt: float) {
-    for (e, b, var t) in query<Entity, Bullet, mut Transform>() { t.translation.y += b.vy * dt }
+    for (e, b, t) in query<Entity, Bullet, mut Transform>() { t.translation.y += b.vy * dt }
 }
 ```
 

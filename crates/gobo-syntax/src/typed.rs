@@ -167,8 +167,16 @@ impl<'t> FieldDef<'t> {
             }
         }
     }
-    /// The edit that adds an attribute (`@was("old")`) in front of the field's code.
+    /// The edit that adds an attribute (`@was("old")`): after the modifier (`export @was("old") x`),
+    /// or in front of the field's code when it has none.
     pub fn add_attr_edit(&self, attr: &str) -> TextEdit {
+        if let Some(m) = self
+            .0
+            .child_tokens()
+            .find(|t| matches!(t.kind(), K::ExportKw | K::VarKw))
+        {
+            return TextEdit::insert(m.span().end, format!(" {attr}"));
+        }
         let at = self.0.content_span().start;
         TextEdit::insert(at, format!("{attr} "))
     }

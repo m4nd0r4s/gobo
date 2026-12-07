@@ -9,7 +9,7 @@ use editor::@unit
 struct MovingPlatform {
     export a: Vec3 = Vec3(0.0, 0.0, 0.0)
     export b: Vec3 = Vec3(6.0, 0.0, 0.0)
-    @unit("s") export secs: float = 2.0
+    export @unit("s") secs: float = 2.0
     export curve: Ease = Ease::InOutCubic
     var trips: int = 0
 }

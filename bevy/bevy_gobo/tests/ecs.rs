@@ -205,7 +205,7 @@ use editor::@range
 @behaviour
 struct HealthBar {
     export owner: Entity
-    @range(0, 1) export smoothing: float = 0.15
+    export @range(0, 1) smoothing: float = 0.15
     var shown: float = 0.0
     var changes: int = 0
 }
