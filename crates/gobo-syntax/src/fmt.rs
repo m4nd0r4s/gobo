@@ -138,7 +138,7 @@ fn gap(prev: &Tok<'_>, cur: &Tok<'_>, closure_open: bool) -> bool {
     {
         return false;
     }
-    if matches!(cur.kind, StrMid | StrEnd) {
+    if matches!(cur.kind, StrMid | StrEnd | FmtSpec) {
         return false;
     }
     // 3. punctuation that is followed by a space

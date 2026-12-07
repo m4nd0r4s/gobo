@@ -145,8 +145,14 @@ fn the_languages_own_prelude_formats_to_itself_twice() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../gobo-core/src/lib.rs");
     let text = std::fs::read_to_string(path).unwrap();
     let start = text.find("r#\"").unwrap() + 3;
-    let end = text[start..].find("\"#;").unwrap() + start;
-    let src = &text[start..end];
+    let end = text[start..].find("\"#,").unwrap() + start;
+    let methods = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../gobo-core/src/prelude_methods.gobo"),
+    )
+    .unwrap();
+    let joined = format!("{}{methods}", &text[start..end]);
+    let src = joined.as_str();
     let once = fmt(src);
     assert_eq!(tokens(src), tokens(&once));
     assert_eq!(fmt(&once), once);

@@ -8,7 +8,7 @@ fn fib(n: int) -> int {
 }
 
 fn run(var b: Body, dt: float) {
-    let g = Vec3(0.0, -9.8, 0.0)  // trailing comment
+    let g = Vec3::new(0.0, -9.8, 0.0)  // trailing comment
     var i = 0
     while i < 10 {
         b.x += dt * 2.0

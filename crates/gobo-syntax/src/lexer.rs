@@ -19,7 +19,7 @@ pub fn lex(src: &str, diags: &mut Vec<Diagnostic>) -> Vec<Token> {
     // `t` `.` `0` `.` `1`, not as the float `0.1`)
     let mut last_dot_end = usize::MAX;
     // brace depth of every open string interpolation (`"a {x} b"`)
-    let mut interp: Vec<u32> = Vec::new();
+    let mut interp: Vec<(u32, u32)> = Vec::new();
     while i < b.len() {
         let start = i;
         let c = b[i];
@@ -44,16 +44,16 @@ pub fn lex(src: &str, diags: &mut Vec<Diagnostic>) -> Vec<Token> {
                 let (k, end) = string(src, i + 1, false, diags);
                 i = end;
                 if k == K::StrBegin {
-                    interp.push(0);
+                    interp.push((0, 0));
                 }
                 if k == K::StringLit { K::StringLit } else { k }
             }
             b'{' if !interp.is_empty() => {
-                *interp.last_mut().unwrap() += 1;
+                interp.last_mut().unwrap().0 += 1;
                 i += 1;
                 K::LBrace
             }
-            b'}' if interp.last() == Some(&0) => {
+            b'}' if interp.last().is_some_and(|d| d.0 == 0) => {
                 let (k, end) = string(src, i + 1, true, diags);
                 i = end;
                 if k == K::StrEnd {
@@ -62,9 +62,36 @@ pub fn lex(src: &str, diags: &mut Vec<Diagnostic>) -> Vec<Token> {
                 k
             }
             b'}' if !interp.is_empty() => {
-                *interp.last_mut().unwrap() -= 1;
+                interp.last_mut().unwrap().0 -= 1;
                 i += 1;
                 K::RBrace
+            }
+            // `#a78bfa` / `#a78bfa80`: a colour literal (six or eight hex digits)
+            b'#' if {
+                let digits = b[i + 1..]
+                    .iter()
+                    .take_while(|c| c.is_ascii_hexdigit())
+                    .count();
+                (digits == 6 || digits == 8)
+                    && !b
+                        .get(i + 1 + digits)
+                        .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_')
+            } =>
+            {
+                i += 1;
+                while i < b.len() && b[i].is_ascii_hexdigit() {
+                    i += 1;
+                }
+                K::ColorLit
+            }
+            // a format spec: `{hp:0.0}`, `{name:>8}`: from the `:` (not `::`) at the top level of an
+            // interpolation to the closing `}`
+            b':' if interp.last().is_some_and(|d| *d == (0, 0)) && b.get(i + 1) != Some(&b':') => {
+                i += 1;
+                while i < b.len() && !matches!(b[i], b'}' | b'\n' | b'"') {
+                    i += 1;
+                }
+                K::FmtSpec
             }
             b'a'..=b'z' | b'A'..=b'Z' | b'_' => {
                 while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
@@ -151,6 +178,13 @@ pub fn lex(src: &str, diags: &mut Vec<Diagnostic>) -> Vec<Token> {
                 k
             }
         };
+        if let Some(d) = interp.last_mut() {
+            match kind {
+                K::LParen | K::LBracket => d.1 += 1,
+                K::RParen | K::RBracket => d.1 = d.1.saturating_sub(1),
+                _ => {}
+            }
+        }
         let span = Span::new(start as u32, i as u32);
         if kind == K::Newline {
             nl_pending = true;

@@ -69,6 +69,8 @@ kinds!(
     StrBegin,
     StrMid,
     StrEnd,
+    FmtSpec,
+    ColorLit,
     ForKw,
     InKw,
     ExportKw,

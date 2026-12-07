@@ -139,6 +139,7 @@ pub fn lower(tree: &SyntaxTree, diags: &mut Vec<Diagnostic>, interface: bool) ->
                     _ => (None, err_ty(n)),
                 };
                 items.push(Item::Impl(ImplDecl {
+                    generics: generics_of(n),
                     trait_name,
                     ty,
                     methods: n
@@ -771,33 +772,7 @@ impl Cx<'_> {
                 span: n.span(),
             },
         };
-        let generics = n.child_node(K::GenericParams).map_or_else(Vec::new, |g| {
-            g.child_nodes()
-                .filter(|c| c.kind() == K::GenericParam)
-                .map(|c| {
-                    let mut ids = c.child_tokens().filter(|t| t.kind() == K::Ident);
-                    let name = ids.next().map_or_else(
-                        || Ident {
-                            name: "<missing>".into(),
-                            span: trimmed(c),
-                        },
-                        |t| Ident {
-                            name: t.text().to_string(),
-                            span: t.span(),
-                        },
-                    );
-                    TypeParam {
-                        name,
-                        bounds: ids
-                            .map(|t| Ident {
-                                name: t.text().to_string(),
-                                span: t.span(),
-                            })
-                            .collect(),
-                    }
-                })
-                .collect()
-        });
+        let generics = generics_of(n);
         FnDecl {
             name: ident(n),
             generics,
@@ -1475,6 +1450,10 @@ impl Cx<'_> {
         for c in n.children() {
             if c.is_token() {
                 let t = c.text();
+                if c.kind() == K::FmtSpec {
+                    parts.push(InterpPart::Spec(t[1..].to_string(), c.span()));
+                    continue;
+                }
                 let inner = match c.kind() {
                     K::StrBegin => t.strip_prefix('"').and_then(|t| t.strip_suffix('{')),
                     K::StrMid => t.strip_prefix('}').and_then(|t| t.strip_suffix('{')),
@@ -1718,6 +1697,44 @@ impl Cx<'_> {
             }
             K::TrueKw => ExprKind::Bool(true),
             K::FalseKw => ExprKind::Bool(false),
+            // `#6B9B3A`: the `Color` with that sRGB value in linear light (a constant, so it can be an `export` default)
+            K::ColorLit => {
+                let h = &text[1..];
+                let byte =
+                    |i: usize| u8::from_str_radix(&h[i..i + 2], 16).unwrap_or(0) as f64 / 255.0;
+                let lin = |c: f64| {
+                    if c <= 0.04045 {
+                        c / 12.92
+                    } else {
+                        ((c + 0.055) / 1.055).powf(2.4)
+                    }
+                };
+                let a = if h.len() == 8 { byte(6) } else { 1.0 };
+                let field = |name: &str, v: f64| {
+                    (
+                        Ident {
+                            name: name.to_string(),
+                            span: t.span(),
+                        },
+                        Expr {
+                            kind: ExprKind::Float(v),
+                            span: t.span(),
+                        },
+                    )
+                };
+                ExprKind::StructLit {
+                    name: Ident {
+                        name: "Color".to_string(),
+                        span: t.span(),
+                    },
+                    fields: vec![
+                        field("r", lin(byte(0))),
+                        field("g", lin(byte(2))),
+                        field("b", lin(byte(4))),
+                        field("a", a),
+                    ],
+                }
+            }
             K::FloatLit => match text.parse::<f64>() {
                 Ok(v) => ExprKind::Float(v),
                 Err(_) => ExprKind::Error,
@@ -1826,4 +1843,35 @@ fn doc_of(n: Node<'_>) -> String {
     let mut lines = Vec::new();
     go(n, &mut lines);
     lines.join("\n")
+}
+
+/// The `<T, U: Ord>` of a function or an `impl`.
+fn generics_of(n: Node<'_>) -> Vec<TypeParam> {
+    n.child_node(K::GenericParams).map_or_else(Vec::new, |g| {
+        g.child_nodes()
+            .filter(|c| c.kind() == K::GenericParam)
+            .map(|c| {
+                let mut ids = c.child_tokens().filter(|t| t.kind() == K::Ident);
+                let name = ids.next().map_or_else(
+                    || Ident {
+                        name: "<missing>".into(),
+                        span: trimmed(c),
+                    },
+                    |t| Ident {
+                        name: t.text().to_string(),
+                        span: t.span(),
+                    },
+                );
+                TypeParam {
+                    name,
+                    bounds: ids
+                        .map(|t| Ident {
+                            name: t.text().to_string(),
+                            span: t.span(),
+                        })
+                        .collect(),
+                }
+            })
+            .collect()
+    })
 }

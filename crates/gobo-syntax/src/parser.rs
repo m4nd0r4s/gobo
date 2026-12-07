@@ -786,6 +786,9 @@ impl<'a> Parser<'a> {
     /// `impl Type { .. }` or `impl Trait for Type { .. }`
     fn impl_inner(&mut self) {
         self.bump();
+        if self.at(K::Lt) {
+            self.generic_params();
+        }
         self.ty();
         if self.eat(K::ForKw) {
             self.ty();
@@ -1308,7 +1311,15 @@ impl<'a> Parser<'a> {
                     self.start_at(cp, K::IndexExpr);
                     self.bump();
                     let saved = std::mem::replace(&mut self.no_struct, false);
+                    let icp = self.checkpoint();
                     self.expr(0);
+                    // `xs[lo..hi]`, `xs[lo..=hi]`: a slice
+                    if self.at(K::DotDot) || self.at(K::DotDotEq) {
+                        self.start_at(icp, K::RangeExpr);
+                        self.bump();
+                        self.expr(0);
+                        self.finish();
+                    }
                     self.no_struct = saved;
                     self.expect(K::RBracket, "`]`");
                     self.finish();
@@ -1537,7 +1548,7 @@ impl<'a> Parser<'a> {
         match self.cur() {
             K::StrBegin => self.interp_expr(),
             K::ForKw => self.for_expr(),
-            K::IntLit | K::FloatLit | K::TrueKw | K::FalseKw | K::StringLit => {
+            K::IntLit | K::FloatLit | K::ColorLit | K::TrueKw | K::FalseKw | K::StringLit => {
                 self.start(K::LiteralExpr);
                 self.bump();
                 self.finish();
@@ -1889,6 +1900,8 @@ impl<'a> Parser<'a> {
         let saved = std::mem::replace(&mut self.no_struct, false);
         loop {
             self.expr(0);
+            // `{x:0.0}`: the lexer made the text after the `:` one token
+            self.eat(K::FmtSpec);
             match self.cur() {
                 K::StrMid => self.bump(),
                 K::StrEnd => {

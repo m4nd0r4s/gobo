@@ -132,6 +132,8 @@ pub struct TraitDecl {
 /// `impl Type { .. }` or `impl Trait for Type { .. }`.
 #[derive(Clone, Debug)]
 pub struct ImplDecl {
+    /// `impl<T> [T] { .. }`: the type parameters every method shares.
+    pub generics: Vec<TypeParam>,
     pub trait_name: Option<Ident>,
     pub ty: TypeExpr,
     pub methods: Vec<FnDecl>,
@@ -507,4 +509,6 @@ pub enum PatKind {
 pub enum InterpPart {
     Text(String),
     Expr(Expr),
+    /// The format spec after a `:` that follows the previous `Expr` (`{hp:0.0}` is `Expr(hp)`, `Spec("0.0")`).
+    Spec(String, Span),
 }

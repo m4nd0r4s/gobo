@@ -14,7 +14,7 @@ fn bumped(g: Game) -> Game { Game { score: g.score + 1, ..g } }
     var g = res<mut Game>()
     g.lives -= 1
     insert_res(Game { score: 5, ..bumped(g) })
-    let e = spawn(Bullet { vy: 14.0 }, Transform { translation: Vec3(1.0, 2.0, 0.0) })
+    let e = spawn(Bullet { vy: 14.0 }, Transform { translation: Vec3::new(1.0, 2.0, 0.0) })
     e.insert(Bullet { vy: rand::range(1.0, 2.0) })
     e.remove<Bullet>()
     send(Burst { hue: rand::int(0, 4) })

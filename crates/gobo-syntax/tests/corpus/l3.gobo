@@ -1,6 +1,6 @@
 // L3 syntax: coroutines, race and all, waits, and the typed accessors.
 use ecs::{res, insert_res, send, @component, @resource, @message, @behaviour, @on}
-use time::{wait, wait_frames, yield_frame, next_frame, wait_until, tween, tween_from}
+use time::{wait, wait_frames, next_frame, wait_until, tween, tween_from}
 use ecs::Entity
 use math::{Ease, Vec3}
 use editor::@reload
@@ -13,7 +13,7 @@ coro fn blink(times: int) {
     var i = 0
     while i < times {
         wait(0.1)
-        yield_frame()
+        next_frame()
         wait_frames(2)
         i += 1
     }
@@ -29,7 +29,7 @@ struct Guard {
 
 impl Guard {
     fn sees(self) -> bool {
-        if let Some(t) = self.player.get<Transform>() { length(t.translation - self.transform.translation) < 5.0 } else { false }
+        if let Some(t) = self.player.get<Transform>() { (t.translation - self.transform.translation).length() < 5.0 } else { false }
     }
 
     @reload(restart)
@@ -40,8 +40,8 @@ impl Guard {
                 wait_until(|| self.sees())
             }
             all { { wait(0.5); self.n += 1 }; { blink(2) } }
-            tween(self.width, 3.0, 0.5, ease::in_out_cubic)
-            tween_from(self.transform.translation, Vec3(0.0, 0.0, 0.0), Vec3(1.0, 0.0, 0.0), 1.0, Ease::Linear)
+            tween(self.width, 3.0, 0.5, Ease::InOutCubic)
+            tween_from(self.transform.translation, Vec3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0), 1.0, Ease::Linear)
             let dt = next_frame()
             if self.player.has<Health>() and res<Score>().points > 3 { insert_res(Score { points: 0 }) }
             send(Beat { n: self.n })
