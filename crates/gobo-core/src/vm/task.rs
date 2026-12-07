@@ -96,6 +96,8 @@ pub struct TaskPool {
     dt: f64,
     live: usize,
     ready: VecDeque<TaskRef>,
+    /// Resumes since the VM was created (a counter for benchmarks and the profiler).
+    resumed_total: u64,
 }
 
 /// The host side of a resume: it owns the instances.
@@ -142,6 +144,10 @@ impl TaskPool {
     }
     pub fn frame(&self) -> u64 {
         self.frame
+    }
+    /// How many times any task has been resumed.
+    pub fn resumed_total(&self) -> u64 {
+        self.resumed_total
     }
     /// Bytes the pool holds for suspended tasks: their records, saved stacks and frames.
     pub fn bytes(&self) -> usize {
@@ -549,6 +555,7 @@ impl Vm {
         self.fuel = self.limits.fuel;
         self.spawned.clear();
         st.resumed += 1;
+        self.tasks.resumed_total += 1;
         // the heap budget is per resume; what a task keeps alive between frames is not a leak
         let pre = obj::heap_bytes();
         obj::set_heap_limit(

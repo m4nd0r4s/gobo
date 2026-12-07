@@ -806,6 +806,352 @@ fn ergonomics() {
     );
 }
 
+// ---- Luau native code generation and a bulk integration (bead .51) -----------------------------
+
+const LUAU_BULK: &str = r#"
+function move_bulk(buf, n, speed, dt)
+  local step = speed * dt
+  for i = 0, n - 1 do
+    local o = i * 4
+    buffer.writef32(buf, o, buffer.readf32(buf, o) + step)
+  end
+end
+function regen_bulk(buf, n, dt)
+  for i = 0, n - 1 do
+    local o = i * 12
+    local v = buffer.readf32(buf, o) + buffer.readf32(buf, o + 8) * dt
+    local mx = buffer.readf32(buf, o + 4)
+    if v > mx then v = mx end
+    buffer.writef32(buf, o, v)
+  end
+end
+"#;
+
+fn luau_columns() {
+    header(
+        "Luau with native code generation and with a bulk integration (10,000 entities, per frame)",
+        "median | p99 | ns / entity",
+    );
+    let mut app = base_app();
+    let es: Vec<i64> = spawn_world(&mut app)
+        .iter()
+        .map(|e| e.to_bits() as i64)
+        .collect();
+    // is native code generation really on? a numeric function tells at once
+    for jit in [false, true] {
+        let lua = mlua::Lua::new();
+        // with the `luau-jit` feature code generation is on by default: set it either way
+        lua.enable_jit(jit);
+        lua.load(FIB_LUA).exec().unwrap();
+        let fib: mlua::Function = lua.globals().get("fib").unwrap();
+        let t = Instant::now();
+        let r: i64 = fib.call(30).unwrap();
+        println!(
+            "<!-- Luau fib(30) = {r}, {} : {:.1} ms -->",
+            if jit { "native" } else { "interpreter" },
+            ms(t.elapsed())
+        );
+    }
+    let w = app.world_mut() as *mut World;
+    let mut move_q = app.world_mut().query::<&mut Transform>();
+    let mut regen_q = app.world_mut().query::<(&mut HpRs, &RegenRs)>();
+    for jit in [false, true] {
+        let lua = mlua::Lua::new();
+        // with the `luau-jit` feature code generation is on by default: set it either way
+        lua.enable_jit(jit);
+        luau_host(&lua);
+        lua.load(LUAU_SRC).exec().unwrap();
+        lua.load(LUAU_BULK).exec().unwrap();
+        let kind = if jit { "native" } else { "interpreter" };
+        let f: mlua::Function = lua.globals().get("move_update").unwrap();
+        row(
+            &format!("Luau {kind}, per entity: move (2 host calls each)"),
+            &measure(30, 300, || {
+                WORLD.with(|c| c.set(w));
+                for &e in &es {
+                    f.call::<()>((e, 2.0f64, 1.0f64 / 60.0)).unwrap();
+                }
+            }),
+            N,
+        );
+        let f: mlua::Function = lua.globals().get("move_bulk").unwrap();
+        row(
+            &format!("**Luau {kind}, bulk rows: move** (one call, a `buffer` of x)"),
+            &measure(30, 300, || {
+                // SAFETY: the world outlives the closure
+                let world = unsafe { &mut *w };
+                let mut bytes = Vec::with_capacity(N * 4);
+                for t in move_q.iter_mut(world) {
+                    bytes.extend_from_slice(&t.translation.x.to_ne_bytes());
+                }
+                let buf = lua.create_buffer(&bytes).unwrap();
+                f.call::<()>((buf.clone(), N as i64, 2.0f64, 1.0f64 / 60.0))
+                    .unwrap();
+                let out = buf.to_vec();
+                let (rows, _) = out.as_chunks::<4>();
+                for (mut t, c) in move_q.iter_mut(world).zip(rows) {
+                    t.translation.x = f32::from_ne_bytes(*c);
+                }
+            }),
+            N,
+        );
+        let f: mlua::Function = lua.globals().get("regen_update").unwrap();
+        row(
+            &format!("Luau {kind}, per entity: regenerate (3 host calls each)"),
+            &measure(30, 300, || {
+                WORLD.with(|c| c.set(w));
+                for &e in &es {
+                    f.call::<()>((e, 1.0f64 / 60.0)).unwrap();
+                }
+            }),
+            N,
+        );
+        let f: mlua::Function = lua.globals().get("regen_bulk").unwrap();
+        row(
+            &format!("**Luau {kind}, bulk rows: regenerate** (a `buffer` of cur, max, rate)"),
+            &measure(30, 300, || {
+                // SAFETY: as above
+                let world = unsafe { &mut *w };
+                let mut bytes = Vec::with_capacity(N * 12);
+                for (hp, r) in regen_q.iter_mut(world) {
+                    bytes.extend_from_slice(&hp.cur.to_ne_bytes());
+                    bytes.extend_from_slice(&hp.max.to_ne_bytes());
+                    bytes.extend_from_slice(&r.per_second.to_ne_bytes());
+                }
+                let buf = lua.create_buffer(&bytes).unwrap();
+                f.call::<()>((buf.clone(), N as i64, 1.0f64 / 60.0))
+                    .unwrap();
+                let out = buf.to_vec();
+                let (rows, _) = out.as_chunks::<12>();
+                for ((mut hp, _), c) in regen_q.iter_mut(world).zip(rows) {
+                    hp.cur = f32::from_ne_bytes([c[0], c[1], c[2], c[3]]);
+                }
+            }),
+            N,
+        );
+    }
+}
+
+// ---- B2: coroutines -----------------------------------------------------------------------------
+
+const B2_HOPPER: &str = r#"
+behaviour Hopper { var n: int = 0
+    coro run() { loop { yield_frame(); n += 1 } } }
+"#;
+const B2_SLEEPER: &str = r#"
+behaviour Sleeper { var n: int = 0
+    coro run() { loop { wait(0.3); n += 1 } } }
+"#;
+/// Seven tasks per actor: the root, a race of (an all of (a race of two waits, a wait), a wait).
+const B2_ACTOR: &str = r#"
+behaviour Actor { var n: int = 0
+    coro run() {
+        loop {
+            race {
+                all {
+                    { race { wait(0.4); wait(0.9) } }
+                    { wait(0.3) }
+                }
+                wait(5.0)
+            }
+            n += 1
+        }
+    }
+}
+"#;
+
+/// Spawn `count` instances of `b` in batches over frames (so their waits are out of phase), run
+/// until steady state and measure `frames` frames.
+fn b2_app(src: &str, b: &str, count: usize, batch: usize) -> App {
+    let mut app = base_app();
+    let r = app.world_mut().gobo_load(src);
+    assert!(r.rejected.is_none(), "{:?}", r.rejected);
+    let mut left = count;
+    while left > 0 {
+        let n = batch.min(left);
+        for _ in 0..n {
+            let e = app.world_mut().spawn_empty().id();
+            app.world_mut().add_behaviour(e, b, None).unwrap();
+        }
+        left -= n;
+        app.update();
+    }
+    for _ in 0..120 {
+        app.update();
+    }
+    app
+}
+
+fn coroutines() {
+    header(
+        "B2: coroutine-heavy scenes, in a Bevy world, 60 fps (ms per frame)",
+        "median | p99 | tasks | resumes / frame | ns / resume | bytes / task",
+    );
+    let line = |name: &str, s: &Stat, tasks: usize, bytes: usize, per_frame: f64| {
+        println!(
+            "| {name} | {:.3} | {:.3} | {tasks} | {per_frame:.0} | {:.0} | {} |",
+            ms(s.median),
+            ms(s.p99),
+            s.median.as_secs_f64() * 1e9 / per_frame.max(1.0),
+            bytes.checked_div(tasks).unwrap_or(0)
+        );
+    };
+    // 1. every task due every frame: the resume cost
+    let mut app = b2_app(B2_HOPPER, "Hopper", 2_000, 2_000);
+    let (tasks, bytes) = app.world().resource::<GoboRuntime>().task_stats();
+    let r0 = app.world().resource::<GoboRuntime>().tasks_resumed();
+    let s = measure(30, 300, || app.update());
+    let per = (app.world().resource::<GoboRuntime>().tasks_resumed() - r0) as f64 / 330.0;
+    line(
+        "2,000 tasks, all resumed every frame (`yield_frame`)",
+        &s,
+        tasks,
+        bytes,
+        per,
+    );
+    // 2. 5,000 tasks, each resuming a few times a second
+    let mut app = b2_app(B2_SLEEPER, "Sleeper", 5_000, 100);
+    let (tasks, bytes) = app.world().resource::<GoboRuntime>().task_stats();
+    let r0 = app.world().resource::<GoboRuntime>().tasks_resumed();
+    let s = measure(30, 300, || app.update());
+    let per = (app.world().resource::<GoboRuntime>().tasks_resumed() - r0) as f64 / 330.0;
+    line(
+        "5,000 tasks, `wait(0.3)` loops, out of phase",
+        &s,
+        tasks,
+        bytes,
+        per,
+    );
+    // 3. nesting three deep: 1,000 actors of seven tasks each
+    let mut app = b2_app(B2_ACTOR, "Actor", 1_000, 50);
+    let (tasks, bytes) = app.world().resource::<GoboRuntime>().task_stats();
+    let r0 = app.world().resource::<GoboRuntime>().tasks_resumed();
+    let s = measure(30, 300, || app.update());
+    let per = (app.world().resource::<GoboRuntime>().tasks_resumed() - r0) as f64 / 330.0;
+    line(
+        "1,000 actors: `race { all { race { .. } .. } .. }`",
+        &s,
+        tasks,
+        bytes,
+        per,
+    );
+
+    // the VM alone: resume cost without the world, tasks that yield every frame
+    use gobo_core::vm::{Dispatch, HostFn, Limits, ScriptError, TaskHost, Vm};
+    struct NoInstance;
+    impl TaskHost for NoInstance {
+        fn enter(&mut self, _: u64) -> Option<(*mut u64, usize)> {
+            Some((std::ptr::null_mut(), 0))
+        }
+        fn leave(&mut self, _: u64, _: bool) {}
+        fn trapped(&mut self, _: u64, _: ScriptError) {}
+    }
+    println!();
+    println!("| the VM alone (no world, no instance) | median (ms) | tasks | ns / resume |");
+    println!("|---|---:|---:|---:|");
+    for (what, src, count) in [
+        (
+            "2,000 tasks yielding every frame",
+            "coro fn t() { var n = 0\n loop { yield_frame()\n n += 1 } }",
+            2_000usize,
+        ),
+        (
+            "5,000 tasks yielding every frame",
+            "coro fn t() { var n = 0\n loop { yield_frame()\n n += 1 } }",
+            5_000,
+        ),
+    ] {
+        let prog = gobo_core::compile_source(src, &[]).unwrap();
+        let mut vm = Vm::new(
+            std::sync::Arc::new(prog),
+            Vec::<HostFn>::new(),
+            Limits::default(),
+        )
+        .unwrap();
+        vm.set_dispatch(Dispatch::Threaded);
+        let f = vm.program().func_index("t").unwrap();
+        for _ in 0..count {
+            vm.spawn_task(f, 1).unwrap();
+        }
+        let mut host = NoInstance;
+        let mut step = || {
+            vm.begin_task_frame(1.0 / 60.0);
+            // SAFETY: no host function runs
+            unsafe { vm.run_tasks(std::ptr::null_mut(), &mut host) };
+        };
+        let s = measure(30, 300, &mut step);
+        println!(
+            "| {what} | {:.3} | {count} | {:.0} |",
+            ms(s.median),
+            s.median.as_secs_f64() * 1e9 / count as f64
+        );
+    }
+
+    // Luau's own coroutines, scheduled by the host: the natural design (`coroutine.yield(secs)`)
+    println!();
+    println!(
+        "| Luau coroutines (host scheduler) | median (ms) | p99 (ms) | tasks | ns / resume | bytes / task |"
+    );
+    println!("|---|---:|---:|---:|---:|---:|");
+    for (what, secs, count, resumes_per_frame) in [
+        (
+            "2,000 coroutines yielding every frame",
+            0.0f64,
+            2_000usize,
+            2_000.0,
+        ),
+        (
+            "5,000 coroutines, wait 0.3 s, out of phase",
+            0.3,
+            5_000,
+            5_000.0 / (0.3 * 60.0),
+        ),
+    ] {
+        let lua = mlua::Lua::new();
+        lua.load(
+            "function body(secs) local n = 0 while true do coroutine.yield(secs) n = n + 1 end end",
+        )
+        .exec()
+        .unwrap();
+        let body: mlua::Function = lua.globals().get("body").unwrap();
+        let before = lua.used_memory();
+        let mut threads: Vec<(mlua::Thread, f64)> = (0..count)
+            .map(|i| {
+                // out of phase: start at different times
+                (
+                    lua.create_thread(body.clone()).unwrap(),
+                    (i % 18) as f64 / 60.0,
+                )
+            })
+            .collect();
+        let mut now = 0.0f64;
+        let mut frame = || {
+            now += 1.0 / 60.0;
+            for (t, wake) in threads.iter_mut() {
+                if *wake <= now {
+                    let s: f64 = t.resume(secs).unwrap_or(0.0);
+                    *wake = now + s;
+                }
+            }
+        };
+        for _ in 0..120 {
+            frame();
+        }
+        let bytes = (lua.used_memory() - before) / count;
+        let s = measure(30, 300, &mut frame);
+        println!(
+            "| {what} | {:.3} | {:.3} | {count} | {:.0} | {bytes} |",
+            ms(s.median),
+            ms(s.p99),
+            s.median.as_secs_f64() * 1e9 / resumes_per_frame
+        );
+    }
+    println!(
+        "\nOne task record is {} bytes (before its saved registers and frames); the pool scans every live task each frame to find the due ones.",
+        gobo_core::vm::TaskPool::record_bytes()
+    );
+}
+
 /// `gobo-gate spin <b1|query>`: run one scenario for a while, for a sampling profiler.
 fn spin(which: &str) {
     let mut app = match which {
@@ -824,13 +1170,21 @@ fn main() {
         spin(args.get(2).map_or("b1", String::as_str));
         return;
     }
-    println!("# Gobo L2 gate: raw output\n");
+    let only = args.get(1).map(String::as_str);
+    println!("# Gobo L3 gate: raw output\n");
     println!(
         "Machine: {} logical cores; release build, thin LTO. N = {N} entities.",
         std::thread::available_parallelism().map_or(0, |n| n.get())
     );
+    match only {
+        Some("luau") => return luau_columns(),
+        Some("b2") => return coroutines(),
+        _ => {}
+    }
     compute();
     frames();
+    luau_columns();
+    coroutines();
     reflection();
     reload();
     ergonomics();

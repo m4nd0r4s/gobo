@@ -1542,6 +1542,25 @@ impl GoboRuntime {
         }
     }
 
+    /// How many coroutine tasks are alive and the heap bytes their saved state takes (records,
+    /// stacks and frames), over every version of the script.
+    pub fn task_stats(&self) -> (usize, usize) {
+        self.loaded
+            .iter()
+            .chain(self.retired.iter())
+            .map(|l| (l.rt.vm().tasks().len(), l.rt.vm().tasks().bytes()))
+            .fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1))
+    }
+
+    /// How many task resumes have happened in all (a counter).
+    pub fn tasks_resumed(&self) -> u64 {
+        self.loaded
+            .iter()
+            .chain(self.retired.iter())
+            .map(|l| l.rt.vm().tasks().resumed_total())
+            .sum()
+    }
+
     /// Every live coroutine task, for the debugger ("waiting at line N").
     pub fn tasks(&self) -> Vec<TaskView> {
         let mut out = Vec::new();

@@ -11,5 +11,5 @@ bevy = { workspace = true }
 bevy_gobo = { workspace = true }
 gobo = { workspace = true }
 gobo-core = { workspace = true }
-mlua = { version = "0.12", features = ["luau", "vendored"] }
+mlua = { version = "0.12", features = ["luau-jit", "vendored"] }
 rhai = "1"
