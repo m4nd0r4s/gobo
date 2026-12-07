@@ -15,6 +15,9 @@
 //!                                      run `test "..." { }` blocks and `@test` functions; what a test
 //!                                      prints is shown under the failing ones (and the passing ones
 //!                                      with `--show-output`; `--nocapture` streams it as it happens)
+//! gobo migrate [--check] [--rust] PATH...  rewrite L4e scripts to the L4f syntax (keywords become attributes,
+//!                                      `use ecs::..`/`use time::..` lines are added); a directory is walked for
+//!                                      `.gobo` files; `--rust` rewrites the raw string literals of `.rs` files
 //! gobo disasm FILE [FN]                the bytecode of the file's functions (or of FN)
 //! gobo lsp                             the language server over stdio (the same as `gobo-lsp`)
 //! ```
@@ -216,6 +219,192 @@ fn validate_cmd(args: &[String]) -> Result<bool, String> {
 
 /// `gobo fmt [--check] FILE...`: exit code 1 when `--check` finds a file that is not formatted, or
 /// a file does not parse.
+/// The string literals of a Rust source: `(start, end, raw)` of their contents.
+fn string_literals(src: &str) -> Vec<(usize, usize, bool)> {
+    let b = src.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'/' if b.get(i + 1) == Some(&b'/') => {
+                while i < b.len() && b[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'/' if b.get(i + 1) == Some(&b'*') => {
+                i += 2;
+                while i + 1 < b.len() && !(b[i] == b'*' && b[i + 1] == b'/') {
+                    i += 1;
+                }
+                i += 2;
+            }
+            b'\'' => {
+                // a char literal, or a lifetime
+                if b.get(i + 1) == Some(&b'\\') {
+                    i += 2;
+                    while i < b.len() && b[i] != b'\'' {
+                        i += 1;
+                    }
+                    i += 1;
+                } else if b.get(i + 2) == Some(&b'\'') {
+                    i += 3;
+                } else {
+                    i += 1;
+                }
+            }
+            b'r' if (i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_'))
+                && let Some(hashes) = b[i + 1..].iter().position(|&c| c != b'#')
+                && b.get(i + 1 + hashes) == Some(&b'"') =>
+            {
+                let start = i + 2 + hashes;
+                let end_pat: String = std::iter::once('"')
+                    .chain(std::iter::repeat_n('#', hashes))
+                    .collect();
+                match src[start..].find(&end_pat) {
+                    Some(len) => {
+                        out.push((start, start + len, true));
+                        i = start + len + end_pat.len();
+                    }
+                    None => i += 1,
+                }
+            }
+            b'"' => {
+                let start = i + 1;
+                let mut j = start;
+                while j < b.len() && b[j] != b'"' {
+                    j += if b[j] == b'\\' { 2 } else { 1 };
+                }
+                out.push((start, j.min(b.len()), false));
+                i = j + 1;
+            }
+            _ => i += 1,
+        }
+    }
+    out
+}
+
+/// The text a normal Rust string literal holds (None for a line continuation or unknown escape).
+fn unescape(s: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut it = s.chars();
+    while let Some(c) = it.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match it.next()? {
+            'n' => out.push('\n'),
+            't' => out.push('\t'),
+            '"' => out.push('"'),
+            '\\' => out.push('\\'),
+            '\'' => out.push('\''),
+            '{' => out.push('{'),
+            _ => return None,
+        }
+    }
+    Some(out)
+}
+
+fn escape(s: &str) -> String {
+    let mut out = String::new();
+    for c in s.chars() {
+        match c {
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn migrate_paths(path: &std::path::Path, rust: bool, out: &mut Vec<std::path::PathBuf>) {
+    if path.is_dir() {
+        let Ok(rd) = std::fs::read_dir(path) else {
+            return;
+        };
+        let mut entries: Vec<_> = rd.flatten().map(|e| e.path()).collect();
+        entries.sort();
+        for q in entries {
+            if q.file_name().is_some_and(|n| n == "target" || n == ".git") {
+                continue;
+            }
+            migrate_paths(&q, rust, out);
+        }
+    } else if path
+        .extension()
+        .is_some_and(|x| x == if rust { "rs" } else { "gobo" })
+    {
+        out.push(path.to_path_buf());
+    }
+}
+
+fn migrate_cmd(args: &[String]) -> ExitCode {
+    let check = args.iter().any(|a| a == "--check");
+    let rust = args.iter().any(|a| a == "--rust");
+    let paths: Vec<&String> = args.iter().filter(|a| !a.starts_with("--")).collect();
+    if paths.is_empty() {
+        eprintln!("usage: gobo migrate [--check] [--rust] PATH...");
+        return ExitCode::FAILURE;
+    }
+    let mut files = Vec::new();
+    for p in paths {
+        migrate_paths(std::path::Path::new(p), rust, &mut files);
+    }
+    let mut dirty = false;
+    for f in files {
+        let shown = f.display().to_string();
+        let src = match read(&shown) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("{e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        let out = if rust {
+            let mut out = String::with_capacity(src.len());
+            let mut at = 0;
+            for (a, b, raw) in string_literals(&src) {
+                out.push_str(&src[at..a]);
+                if raw {
+                    out.push_str(&gobo_core::migrate::migrate_l4f(&src[a..b]));
+                } else if let Some(text) = unescape(&src[a..b]) {
+                    let new = gobo_core::migrate::migrate_l4f(&text);
+                    if new == text {
+                        out.push_str(&src[a..b]);
+                    } else {
+                        out.push_str(&escape(&new));
+                    }
+                } else {
+                    out.push_str(&src[a..b]);
+                }
+                at = b;
+            }
+            out.push_str(&src[at..]);
+            out
+        } else {
+            gobo_core::migrate::migrate_l4f(&src)
+        };
+        if out != src {
+            dirty = true;
+            if check {
+                println!("would migrate {shown}");
+            } else if let Err(e) = std::fs::write(&f, out) {
+                eprintln!("cannot write `{shown}`: {e}");
+                return ExitCode::FAILURE;
+            } else {
+                println!("migrated {shown}");
+            }
+        }
+    }
+    if check && dirty {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
 fn fmt_cmd(args: &[String]) -> ExitCode {
     let check = args.iter().any(|a| a == "--check");
     let files: Vec<&String> = args.iter().filter(|a| *a != "--check").collect();
@@ -485,6 +674,7 @@ fn main() -> ExitCode {
         }
         Some("lsp") => ExitCode::from(gobo_lsp::server::run_stdio() as u8),
         Some("fmt") => fmt_cmd(&args[1..]),
+        Some("migrate") => migrate_cmd(&args[1..]),
         Some("test") => test_cmd(&args[1..]),
         Some("dap") => ExitCode::from(gobo_dap::standalone::run_stdio() as u8),
         _ => fail(
