@@ -9,7 +9,10 @@ use bevy::ecs::query::QueryState;
 use bevy::ecs::storage::Column;
 use bevy::prelude::*;
 use gobo::{EntityId, Trap};
-use gobo_core::ecs::{OP_INSERT, OP_REMOVE, OP_SEND, OP_SHIFT, OP_TRIGGER, REMOVED_BASE};
+use gobo_core::ecs::{
+    GET_BASE, HAS_BASE, OP_INSERT, OP_REMOVE, OP_SEND, OP_SET_RES, OP_SHIFT, OP_TRIGGER,
+    REMOVED_BASE, RES_BASE,
+};
 use std::sync::Arc;
 
 /// The context every host function receives: the world, and the runtime's query and event
@@ -84,6 +87,10 @@ pub(crate) struct PendingMessage {
 pub(crate) struct QState {
     pub queries: Vec<QueryRt>,
     pub removed: Vec<RemovedRt>,
+    /// The values of the program's script `resource`s (words), by index in
+    /// `EcsInfo::resources`.
+    pub resources: Vec<Vec<u64>>,
+    pub resource_names: Vec<String>,
     /// Codec of the program's components, by index in `EcsInfo::components`.
     pub comps: Vec<Option<Arc<dyn ComponentCodec>>>,
     pub events: Vec<PendingEvent>,
@@ -218,6 +225,36 @@ pub(crate) unsafe fn fetch(ctx: *mut (), args: *const u64, out: &mut Vec<u64>) -
     let cx = ctx_of(ctx);
     let (world, q) = (cx.world(), cx.q());
     let id = unsafe { *args } as i64;
+    if id >= RES_BASE {
+        // `res<R>()`: the one value
+        let Some(w) = q.resources.get((id - RES_BASE) as usize) else {
+            return Err(Trap::Host);
+        };
+        out.extend_from_slice(w);
+        return Ok(());
+    }
+    if id >= GET_BASE {
+        // `e.get<C>()` (the component's words, or no row) and `e.has<C>()` (the entity, or none)
+        let has = id >= HAS_BASE;
+        let idx = (id - if has { HAS_BASE } else { GET_BASE }) as usize;
+        let Some(Some(codec)) = q.comps.get(idx) else {
+            return Err(Trap::Host);
+        };
+        let e = Entity::from_bits(unsafe { *args.add(1) });
+        if let Ok(er) = world.get_entity(e)
+            && let Ok(p) = er.get_by_id(codec.component_id())
+        {
+            if has {
+                out.push(e.to_bits());
+            } else {
+                let base = out.len();
+                out.resize(base + codec.slots(), 0);
+                // SAFETY: `p` is a live component of the codec's type
+                unsafe { codec.read(p, &mut out[base..]) };
+            }
+        }
+        return Ok(());
+    }
     if id >= REMOVED_BASE {
         let Some(r) = q.removed.get((id - REMOVED_BASE) as usize) else {
             return Err(Trap::Host);
@@ -482,6 +519,13 @@ pub(crate) unsafe fn command(ctx: *mut (), args: *const u64, payload: &[u64]) ->
                 target,
                 words: payload.to_vec(),
             });
+        }
+        OP_SET_RES => {
+            let Some(slot) = q.resources.get_mut(ty) else {
+                return Err(Trap::Host);
+            };
+            slot.clear();
+            slot.extend_from_slice(payload);
         }
         OP_INSERT | OP_REMOVE => {
             let target = Entity::from_bits(unsafe { *args.add(1) });

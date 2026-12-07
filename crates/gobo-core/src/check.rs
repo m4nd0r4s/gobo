@@ -2400,6 +2400,15 @@ impl Checker<'_> {
                 then,
                 els,
             } => self.if_let(pat, scrut, then, els.as_deref(), expect, span),
+            ExprKind::Access { .. } => {
+                // the ECS pass rewrites every access it understands; what is left was not valid
+                self.err(Diagnostic::error(
+                    "E0222",
+                    "`get<..>()`, `has<..>()` and `res<..>()` are not available here",
+                    span,
+                ));
+                hx(Ty::Error, HKind::Error, span)
+            }
             ExprKind::Query(_) | ExprKind::Removed(_) => {
                 self.err(
                     Diagnostic::error(

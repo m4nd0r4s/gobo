@@ -30,10 +30,17 @@ pub const OP_TRIGGER: i64 = 1;
 pub const OP_SEND: i64 = 2;
 pub const OP_INSERT: i64 = 3;
 pub const OP_REMOVE: i64 = 4;
+/// `set_res(R { .. })`
+pub const OP_SET_RES: i64 = 5;
 pub const OP_SHIFT: u32 = 20;
 
 /// `removed<C>()` calls the fetch function with `REMOVED_BASE + id`, to tell it from a query.
 pub const REMOVED_BASE: i64 = 1 << 20;
+/// `e.get<C>()`, `e.has<C>()` and `res<R>()` call the fetch function with one of these bases plus
+/// the index of the component (or resource) in the program's `EcsInfo`.
+pub const GET_BASE: i64 = 2 << 20;
+pub const HAS_BASE: i64 = 3 << 20;
+pub const RES_BASE: i64 = 4 << 20;
 
 /// Attributes the pass consumes (the checker never sees them).
 const ROLE_ATTRS: [&str; 4] = ["component", "event", "message", "resource"];
@@ -535,6 +542,11 @@ impl Subst {
             }
             ExprKind::MustDiverge(x) => self.expr(x),
             ExprKind::Concurrent { body, .. } => self.block(body),
+            ExprKind::Access { base, .. } => {
+                if let Some(b) = base {
+                    self.expr(b);
+                }
+            }
             ExprKind::Int(_)
             | ExprKind::Float(_)
             | ExprKind::Bool(_)
@@ -623,6 +635,7 @@ struct Pass {
     in_system: bool,
     /// The `cmd_*` host functions already declared.
     cmds: HashSet<String>,
+    n_access: u32,
 }
 
 /// The result of [`desugar`].
@@ -650,6 +663,7 @@ pub fn desugar(module: Module, skip: usize) -> Desugared {
         cur_removed: Vec::new(),
         in_system: false,
         cmds: HashSet::new(),
+        n_access: 0,
     };
     // 1. the names of the ECS types
     for it in module.items.iter().skip(skip) {
@@ -1236,6 +1250,7 @@ impl Pass {
                 }
             }
             ExprKind::Field(b, _) => self.rewrite(b),
+            ExprKind::Access { base: Some(b), .. } => self.rewrite(b),
             ExprKind::If { cond, then, els } => {
                 self.rewrite(cond);
                 self.rewrite_block(then);
@@ -1354,8 +1369,153 @@ impl Pass {
                 };
             }
             ExprKind::Call { .. } => self.command(e),
+            ExprKind::Access { .. } => self.access(e),
             _ => {}
         }
+    }
+
+    /// `e.get<C>()`, `e.has<C>()`, `res<R>()` become calls of typed row functions.
+    fn access(&mut self, e: &mut Expr) {
+        let span = e.span;
+        let ExprKind::Access { base, op, ty } = std::mem::replace(&mut e.kind, ExprKind::Error)
+        else {
+            return;
+        };
+        let tname = type_name(&ty).unwrap_or("").to_string();
+        let (table, base_id, what) = match op {
+            AccessOp::Get => (&self.info.components, GET_BASE, "component"),
+            AccessOp::Has => (&self.info.components, HAS_BASE, "component"),
+            AccessOp::Res => (&self.info.resources, RES_BASE, "resource"),
+        };
+        let Some(idx) = table.iter().position(|t| t.name == tname) else {
+            let help = match op {
+                AccessOp::Res => "declare it with `resource Name { .. }`",
+                _ => "declare it with `component`, or have the host declare it in its interface",
+            };
+            self.err("E0222", format!("`{tname}` is not a {what}"), ty.span, help);
+            return;
+        };
+        let id = int(base_id + idx as i64, span);
+        let (fname, ret) = match op {
+            AccessOp::Get => (format!("get_{tname}"), list_of(named(&tname, span))),
+            AccessOp::Has => (format!("has_{tname}"), list_of(named("Entity", span))),
+            AccessOp::Res => (format!("res_{tname}"), list_of(named(&tname, span))),
+        };
+        if self.cmds.insert(fname.clone()) {
+            let mut params = vec![param("id", named("int", span), span)];
+            if op != AccessOp::Res {
+                params.push(param("target", named("Entity", span), span));
+            }
+            self.declare_host(vec![host_fn(&fname, params, Some(ret), span)]);
+        }
+        let mut args = vec![Arg {
+            var: false,
+            expr: id,
+        }];
+        if let Some(b) = base {
+            args.push(Arg {
+                var: false,
+                expr: *b,
+            });
+        }
+        let call = Expr {
+            kind: ExprKind::Call {
+                callee: Box::new(path(&format!("{QUERY_MODULE}::{fname}"), span)),
+                args,
+            },
+            span,
+        };
+        let len = |recv: Expr| Expr {
+            kind: ExprKind::Call {
+                callee: Box::new(field(recv, "len", span)),
+                args: vec![],
+            },
+            span,
+        };
+        let index0 = |recv: Expr| Expr {
+            kind: ExprKind::Index(Box::new(recv), Box::new(int(0, span))),
+            span,
+        };
+        *e = match op {
+            AccessOp::Res => index0(call),
+            AccessOp::Has => Expr {
+                kind: ExprKind::Binary(BinOp::Gt, Box::new(len(call)), Box::new(int(0, span))),
+                span,
+            },
+            AccessOp::Get => {
+                // `{ let $g = get(..); var $r: C? = none; if $g.len() > 0 { $r = Some($g[0]) }; $r }`
+                self.n_access += 1;
+                let (g, r) = (
+                    format!("$g{}", self.n_access),
+                    format!("$r{}", self.n_access),
+                );
+                let some = Expr {
+                    kind: ExprKind::Call {
+                        callee: Box::new(path("Some", span)),
+                        args: vec![Arg {
+                            var: false,
+                            expr: index0(path(&g, span)),
+                        }],
+                    },
+                    span,
+                };
+                let cond = Expr {
+                    kind: ExprKind::Binary(
+                        BinOp::Gt,
+                        Box::new(len(path(&g, span))),
+                        Box::new(int(0, span)),
+                    ),
+                    span,
+                };
+                let fill = Expr {
+                    kind: ExprKind::If {
+                        cond: Box::new(cond),
+                        then: Block {
+                            stmts: vec![Stmt::Expr(Expr {
+                                kind: ExprKind::Assign {
+                                    op: None,
+                                    lhs: Box::new(path(&r, span)),
+                                    rhs: Box::new(some),
+                                },
+                                span,
+                            })],
+                            tail: None,
+                            span,
+                        },
+                        els: None,
+                    },
+                    span,
+                };
+                let opt_ty = TypeExpr {
+                    kind: TypeKind::Option(Box::new(named(&tname, span))),
+                    span,
+                };
+                Expr {
+                    kind: ExprKind::Block(Block {
+                        stmts: vec![
+                            Stmt::Let(LetStmt {
+                                mutable: false,
+                                name: ident(&g, span),
+                                ty: None,
+                                init: call,
+                                span,
+                            }),
+                            Stmt::Let(LetStmt {
+                                mutable: true,
+                                name: ident(&r, span),
+                                ty: Some(opt_ty),
+                                init: path("none", span),
+                                span,
+                            }),
+                            Stmt::Expr(fill),
+                        ],
+                        tail: Some(Box::new(path(&r, span))),
+                        span,
+                    }),
+                    span,
+                }
+            }
+        };
     }
 
     /// `trigger(e, Ev { .. })`, `e.trigger(Ev { .. })`, `send(Msg { .. })`, `insert(e, C { .. })`
@@ -1413,6 +1573,12 @@ impl Pass {
                         _ => return,
                     }
                 }
+                (ExprKind::Path(f), 1) if f == "set_res" => match lit_name(&args[0].expr) {
+                    Some(n) if self.info.resources.iter().any(|r| r.name == n) => {
+                        (OP_SET_RES, None, Some(args[0].expr.clone()), n)
+                    }
+                    _ => return,
+                },
                 (ExprKind::Path(f), 2) if f == "remove" => {
                     match args.get(1).and_then(|a| lit_name(&a.expr)) {
                         Some(n) if self.components.contains(&n) => {
@@ -1426,6 +1592,7 @@ impl Pass {
         let table = match op {
             OP_TRIGGER => &self.info.events,
             OP_SEND => &self.info.messages,
+            OP_SET_RES => &self.info.resources,
             _ => &self.info.components,
         };
         let Some(idx) = table.iter().position(|t| t.name == ty) else {

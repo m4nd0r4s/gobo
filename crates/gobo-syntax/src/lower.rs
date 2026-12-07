@@ -675,6 +675,35 @@ impl Cx<'_> {
             K::IfExpr => self.lower_if_expr(n),
             K::WhileExpr if n.child_node(K::LetCond).is_some() => self.lower_while_let(n),
             K::WhileExpr => self.lower_while_expr(n),
+            K::AccessExpr => {
+                let word = n
+                    .child_tokens()
+                    .filter(|t| t.kind() == K::Ident)
+                    .map(|t| t.text().to_string())
+                    .next()
+                    .unwrap_or_default();
+                let op = match word.as_str() {
+                    "get" => AccessOp::Get,
+                    "has" => AccessOp::Has,
+                    _ => AccessOp::Res,
+                };
+                let ty = nodes().find(|c| is_type(c.kind()));
+                let base = if op == AccessOp::Res {
+                    None
+                } else {
+                    nodes()
+                        .find(|c| !is_type(c.kind()))
+                        .map(|b| Box::new(self.expr(b)))
+                };
+                match ty {
+                    Some(t) => ExprKind::Access {
+                        base,
+                        op,
+                        ty: self.ty(t),
+                    },
+                    None => ExprKind::Error,
+                }
+            }
             K::ConcurrentExpr => {
                 let race = n
                     .child_tokens()

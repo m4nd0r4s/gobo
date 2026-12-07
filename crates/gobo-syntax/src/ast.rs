@@ -301,6 +301,13 @@ pub enum BinOp {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccessOp {
+    Get,
+    Has,
+    Res,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UnOp {
     Neg,
     Not,
@@ -370,6 +377,13 @@ pub enum ExprKind {
     },
     /// `loop { .. }`
     Loop(Block),
+    /// `e.get<C>()`, `e.has<C>()` and `res<R>()`: read a component of another entity, test for one,
+    /// or read a script `resource` (`base` is the entity; `res` has none).
+    Access {
+        base: Option<Box<Expr>>,
+        op: AccessOp,
+        ty: TypeExpr,
+    },
     /// `race { a  b }` and `all { a  b }`: every statement of the block is a branch task; `race`
     /// finishes with the first branch and cancels the others, `all` waits for every branch.
     Concurrent {

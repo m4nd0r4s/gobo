@@ -315,6 +315,11 @@ impl Sugar {
             }
             ExprKind::Loop(b) | ExprKind::Block(b) => self.block(b),
             ExprKind::Concurrent { body, .. } => self.block(body),
+            ExprKind::Access { base, .. } => {
+                if let Some(b) = base {
+                    self.expr(b);
+                }
+            }
             ExprKind::Return(Some(x)) => self.expr(x),
             ExprKind::StructLit { fields, .. } => {
                 for (_, v) in fields {

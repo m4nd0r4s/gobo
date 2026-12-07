@@ -365,3 +365,78 @@ behaviour Slider requires Transform {
     );
     assert_eq!(var(&app, e, "Slider", "done"), Value::Bool(true));
 }
+
+#[test]
+fn scripts_read_other_entities_and_resources() {
+    let src = r#"
+component Health { current: float = 10.0 }
+resource Score { points: int = 5 }
+behaviour Watcher {
+    var target: Entity
+    var seen: float = -1.0
+    var has_h: bool = false
+    var pts: int = 0
+    on update(dt: float) {
+        has_h = target.has<Health>()
+        if let Some(h) = target.get<Health>() { seen = h.current } else { seen = -1.0 }
+        let s = res<Score>()
+        pts = s.points
+        set_res(Score { points: s.points + 1 })
+    }
+}
+"#;
+    let mut app = app();
+    load(&mut app, src);
+    let w = app.world_mut();
+    let (target, other) = (w.spawn_empty().id(), w.spawn_empty().id());
+    let watcher = w.spawn_empty().id();
+    w.add_behaviour(watcher, "Watcher", None).unwrap();
+    w.set_behaviour_field(
+        watcher,
+        "Watcher",
+        "target",
+        Value::Int(target.to_bits() as i64),
+    )
+    .unwrap();
+    frames(&mut app, 2);
+    assert_eq!(var(&app, watcher, "Watcher", "has_h"), Value::Bool(false));
+    assert_eq!(var(&app, watcher, "Watcher", "seen").as_f64(), Some(-1.0));
+    app.world_mut()
+        .insert_script_component(target, "Health", "(current: 42.0)")
+        .unwrap();
+    app.world_mut()
+        .insert_script_component(other, "Health", "(current: 7.0)")
+        .unwrap();
+    frames(&mut app, 1);
+    assert_eq!(var(&app, watcher, "Watcher", "has_h"), Value::Bool(true));
+    assert_eq!(var(&app, watcher, "Watcher", "seen").as_f64(), Some(42.0));
+    // the resource: read, then bumped once per frame by the script
+    assert_eq!(int(&app, watcher, "Watcher", "pts"), 5 + 2);
+    let rt = app.world().resource::<GoboRuntime>();
+    assert_eq!(
+        rt.resource_value("Score").unwrap().field("points"),
+        Some(&Value::Int(5 + 3))
+    );
+    // the resource survives a reload of the script (same layout)
+    let v2 = src.replace("seen = -1.0 }", "seen = -2.0 }");
+    load(&mut app, &v2);
+    assert_eq!(
+        app.world()
+            .resource::<GoboRuntime>()
+            .resource_value("Score")
+            .unwrap()
+            .field("points"),
+        Some(&Value::Int(8))
+    );
+    app.world_mut()
+        .resource_mut::<GoboRuntime>()
+        .set_resource("Score", "(points: 100)")
+        .unwrap();
+    frames(&mut app, 1);
+    assert_eq!(int(&app, watcher, "Watcher", "pts"), 100);
+    // asking for something that is not a component is a compile error
+    let r = app.world_mut().gobo_load(
+        "behaviour B { var e: Entity\n var ok: bool = false\n on update(dt: float) { ok = e.has<Nope>() } }",
+    );
+    assert!(r.rejected.unwrap().contains("`Nope` is not a component"));
+}

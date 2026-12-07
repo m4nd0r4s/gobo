@@ -559,6 +559,32 @@ impl GoboRuntime {
     pub fn program(&self) -> Option<&Arc<Program>> {
         self.loaded.as_ref().map(|l| &l.prog)
     }
+    /// The value of the script `resource` `name`.
+    pub fn resource_value(&self, name: &str) -> Option<Value> {
+        let ld = self.loaded.as_ref()?;
+        let i = ld.q.resource_names.iter().position(|n| n == name)?;
+        let ty = ld.prog.struct_ty(name)?;
+        Some(ld.prog.decode_flat(ty, ld.q.resources.get(i)?))
+    }
+    /// Set the script `resource` `name` from a scene value (`RON`).
+    pub fn set_resource(&mut self, name: &str, ron: &str) -> Result<(), String> {
+        let ld = self
+            .loaded
+            .as_mut()
+            .ok_or_else(|| "no script is loaded".to_string())?;
+        let i =
+            ld.q.resource_names
+                .iter()
+                .position(|n| n == name)
+                .ok_or_else(|| format!("no resource named `{name}`"))?;
+        let ty = ld
+            .prog
+            .struct_ty(name)
+            .ok_or_else(|| format!("no resource named `{name}`"))?;
+        let v = ld.table.read_instance(name, ron)?;
+        ld.q.resources[i] = ld.prog.encode_flat(ty, &v)?;
+        Ok(())
+    }
     /// How many live instances of `behaviour` exist.
     pub fn instance_count(&self, behaviour: &str) -> usize {
         self.arenas.get(behaviour).map_or(0, Arena::len)
@@ -910,6 +936,27 @@ impl GoboRuntime {
         let mut q = Box::new(QState::default());
         for c in &ecs.components {
             q.comps.push(codec_of(self, &c.name));
+        }
+        // script resources: the defaults, or the value the previous version held (when the
+        // layout did not change)
+        for res in &ecs.resources {
+            let words = match (
+                prog.struct_ty(&res.name),
+                table.read_instance(&res.name, "()"),
+            ) {
+                (Some(ty), Ok(v)) => prog.encode_flat(ty, &v).unwrap_or_default(),
+                (Some(ty @ Ty::Struct(_)), Err(_)) => vec![0; widths(&prog, ty)],
+                _ => Vec::new(),
+            };
+            let old = self.loaded.as_ref().and_then(|l| {
+                let i = l.q.resource_names.iter().position(|n| *n == res.name)?;
+                l.q.resources.get(i).cloned()
+            });
+            q.resource_names.push(res.name.clone());
+            q.resources.push(match old {
+                Some(o) if o.len() == words.len() => o,
+                _ => words,
+            });
         }
         for qi in &ecs.queries {
             let Some(Ty::Struct(rsid)) = prog.struct_ty(&qi.row) else {

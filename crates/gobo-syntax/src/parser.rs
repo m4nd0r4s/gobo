@@ -826,6 +826,26 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// At `.get<C>(`, `.has<C>(`: a typed access of a component (the `.` is the current token).
+    fn access_ahead(&self) -> bool {
+        self.tok(1).kind == K::Ident
+            && matches!(self.tok_text(1), "get" | "has")
+            && self.tok(2).kind == K::Lt
+            && !self.tok(2).nl_before
+            && self.tok(3).kind == K::Ident
+            && self.tok(4).kind == K::Gt
+    }
+
+    /// `<C>()` after `get`, `has` or `res`.
+    fn access_tail(&mut self) {
+        self.bump(); // `<`
+        self.ty();
+        self.expect(K::Gt, "`>`");
+        if self.expect(K::LParen, "`()`") {
+            self.expect(K::RParen, "`)`: these take no arguments");
+        }
+    }
+
     /// At `coro fn name(..)` or `coro name(..)`: a coroutine declaration (`coro` is a word of
     /// its own only here; anywhere else it is an ordinary name).
     fn at_coro(&self) -> bool {
@@ -1190,6 +1210,15 @@ impl<'a> Parser<'a> {
                     self.finish();
                     continue;
                 }
+                K::Dot if self.access_ahead() => {
+                    // `x.get<C>()` and `x.has<C>()`
+                    self.start_at(cp, K::AccessExpr);
+                    self.bump(); // `.`
+                    self.bump(); // `get` or `has`
+                    self.access_tail();
+                    self.finish();
+                    continue;
+                }
                 K::Dot => {
                     self.start_at(cp, K::FieldExpr);
                     self.bump();
@@ -1440,6 +1469,17 @@ impl<'a> Parser<'a> {
                     && matches!(self.tok(3).kind, K::Comma | K::Gt | K::Ident | K::Lt) =>
             {
                 self.query_expr()
+            }
+            K::Ident
+                if self.text() == "res"
+                    && self.tok(1).kind == K::Lt
+                    && self.tok(2).kind == K::Ident
+                    && self.tok(3).kind == K::Gt =>
+            {
+                self.start(K::AccessExpr);
+                self.bump(); // `res`
+                self.access_tail();
+                self.finish();
             }
             K::Ident => self.path_or_struct_lit(),
             K::LParen => self.paren_expr(),
