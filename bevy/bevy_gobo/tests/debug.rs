@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-const SRC: &str = "@component struct Health { current: float = 10.0 }\n@resource struct Score { points: int = 0 }\n@behaviour\nstruct Shade {\n    var n: int = 0\n}\n\nimpl Shade {\n    @on(run) coro run(var self) {\n        loop {\n            wait(0.5)\n            n += 1\n        }\n    }\n}\n@behaviour\nstruct Talker {\n    var frames: int = 0\n}\n\nimpl Talker {\n    @on(update) fn update(var self, dt: float) {\n        frames += 1\n        if frames % 8 == 0 {\n            print(\"tick {frames}\")\n            log::warn(\"careful {frames}\")\n            log::debug(\"quiet {frames}\")\n        }\n    }\n}\nuse log\nuse ecs::{component, resource, behaviour, on}\nuse time::wait\n";
+const SRC: &str = "@component struct Health { current: float = 10.0 }\n@resource struct Score { points: int = 0 }\n@behaviour\nstruct Shade {\n    var n: int = 0\n}\n\nimpl Shade {\n    @on(run) coro run(var self) {\n        loop {\n            wait(0.5)\n            self.n += 1\n        }\n    }\n}\n@behaviour\nstruct Talker {\n    var frames: int = 0\n}\n\nimpl Talker {\n    @on(update) fn update(var self, dt: float) {\n        self.frames += 1\n        if self.frames % 8 == 0 {\n            print(\"tick {self.frames}\")\n            log::warn(\"careful {self.frames}\")\n            log::debug(\"quiet {self.frames}\")\n        }\n    }\n}\nuse log\nuse ecs::{component, resource, behaviour, on}\nuse time::wait\n";
 
 struct Game {
     done: Arc<AtomicBool>,

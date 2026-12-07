@@ -6,7 +6,7 @@ use bevy::prelude::*;
 use bevy_gobo::*;
 use std::sync::{Arc, Mutex};
 
-const SRC: &str = "fn boom() -> string {\n    fail(\"built although filtered\")\n    \"never\"\n}\n@behaviour\nstruct Chatty {\n    var frames: int = 0\n}\n\nimpl Chatty {\n    @on(update) fn update(var self, dt: float) {\n        frames += 1\n        print(\"hello {frames}\")\n        log::info(\"frame {frames}\")\n        log::debug(\"debug {boom()}\")\n        log::error(\"bad\")\n    }\n}\nuse log\nuse ecs::{behaviour, on}\n";
+const SRC: &str = "fn boom() -> string {\n    fail(\"built although filtered\")\n    \"never\"\n}\n@behaviour\nstruct Chatty {\n    var frames: int = 0\n}\n\nimpl Chatty {\n    @on(update) fn update(var self, dt: float) {\n        self.frames += 1\n        print(\"hello {self.frames}\")\n        log::info(\"frame {self.frames}\")\n        log::debug(\"debug {boom()}\")\n        log::error(\"bad\")\n    }\n}\nuse log\nuse ecs::{behaviour, on}\n";
 
 fn app() -> App {
     let mut app = App::new();

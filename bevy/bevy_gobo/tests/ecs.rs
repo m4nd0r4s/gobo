@@ -208,8 +208,8 @@ struct HealthBar {
 
 impl HealthBar {
     @on(change) fn change(var self, h: Health, of: owner) {
-        shown = h.current / h.max
-        changes += 1
+        self.shown = h.current / h.max
+        self.changes += 1
     }
 }
 "#,
@@ -263,7 +263,7 @@ struct Pickup {
 
 impl Pickup {
     @on(event) fn event(var self, e: Touched) {
-        send(Collected { value: value })
+        send(Collected { value: self.value })
         despawn(self.entity)
     }
     @on(destroy) fn destroy(var self) { log::info("pickup destroyed") }
@@ -277,8 +277,8 @@ struct ScoreBoard {
 
 impl ScoreBoard {
     @on(message) fn message(var self, m: Collected) {
-        total += m.value
-        seen += 1
+        self.total += m.value
+        self.seen += 1
     }
 }
 "#,
@@ -338,8 +338,8 @@ struct Boom {
 
 impl Boom {
     @on(update) fn update(var self, dt: float) {
-        n += 1
-        if explode {
+        self.n += 1
+        if self.explode {
             let xs = [1]
             let z = xs[5]
         }
@@ -399,7 +399,7 @@ struct Life {
 impl Life {
     @on(enable) fn enable(var self) { log::info("enable") }
     @on(start) fn start(var self) { log::info("start") }
-    @on(update) fn update(var self, dt: float) { ticks += 1 }
+    @on(update) fn update(var self, dt: float) { self.ticks += 1 }
     @on(disable) fn disable(var self) { log::info("disable") }
     @on(destroy) fn destroy(var self) { log::info("destroy") }
 }
@@ -437,7 +437,7 @@ struct Spin {
 }
 
 impl Spin {
-    @on(update) fn update(var self, dt: float) { self.entity.pos = self.entity.pos + Vec3(speed * dt, 0.0, 0.0) }
+    @on(update) fn update(var self, dt: float) { self.transform.translation = self.transform.translation + Vec3(self.speed * dt, 0.0, 0.0) }
 }
 "#,
     );
@@ -599,7 +599,7 @@ struct Pump {
 }
 
 impl Pump {
-    @on(update) fn update(var self, dt: float) { charge.level = charge.level + 10.0 }
+    @on(update) fn update(var self, dt: float) { self.charge.level = self.charge.level + 10.0 }
 }
 "#,
     );

@@ -15,31 +15,31 @@ struct Boss {
 
 impl Boss {
     @on(run) coro run(var self) {
-        phase = 1
+        self.phase = 1
         // phase 1: slow attacks until it is below 60
         while self.health.hp > 60.0 {
-            attack(1)
+            self.attack(1)
             wait(1.0)
         }
         // phase 2: fast attacks until it is below 20, however long that takes
-        phase = 2
-        enraged = true
+        self.phase = 2
+        self.enraged = true
         race {
-            loop { attack(2); wait(0.5) }
+            loop { self.attack(2); wait(0.5) }
             wait_until(|| self.health.hp <= 20.0)
         }
         // phase 3: the finale, two attack patterns at once, then it is done
-        phase = 3
+        self.phase = 3
         all {
-            { attack(3); wait(0.25); attack(3) }
-            { wait(0.5); attack(3) }
+            { self.attack(3); wait(0.25); self.attack(3) }
+            { wait(0.5); self.attack(3) }
         }
-        phase = 4
+        self.phase = 4
     }
 
     coro attack(kind: int) {
-        send(AttackLaunched { phase: kind, n: attacks })
-        attacks += 1
+        send(AttackLaunched { phase: kind, n: self.attacks })
+        self.attacks += 1
         wait(0.1)
     }
 }
@@ -52,7 +52,7 @@ struct Arena {
 
 impl Arena {
     @on(message) fn message(var self, m: AttackLaunched) {
-        seen += 1
-        if m.phase == 2 { phase2 += 1 }
+        self.seen += 1
+        if m.phase == 2 { self.phase2 += 1 }
     }
 }

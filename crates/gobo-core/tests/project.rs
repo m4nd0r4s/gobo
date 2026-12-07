@@ -185,7 +185,7 @@ impl Shooter {
     @on(update) fn update(var self, dt: float) {
         let s = res<Score>()
     }
-    @on(event) fn event(var self, e: Hit) { rate = e.damage }
+    @on(event) fn event(var self, e: Hit) { self.rate = e.damage }
 }
 
 
@@ -237,10 +237,10 @@ struct Walker {
 impl Walker {
     coro fn sneak(var self) {
         wait(0.5)
-        st = pick(2)
-        match st { State::Run => { let m = self.entity.get<Mood>() }, State::Idle => {} }
+        self.st = pick(2)
+        match self.st { State::Run => { let m = self.entity.get<Mood>() }, State::Idle => {} }
     }
-    @on(update) fn update(var self, dt: float) { if st == State::Run { st = State::Idle } }
+    @on(update) fn update(var self, dt: float) { if self.st == State::Run { self.st = State::Idle } }
     fn helper(self) -> int { 3 }
 }
 "#;

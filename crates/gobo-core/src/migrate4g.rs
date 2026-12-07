@@ -69,12 +69,33 @@ fn args_of<'t>(call: Node<'t>) -> Vec<Node<'t>> {
         .unwrap_or_default()
 }
 
+/// The findings that need no types or scopes: the ones the import gate reports as `E0261`.
 pub fn findings(parsed: &Parsed, src: &str) -> Vec<Finding> {
+    findings_with(parsed, src, false)
+}
+
+/// `with_bare` adds the behaviour-field findings (`E0266`, which the ECS pass reports itself).
+pub fn findings_with(parsed: &Parsed, src: &str, with_bare: bool) -> Vec<Finding> {
     let mut out = Vec::new();
     let root = parsed.tree.root();
     res_mut(root, src, &mut out);
     query_var(root, &mut out);
     use_set_res(root, &mut out);
+    for b in crate::ecs_bare::findings(
+        &parsed.module,
+        0,
+        &crate::ecs_bare::component_names(&parsed.module),
+    )
+    .into_iter()
+    .filter(|_| with_bare)
+    {
+        out.push(Finding {
+            span: b.span,
+            msg: b.msg,
+            help: b.help,
+            edits: b.edits,
+        });
+    }
     out.sort_by_key(|f| f.span.start);
     out
 }
@@ -264,10 +285,12 @@ pub fn migrate_l4g(src: &str) -> String {
         {
             break;
         }
-        let edits: Vec<(Span, String)> = findings(&parsed, &cur)
+        let mut edits: Vec<(Span, String)> = findings_with(&parsed, &cur, true)
             .into_iter()
             .flat_map(|f| f.edits)
             .collect();
+        edits.sort_by_key(|(s, t)| (s.start, s.end, t.clone()));
+        edits.dedup();
         if edits.is_empty() {
             break;
         }

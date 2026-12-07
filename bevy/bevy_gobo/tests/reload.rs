@@ -33,8 +33,8 @@ struct Door {
 
 impl Door {
     @on(update) fn update(var self, dt: float) {
-        openness += dt
-        hits += 1
+        self.openness += dt
+        self.hits += 1
     }
 }
 "#;
@@ -55,10 +55,10 @@ struct Door {
 
 impl Door {
     @on(update) fn update(var self, dt: float) {
-        openness += dt * speed
-        hits += 1.0
+        self.openness += dt * self.speed
+        self.hits += 1.0
     }
-    @on(reload) fn reload(var self) { reloaded += 1 }
+    @on(reload) fn reload(var self) { self.reloaded += 1 }
 }
 "#;
 
@@ -204,7 +204,7 @@ fn layout_breaking_changes_are_rejected_with_an_explanation() {
 #[test]
 fn a_reload_gives_a_faulted_behaviour_another_chance() {
     let mut app = app();
-    let bad = "use ecs::{behaviour, on}\n\n@behaviour\nstruct B { var n: int = 0 }\n\nimpl B {\n @on(update) fn update(var self, dt: float) { n += 1\n let xs = [1]\n let z = xs[3] }\n}";
+    let bad = "use ecs::{behaviour, on}\n\n@behaviour\nstruct B { var n: int = 0 }\n\nimpl B {\n @on(update) fn update(var self, dt: float) { self.n += 1\n let xs = [1]\n let z = xs[3] }\n}";
     assert!(app.world_mut().gobo_load(bad).rejected.is_none());
     let e = app.world_mut().spawn_empty().id();
     app.world_mut().add_behaviour(e, "B", None).unwrap();
@@ -213,7 +213,7 @@ fn a_reload_gives_a_faulted_behaviour_another_chance() {
         app.world().resource::<GoboRuntime>().state_of(e, "B"),
         Some(State::Faulted)
     );
-    let good = "use ecs::{behaviour, on}\n\n@behaviour\nstruct B { var n: int = 0 }\n\nimpl B {\n @on(update) fn update(var self, dt: float) { n += 1 }\n}";
+    let good = "use ecs::{behaviour, on}\n\n@behaviour\nstruct B { var n: int = 0 }\n\nimpl B {\n @on(update) fn update(var self, dt: float) { self.n += 1 }\n}";
     assert!(app.world_mut().gobo_load(good).rejected.is_none());
     frames(&mut app, 4);
     assert_eq!(
@@ -269,7 +269,7 @@ struct PlayerMove {
 
 impl PlayerMove {
     @on(fixed_update) fn fixed_update(var self, dt: float) {
-        self.entity.pos = self.entity.pos + Vec3(input.x * speed * dt, 0.0, input.y * speed * dt)
+        self.transform.translation = self.transform.translation + Vec3(self.input.x * self.speed * dt, 0.0, self.input.y * self.speed * dt)
     }
 }
 
@@ -284,9 +284,9 @@ struct Flag {
 }
 
 impl Flag {
-    @on(change) fn change(var self, w: Wind, of: wind) { pull = w.strength }
+    @on(change) fn change(var self, w: Wind, of: wind) { self.pull = w.strength }
     @on(late_update) fn late_update(var self, dt: float) {
-        self.entity.rotation = Quat { x: 0.0, y: 0.0, z: pull, w: 1.0 }
+        self.transform.rotation = Quat { x: 0.0, y: 0.0, z: self.pull, w: 1.0 }
     }
 }
 "#,

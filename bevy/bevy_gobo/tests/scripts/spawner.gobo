@@ -23,15 +23,15 @@ struct Spawner {
 impl Spawner {
     @on(run) coro run(var self) {
         for w in waves() {
-            wave_no += 1
+            self.wave_no += 1
             for i in 0..w.count {
-                send(EnemySpawned { wave: wave_no, index: i })
-                spawned += 1
+                send(EnemySpawned { wave: self.wave_no, index: i })
+                self.spawned += 1
                 wait(w.gap)
             }
             wait(w.pause)
         }
-        done = true
+        self.done = true
     }
 }
 
@@ -43,7 +43,7 @@ struct Field {
 
 impl Field {
     @on(message) fn message(var self, m: EnemySpawned) {
-        alive += 1
-        last_wave = m.wave
+        self.alive += 1
+        self.last_wave = m.wave
     }
 }

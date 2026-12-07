@@ -13,13 +13,13 @@ struct MovingPlatform {
 
 impl MovingPlatform {
     @on(run) coro run(var self) {
-        self.entity.pos = a
+        self.transform.translation = self.a
         loop {
-            tween(self.entity.pos, b, secs, curve)
+            tween(self.transform.translation, self.b, self.secs, self.curve)
             wait(0.5)
-            tween(self.entity.pos, a, secs, curve)
+            tween(self.transform.translation, self.a, self.secs, self.curve)
             wait(0.5)
-            trips += 1
+            self.trips += 1
         }
     }
 }

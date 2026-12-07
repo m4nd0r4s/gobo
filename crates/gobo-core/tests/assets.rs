@@ -347,7 +347,7 @@ struct Target {
 }
 
 impl Target {
-    fn absorb(var self, hit: beam_hit::Hit) { charge += hit.energy }
+    fn absorb(var self, hit: beam_hit::Hit) { self.charge += hit.energy }
 }
 "#;
     let d = compile(src, &p);

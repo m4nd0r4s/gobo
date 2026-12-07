@@ -908,6 +908,7 @@ pub fn desugar(module: Module, skip: usize) -> Desugared {
         coro_fns: HashSet::new(),
         n_wb: 0,
     };
+    p.diags.extend(crate::ecs_bare::diagnostics(&module, skip));
     for it in &module.items {
         match it {
             Item::Struct(d) => {

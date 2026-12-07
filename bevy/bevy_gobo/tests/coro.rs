@@ -53,8 +53,8 @@ impl Metronome {
     @on(run) coro run(var self) {
         loop {
             wait(0.5)
-            n += 1
-            send(Beat { n: n })
+            self.n += 1
+            send(Beat { n: self.n })
         }
     }
 }
@@ -89,12 +89,12 @@ struct Probe {
 }
 
 impl Probe {
-    @on(update) fn update(var self, dt: float) { tick += 1 }
+    @on(update) fn update(var self, dt: float) { self.tick += 1 }
     @on(run) coro run(var self) {
         loop {
             yield_frame()
-            seen = tick
-            late += 1
+            self.seen = self.tick
+            self.late += 1
         }
     }
 }
@@ -150,7 +150,7 @@ fn a_wait_inside_a_hook_does_not_compile() {
     let mut app = app();
     let r = app
         .world_mut()
-        .gobo_load("use ecs::{behaviour, on}\nuse time::wait\n\n@behaviour\nstruct B { var n: int = 0 }\n\nimpl B {\n @on(update) fn update(var self, dt: float) { wait(1.0)\n n += 1 }\n}");
+        .gobo_load("use ecs::{behaviour, on}\nuse time::wait\n\n@behaviour\nstruct B { var n: int = 0 }\n\nimpl B {\n @on(update) fn update(var self, dt: float) { wait(1.0)\n self.n += 1 }\n}");
     let why = r.rejected.expect("rejected");
     assert!(
         why.contains("E0230") && why.contains("`on update` cannot wait"),
@@ -159,7 +159,7 @@ fn a_wait_inside_a_hook_does_not_compile() {
     assert!(why.contains("coro run()"), "{why}");
     // calling a coroutine from a hook is the same mistake
     let r = app.world_mut().gobo_load(
-        "use ecs::{behaviour, on}\nuse time::wait\n\n@behaviour\nstruct B { var n: int = 0 }\n\nimpl B {\n @on(start) fn start(var self) { pause() }\n coro pause() { wait(1.0) }\n}",
+        "use ecs::{behaviour, on}\nuse time::wait\n\n@behaviour\nstruct B { var n: int = 0 }\n\nimpl B {\n @on(start) fn start(var self) { self.pause() }\n coro pause() { wait(1.0) }\n}",
     );
     let why = r.rejected.expect("rejected");
     assert!(
@@ -183,19 +183,19 @@ struct Guard {
 
 impl Guard {
     @on(update) fn update(var self, dt: float) {
-        step += 1
-        if step == 20 { alarm = true }
+        self.step += 1
+        if self.step == 20 { self.alarm = true }
     }
     @on(run) coro run(var self) {
         race {
-            { wait(10.0); result = 1 }
-            { wait_until(|| alarm); result = 2 }
+            { wait(10.0); self.result = 1 }
+            { wait_until(|| self.alarm); self.result = 2 }
         }
         all {
-            { wait(0.25); result += 10 }
-            { wait(0.5); result += 100 }
+            { wait(0.25); self.result += 10 }
+            { wait(0.5); self.result += 100 }
         }
-        result += 1000
+        self.result += 1000
     }
 }
 "#;
@@ -224,7 +224,7 @@ impl Bad {
     @on(run) coro run(var self) {
         wait(0.25)
         let xs: [int] = []
-        after = xs[2]
+        self.after = xs[2]
     }
 }
 @behaviour
@@ -233,7 +233,7 @@ struct Good {
 }
 
 impl Good {
-    @on(run) coro run(var self) { loop { wait(0.25); n += 1 } }
+    @on(run) coro run(var self) { loop { wait(0.25); self.n += 1 } }
 }
 "#;
     let mut app = app();
@@ -257,7 +257,7 @@ impl Good {
 
 #[test]
 fn the_debugger_sees_where_every_task_waits() {
-    let src = "use ecs::{behaviour, on}\nuse time::wait\n\n@behaviour\nstruct Guard {\n    var n: int = 0\n}\n\nimpl Guard {\n    @on(run) coro run(var self) {\n        patrol()\n    }\n    coro patrol() {\n        loop {\n            wait(1.0)\n            n += 1\n        }\n    }\n}\n";
+    let src = "use ecs::{behaviour, on}\nuse time::wait\n\n@behaviour\nstruct Guard {\n    var n: int = 0\n}\n\nimpl Guard {\n    @on(run) coro run(var self) {\n        self.patrol()\n    }\n    coro patrol() {\n        loop {\n            wait(1.0)\n            self.n += 1\n        }\n    }\n}\n";
     let mut app = app();
     load(&mut app, src);
     let e = spawn(&mut app, "Guard");
@@ -283,7 +283,7 @@ struct Spin {
 
 impl Spin {
     @on(run) coro run(var self) {
-        loop { wait(0.5); turns += 1; code = 1 }
+        loop { wait(0.5); self.turns += 1; self.code = 1 }
     }
 }
 @behaviour
@@ -294,9 +294,9 @@ struct Cutscene {
 impl Cutscene {
     @reload(finish)
     @on(run) coro run(var self) {
-        wait(1.0); beat = 1
-        wait(1.0); beat = 2
-        wait(1.0); beat = 3
+        wait(1.0); self.beat = 1
+        wait(1.0); self.beat = 2
+        wait(1.0); self.beat = 3
     }
 }
 @behaviour
@@ -306,7 +306,7 @@ struct Fragile {
 
 impl Fragile {
     @reload(abort)
-    @on(run) coro run(var self) { loop { wait(0.5); n += 1 } }
+    @on(run) coro run(var self) { loop { wait(0.5); self.n += 1 } }
 }
 "#;
 
@@ -324,10 +324,10 @@ fn reload_policies_restart_finish_and_abort_and_the_report_says_so() {
     // the edit changes how long Spin waits, shortens the cutscene's first beat
     let v2 = SPIN_V1
         .replace(
-            "loop { wait(0.5); turns += 1; code = 1 }",
-            "loop { wait(0.25); turns += 100; code = 2 }",
+            "loop { wait(0.5); self.turns += 1; self.code = 1 }",
+            "loop { wait(0.25); self.turns += 100; self.code = 2 }",
         )
-        .replace("wait(1.0); beat = 1", "wait(0.25); beat = 11");
+        .replace("wait(1.0); self.beat = 1", "wait(0.25); self.beat = 11");
     let rep = load(&mut app, &v2);
     assert_eq!(rep.tasks_restarted, 1, "{rep}");
     assert_eq!(rep.tasks_aborted, vec!["Fragile::run".to_string()], "{rep}");
@@ -390,9 +390,9 @@ struct Slider {
 
 impl Slider {
     @on(run) coro run(var self) {
-        tween(width, 5.0, 1.0, ease::linear)
-        tween(self.entity.pos, Vec3(4.0, 0.0, 0.0), 0.5, ease::in_out_cubic)
-        done = true
+        tween(self.width, 5.0, 1.0, ease::linear)
+        tween(self.transform.translation, Vec3(4.0, 0.0, 0.0), 0.5, ease::in_out_cubic)
+        self.done = true
     }
 }
 "#;
@@ -430,10 +430,10 @@ struct Watcher {
 
 impl Watcher {
     @on(update) fn update(var self, dt: float) {
-        has_h = target.has<Health>()
-        if let Some(h) = target.get<Health>() { seen = h.current } else { seen = -1.0 }
+        self.has_h = self.target.has<Health>()
+        if let Some(h) = self.target.get<Health>() { self.seen = h.current } else { self.seen = -1.0 }
         let s = res<Score>()
-        pts = s.points
+        self.pts = s.points
         insert_res(Score { points: s.points + 1 })
     }
 }
@@ -490,7 +490,7 @@ impl Watcher {
     // asking for something that is not a component is a compile error (an unknown name is said to
     // be an unknown type, L4d)
     let r = app.world_mut().gobo_load(
-        "use ecs::{behaviour, on}\n\n@behaviour\nstruct B { var e: Entity\n var ok: bool = false }\n\nimpl B {\n @on(update) fn update(var self, dt: float) { ok = e.has<Nope>() }\n}",
+        "use ecs::{behaviour, on}\n\n@behaviour\nstruct B { var e: Entity\n var ok: bool = false }\n\nimpl B {\n @on(update) fn update(var self, dt: float) { self.ok = self.e.has<Nope>() }\n}",
     );
     assert!(r.rejected.unwrap().contains("cannot find type `Nope`"));
 }
@@ -511,16 +511,16 @@ struct Guard {
 
 impl Guard {
     @on(update) fn update(var self, dt: float) {
-        n += 1
-        log.push(n)
-        title = title + "!"
-        route[0] = Vec3(1.0, 2.0, 3.0)
-        if log.len() > 3 { log = [] }
+        self.n += 1
+        self.log.push(self.n)
+        self.title = self.title + "!"
+        self.route[0] = Vec3(1.0, 2.0, 3.0)
+        if self.log.len() > 3 { self.log = [] }
     }
     @on(run) coro run(var self) {
         wait(0.25)
-        title = "from the coroutine"
-        route.push(Vec3(9.0, 9.0, 9.0))
+        self.title = "from the coroutine"
+        self.route.push(Vec3(9.0, 9.0, 9.0))
     }
 }
 "#;
@@ -600,8 +600,8 @@ impl Guard {
             "export title: string = \"guard\"",
             "export title: [int] = [5]",
         )
-        .replace("title = title + \"!\"", "title.push(1)")
-        .replace("title = \"from the coroutine\"", "title = [7]");
+        .replace("self.title = self.title + \"!\"", "self.title.push(1)")
+        .replace("self.title = \"from the coroutine\"", "self.title = [7]");
     let rep = load(&mut app, &v3);
     assert!(rep.rejected.is_none(), "{rep}");
     match var(&app, e2, "Guard", "title") {

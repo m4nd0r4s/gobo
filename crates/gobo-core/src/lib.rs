@@ -11,6 +11,7 @@ pub mod compile;
 pub mod coro;
 pub mod disasm;
 pub mod ecs;
+mod ecs_bare;
 mod ecs_wb;
 pub mod exhaust;
 pub mod hir;

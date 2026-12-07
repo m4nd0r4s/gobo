@@ -54,7 +54,7 @@ struct Counter {
 
 impl Counter {
     @on(update) fn update(var self, dt: float) {
-        ticks += 1
+        self.ticks += 1
         let s = res<Score>()
     }
 }

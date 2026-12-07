@@ -20,13 +20,13 @@ struct Door {
 
 impl Door {
     @on(update) fn update(var self, dt: float) {
-        openness = math::approach(openness, target, 2.0 * dt)
-        self.entity.rotation = Quat { x: 0.0, y: openness * open_angle, z: 0.0, w: 1.0 }
+        self.openness = math::approach(self.openness, self.target, 2.0 * dt)
+        self.transform.rotation = Quat { x: 0.0, y: self.openness * self.open_angle, z: 0.0, w: 1.0 }
     }
 
     @on(event) fn event(var self, e: Interacted) {
-        if locked { return }
-        target = if target == 0.0 { 1.0 } else { 0.0 }
+        if self.locked { return }
+        self.target = if self.target == 0.0 { 1.0 } else { 0.0 }
     }
 }
 

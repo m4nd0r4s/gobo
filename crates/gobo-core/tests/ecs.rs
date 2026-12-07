@@ -27,16 +27,16 @@ struct Door {
 
 impl Door {
     @on(update) fn update(var self, dt: float) {
-        openness = math::approach(openness, target, 2.0 * dt)
-        self.entity.rotation = Quat { x: 0.0, y: openness * open_angle, z: 0.0, w: 1.0 }
+        self.openness = math::approach(self.openness, self.target, 2.0 * dt)
+        self.transform.rotation = Quat { x: 0.0, y: self.openness * self.open_angle, z: 0.0, w: 1.0 }
     }
 
     @on(event) fn event(var self, e: Interacted) {
-        if locked { return }
-        target = if target == 0.0 { 1.0 } else { 0.0 }
+        if self.locked { return }
+        self.target = if self.target == 0.0 { 1.0 } else { 0.0 }
     }
 
-    @on(start) fn start(var self) { openness = 0.25 }
+    @on(start) fn start(var self) { self.openness = 0.25 }
 }
 
 @behaviour(requires: [Transform])
@@ -46,7 +46,7 @@ struct Mover {
 
 impl Mover {
     @on(update) fn update(var self, dt: float) {
-        self.entity.pos = self.entity.pos + Vec3(speed * dt, 0.0, 0.0)
+        self.transform.translation = self.transform.translation + Vec3(self.speed * dt, 0.0, 0.0)
     }
 }
 
@@ -138,9 +138,9 @@ struct Counter {
 
 impl Counter {
     @on(update) fn update(var self, dt: float) {
-        n += step
-        ticks += 1
-        if n > 5 { n = 0 }
+        self.n += self.step
+        self.ticks += 1
+        if self.n > 5 { self.n = 0 }
     }
 }
 "#;
@@ -182,6 +182,17 @@ impl Counter {
 fn self_entity_pos_needs_transform_and_says_how_to_fix_it() {
     let src = "use ecs::{behaviour, on}\n\n@behaviour\nstruct B { }\n\nimpl B { @on(update) fn update(var self, dt: float) { self.entity.pos = Vec3(0.0, 0.0, 0.0) }\n}";
     has_error(src, "E0221", "needs the entity's `Transform`");
+    has_error(
+        &src.replace("self.entity.pos", "self.transform.translation"),
+        "E0221",
+        "needs the entity's component",
+    );
+    // the sugar is gone even where Transform is required: `self.transform.translation` is the form
+    has_error(
+        &src.replace("@behaviour\n", "@behaviour(requires: [Transform])\n"),
+        "E0266",
+        "`self.entity.pos` is not a field",
+    );
     let es = gobo_core::compile_with_interface(src, IFACE, &[]).unwrap_err();
     assert!(
         es[0]
@@ -281,10 +292,10 @@ struct B {
 impl B {
     @on(update) fn update(var self, dt: float) {
         let x = 10          // a local named like a field wins
-        total += x
-        for x in 0..3 { total += x }
+        self.total += x
+        for x in 0..3 { self.total += x }
         let f = |x: int| x + 1
-        total += f(1)
+        self.total += f(1)
     }
 }
 "#;
@@ -381,10 +392,10 @@ struct Pulse {
 
 impl Pulse {
     @on(update) fn update(var self, dt: float) {
-        cooldown.tick(dt)
-        once.tick(dt)
-        if cooldown.just_finished() { laps += cooldown.times_finished_this_tick }
-        if once.just_finished() { once_done += 1 }
+        self.cooldown.tick(dt)
+        self.once.tick(dt)
+        if self.cooldown.just_finished() { self.laps += self.cooldown.times_finished_this_tick }
+        if self.once.just_finished() { self.once_done += 1 }
     }
 }
 "#;
@@ -453,4 +464,26 @@ fn write_access_is_spelled_mut_and_a_copy_is_never_silently_dropped() {
         "E0263",
         "held across a suspension",
     );
+}
+
+#[test]
+fn inside_a_behaviour_only_self_names_a_field() {
+    let src = "use ecs::{behaviour, on}\n\n@behaviour\nstruct B { var n: int = 0 }\n\nimpl B {\n    @on(update) fn update(var self, dt: float) { n += 1\n tick() }\n    fn tick(var self) { }\n}";
+    let es = errors(src);
+    let msgs: Vec<_> = es.iter().map(|(c, m)| (c.as_str(), m.as_str())).collect();
+    assert!(
+        msgs.iter()
+            .any(|(c, m)| *c == "E0266" && m.contains("field `n`")),
+        "{msgs:?}"
+    );
+    assert!(
+        msgs.iter()
+            .any(|(c, m)| *c == "E0266" && m.contains("method `tick`")),
+        "{msgs:?}"
+    );
+    // a local of the same name is the local, and the migration writes `self.`
+    let fixed = gobo_core::migrate::migrate(src);
+    assert!(fixed.contains("self.n += 1"), "{fixed}");
+    assert!(fixed.contains("self.tick()"), "{fixed}");
+    compile(&fixed).unwrap_or_else(|e| panic!("{e:?}"));
 }

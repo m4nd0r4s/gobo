@@ -27,16 +27,16 @@ struct Shade {
 
 impl Shade {
     @on(update) fn update(var self, dt: float) {
-        let t = travel(sight, 2.0)
-        log.push(1)
-        self.entity.pos.y = t
-        game::play_sound("hit", alert)
+        let t = travel(self.sight, 2.0)
+        self.log.push(1)
+        self.transform.translation.y = t
+        game::play_sound("hit", self.alert)
     }
 
     @reload(finish)
     coro chase(target: Entity) {
         wait(1.0)
-        patrol()
+        self.patrol()
     }
     coro patrol() { wait_frames(2) }
 }
@@ -129,7 +129,7 @@ fn type_errors_show_expected_and_found_as_related_information() {
 #[test]
 fn e0230_carries_its_call_chain() {
     let (mut c, uri) = setup();
-    let src = "use ecs::{behaviour, on}\nuse time::wait\n\n@behaviour\nstruct B {\n}\n\nimpl B {\n    @on(update) fn update(var self, dt: float) {\n        chase()\n    }\n    coro chase() {\n        patrol()\n    }\n    coro patrol() {\n        wait(1.0)\n    }\n}\n";
+    let src = "use ecs::{behaviour, on}\nuse time::wait\n\n@behaviour\nstruct B {\n}\n\nimpl B {\n    @on(update) fn update(var self, dt: float) {\n        self.chase()\n    }\n    coro chase() {\n        self.patrol()\n    }\n    coro patrol() {\n        wait(1.0)\n    }\n}\n";
     let ds = c.open(uri, src);
     let d = ds
         .iter()
@@ -175,7 +175,7 @@ fn quick_fixes_are_code_actions() {
 #[test]
 fn missing_match_arm_and_requires_transform_fixes() {
     let (mut c, uri) = setup();
-    let src = "use ecs::{behaviour, on}\n\nenum M { A, B }\nfn f(m: M) -> int {\n    match m {\n        M::A => 1\n    }\n}\n@behaviour\nstruct D {\n}\n\nimpl D {\n    @on(update) fn update(var self, dt: float) { self.entity.pos.y = 1.0 }\n}\n";
+    let src = "use ecs::{behaviour, on}\n\nenum M { A, B }\nfn f(m: M) -> int {\n    match m {\n        M::A => 1\n    }\n}\n@behaviour\nstruct D {\n}\n\nimpl D {\n    @on(update) fn update(var self, dt: float) { self.transform.translation.y = 1.0 }\n}\n";
     c.open(uri, src);
     let acts = c.request(
         "textDocument/codeAction",
@@ -203,7 +203,7 @@ fn hover_shows_types_docs_and_the_details_line() {
     let (mut c, uri) = setup();
     c.open(uri, SRC);
     // a function with a doc comment
-    let (l, ch) = find(SRC, "travel(sight", 2);
+    let (l, ch) = find(SRC, "travel(self.sight", 2);
     let h = c.at("textDocument/hover", uri, l, ch);
     let v = str_of(&h, "contents.value");
     assert!(
@@ -248,12 +248,12 @@ fn hover_shows_types_docs_and_the_details_line() {
 fn definition_goes_to_the_declaration_and_into_the_interface() {
     let (mut c, uri) = setup();
     c.open(uri, SRC);
-    let (l, ch) = find(SRC, "travel(sight", 1);
+    let (l, ch) = find(SRC, "travel(self.sight", 1);
     let d = c.at("textDocument/definition", uri, l, ch);
     assert_eq!(str_of(&d, "uri"), uri);
     assert_eq!(d.path("range.start.line").and_then(Json::as_i64), Some(10));
     // a field used by its bare name inside the behaviour
-    let (l, ch) = find(SRC, "travel(sight", 8);
+    let (l, ch) = find(SRC, "travel(self.sight", 13);
     let d = c.at("textDocument/definition", uri, l, ch);
     assert_eq!(d.path("range.start.line").and_then(Json::as_i64), Some(14));
     // a host function: the .goboi file
@@ -271,7 +271,7 @@ fn definition_goes_to_the_declaration_and_into_the_interface() {
 fn references_and_highlights() {
     let (mut c, uri) = setup();
     c.open(uri, SRC);
-    let (l, ch) = find(SRC, "travel(sight", 1);
+    let (l, ch) = find(SRC, "travel(self.sight", 1);
     let refs = c.request(
         "textDocument/references",
         obj([
@@ -319,7 +319,7 @@ fn rename_is_lossless_and_adds_was_to_an_export() {
         text.contains("@was(\"alert\") export caution: float = 4.0"),
         "{text}"
     );
-    assert!(text.contains("game::play_sound(\"hit\", caution)"));
+    assert!(text.contains("game::play_sound(\"hit\", self.caution)"));
     let ds = c.edit(uri, 2, None, &text);
     assert!(
         ds.iter()
@@ -337,7 +337,7 @@ fn rename_is_lossless_and_adds_was_to_an_export() {
     );
     assert!(e.is_err());
     // an invalid name is refused
-    let (l, ch) = find(&text, "travel(sight", 1);
+    let (l, ch) = find(&text, "travel(self.sight", 1);
     let e = c.try_request(
         "textDocument/rename",
         obj([

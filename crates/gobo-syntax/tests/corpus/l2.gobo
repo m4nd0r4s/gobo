@@ -36,15 +36,15 @@ struct Door {
 }
 
 impl Door {
-    @on(start) fn start(var self) { openness = 0.25 }
+    @on(start) fn start(var self) { self.openness = 0.25 }
     @on(update) fn update(var self, dt: float) {
-        cooldown.tick(dt)
-        openness ?= math::approach(openness, 1.0, dt)
-        self.entity.rotation = Quat { x: 0.0, y: openness, z: 0.0, w: 1.0 }
+        self.cooldown.tick(dt)
+        self.openness ?= math::approach(self.openness, 1.0, dt)
+        self.transform.rotation = Quat { x: 0.0, y: self.openness, z: 0.0, w: 1.0 }
     }
     @on(event) fn event(var self, e: Interacted) { send(Collected { value: 1 }) }
-    @on(change) fn change(var self, h: Health, of: owner) { openness = h.current }
-    fn open(var self) { openness = 1.0 }
+    @on(change) fn change(var self, h: Health, of: owner) { self.openness = h.current }
+    fn open(var self) { self.openness = 1.0 }
 }
 
 

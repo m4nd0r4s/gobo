@@ -220,7 +220,8 @@ fn pipeline(src: &str) {
         let b = gobo_core::analysis::analyze_with_assets(&parsed, None, &[], true, Some(&demo));
         // (a user type named like a prelude type makes the *prelude's* diagnostics carry prelude
         // offsets, a known limit; the invariant checked here is for the generated asset text)
-        if src.contains("use asset") && !src.contains("struct float") {
+        if src.contains("use asset") && !src.contains("struct float") && !src.contains("enum float")
+        {
             for d in &b.diagnostics {
                 assert!(
                     d.span.start <= d.span.end && d.span.start as usize <= src.len(),

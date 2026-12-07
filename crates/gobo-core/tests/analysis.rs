@@ -137,7 +137,7 @@ fn missing_match_arm_fix() {
 
 #[test]
 fn requires_transform_fix() {
-    let src = "use ecs::{behaviour, on}\n\n@behaviour\nstruct Door {\n}\n\nimpl Door {\n    @on(update) fn update(var self, dt: float) {\n        self.entity.pos.y = 1.0\n    }\n}\n";
+    let src = "use ecs::{behaviour, on}\n\n@behaviour\nstruct Door {\n}\n\nimpl Door {\n    @on(update) fn update(var self, dt: float) {\n        self.transform.translation.y = 1.0\n    }\n}\n";
     let a = run_with(src, TRANSFORM);
     let d = code(&a, "E0221");
     let new = fixed(src, d, 0);
@@ -178,11 +178,11 @@ fn calling_a_function_without_parentheses_offers_the_call() {
 
 #[test]
 fn e0230_names_the_call_chain() {
-    let src = "use ecs::{behaviour, on}\nuse time::wait\n\n@behaviour\nstruct B {\n}\n\nimpl B {\n    @on(update) fn update(var self, dt: float) {\n        chase()\n    }\n    coro chase() {\n        patrol()\n    }\n    coro patrol() {\n        wait(1.0)\n    }\n}\n";
+    let src = "use ecs::{behaviour, on}\nuse time::wait\n\n@behaviour\nstruct B {\n}\n\nimpl B {\n    @on(update) fn update(var self, dt: float) {\n        self.chase()\n    }\n    coro chase() {\n        self.patrol()\n    }\n    coro patrol() {\n        wait(1.0)\n    }\n}\n";
     let a = run(src);
     let d = code(&a, "E0230");
     // the primary span is the call in the hook; the labels are the hops
-    assert_eq!(d.span.text(src), "chase()");
+    assert_eq!(d.span.text(src), "self.chase()");
     let labels: Vec<_> = d
         .labels
         .iter()
@@ -191,7 +191,7 @@ fn e0230_names_the_call_chain() {
     assert!(
         labels
             .iter()
-            .any(|(t, m)| *t == "patrol()" && m.contains("calls `patrol`")),
+            .any(|(t, m)| *t == "self.patrol()" && m.contains("calls `patrol`")),
         "{labels:?}"
     );
     assert!(

@@ -26,27 +26,27 @@ struct Guard {
 
 impl Guard {
     fn sees(self) -> bool {
-        if let Some(t) = player.get<Transform>() { length(t.translation - self.entity.pos) < 5.0 } else { false }
+        if let Some(t) = self.player.get<Transform>() { length(t.translation - self.transform.translation) < 5.0 } else { false }
     }
 
     @reload(restart)
     @on(run) coro run(var self) {
         loop {
             race {
-                patrol()
-                wait_until(|| sees())
+                self.patrol()
+                wait_until(|| self.sees())
             }
-            all { { wait(0.5); n += 1 }; { blink(2) } }
-            tween(width, 3.0, 0.5, ease::in_out_cubic)
-            tween_from(self.entity.pos, Vec3(0.0, 0.0, 0.0), Vec3(1.0, 0.0, 0.0), 1.0, Ease::Linear)
+            all { { wait(0.5); self.n += 1 }; { blink(2) } }
+            tween(self.width, 3.0, 0.5, ease::in_out_cubic)
+            tween_from(self.transform.translation, Vec3(0.0, 0.0, 0.0), Vec3(1.0, 0.0, 0.0), 1.0, Ease::Linear)
             let dt = next_frame()
-            if player.has<Health>() and res<Score>().points > 3 { insert_res(Score { points: 0 }) }
-            send(Beat { n: n })
+            if self.player.has<Health>() and res<Score>().points > 3 { insert_res(Score { points: 0 }) }
+            send(Beat { n: self.n })
         }
     }
 
     @reload(finish)
-    coro patrol() { loop { wait(1.0); n += 1 } }
+    coro patrol() { loop { wait(1.0); self.n += 1 } }
 
     @reload(abort)
     coro   spare ( ) { pause() }

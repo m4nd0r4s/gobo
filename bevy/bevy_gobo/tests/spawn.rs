@@ -209,8 +209,8 @@ struct Boom {
 }
 
 impl Boom {
-    @on(update) fn update(var self, dt: float) { if heard < 100 { send(Burst { hue: 7, size: 2.5 }) } }
-    @on(message) fn message(var self, p: Poke) { heard += p.n }
+    @on(update) fn update(var self, dt: float) { if self.heard < 100 { send(Burst { hue: 7, size: 2.5 }) } }
+    @on(message) fn message(var self, p: Poke) { self.heard += p.n }
 }
 "#;
 
@@ -252,7 +252,7 @@ struct Pulse {
 }
 
 impl Pulse {
-    @on(update) fn update(var self, dt: float) { ticks += 1 }
+    @on(update) fn update(var self, dt: float) { self.ticks += 1 }
 }
 @behaviour
 struct Maker {
@@ -261,8 +261,8 @@ struct Maker {
 
 impl Maker {
     @on(update) fn update(var self, dt: float) {
-        if not made {
-            made = true
+        if not self.made {
+            self.made = true
             spawn(Pulse);
         }
     }
@@ -281,7 +281,7 @@ fn a_changed_export_default_reaches_the_instances_that_still_hold_the_old_one() 
     let mut app = app();
     let v1 = |gap: &str, label: &str| {
         format!(
-            "use ecs::{{behaviour, on}}\n\n@behaviour\nstruct Gun {{\n    export gap: float = {gap}\n    export shots: int = 3\n    export tags: [int] = {label}\n    var n: int = 0\n}}\n\nimpl Gun {{\n    @on(update) fn update(var self, dt: float) {{ n += 1 }}\n}}\n"
+            "use ecs::{{behaviour, on}}\n\n@behaviour\nstruct Gun {{\n    export gap: float = {gap}\n    export shots: int = 3\n    export tags: [int] = {label}\n    var n: int = 0\n}}\n\nimpl Gun {{\n    @on(update) fn update(var self, dt: float) {{ self.n += 1 }}\n}}\n"
         )
     };
     load(&mut app, &v1("0.5", "[1]"));

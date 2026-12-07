@@ -15,10 +15,10 @@ struct TurretTimer {
 
 impl TurretTimer {
     @on(update) fn update(var self, dt: float) {
-        cooldown.tick(dt)
-        if cooldown.just_finished() and fired < shots {
-            fired += 1
-            send(ShotA { n: fired })
+        self.cooldown.tick(dt)
+        if self.cooldown.just_finished() and self.fired < self.shots {
+            self.fired += 1
+            send(ShotA { n: self.fired })
         }
     }
 }
@@ -32,10 +32,10 @@ struct TurretCoro {
 
 impl TurretCoro {
     @on(run) coro run(var self) {
-        while fired < shots {
+        while self.fired < self.shots {
             wait(0.5)
-            fired += 1
-            send(ShotB { n: fired })
+            self.fired += 1
+            send(ShotB { n: self.fired })
         }
     }
 }
@@ -48,6 +48,6 @@ struct Recorder {
 }
 
 impl Recorder {
-    @on(message) fn message(var self, m: ShotA) { a += 1 }
-    @on(message) fn message(var self, m: ShotB) { b += 1 }
+    @on(message) fn message(var self, m: ShotA) { self.a += 1 }
+    @on(message) fn message(var self, m: ShotB) { self.b += 1 }
 }
