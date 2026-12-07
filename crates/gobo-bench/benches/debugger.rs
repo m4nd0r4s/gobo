@@ -37,7 +37,7 @@ fn fib(vm: &mut Vm, id: u32, n: u64) -> u64 {
     ret[0]
 }
 
-const MOVER: &str = "struct Mover { pos: Vec3, vel: Vec3, timer: float, hits: int }\n\
+const MOVER: &str = "use math::Vec3\nstruct Mover { pos: Vec3, vel: Vec3, timer: float, hits: int }\n\
 fn pure_update(var m: Mover, dt: float) {\n\
     m.pos = m.pos + m.vel * dt\n\
     m.timer += dt\n\

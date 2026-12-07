@@ -41,7 +41,7 @@ fn main() {
             .dispatch(d);
         let mut rt = engine
             .load(
-                "fn id(x: int) -> int { x }\n\
+                "use math::Vec3\nfn id(x: int) -> int { x }\n\
                  fn add(a: float, b: float) -> float { a + b }\n\
                  fn vadd(a: Vec3, b: Vec3) -> Vec3 { a + b }\n\
                  fn empty(n: int) -> int { var i = 0\n var acc = 0.0\n while i < n { acc = acc + 2.0\n i += 1 }\n i }\n\

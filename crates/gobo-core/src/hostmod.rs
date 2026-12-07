@@ -271,14 +271,14 @@ pub const ECS: HostModule = HostModule {
         a(
             "behaviour",
             Target::Struct,
-            "@behaviour(requires: [Transform], after: [Mover]) struct Name { export x: T = v, state: T }",
+            "@behaviour(requires: [Health], after: [Mover]) struct Name { export x: T = v  var state: T = v }",
             "A behaviour: the struct is the state of one instance per entity (exports show in Details); its hooks are the `@on` methods of `impl Name`. The host attaches it to entities.",
             None,
         ),
         a(
             "on",
             Target::Hook,
-            "@on(start | update | fixed_update | late_update | enable | disable | despawn | event | message | change | reload | edit | run)",
+            "@on(start | update | fixed_update | late_update | enable | disable | despawn | event | message | change | reload | edit | run) fn any_name(var self, ..)",
             "Marks a method of a behaviour's `impl` as the hook of that name. Parameters are injected by the host: `dt: float`, `e: Entity`, `var t: Transform` (a required component) or the message, event or component the hook is about.",
             None,
         ),

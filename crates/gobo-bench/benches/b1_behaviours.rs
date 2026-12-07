@@ -22,7 +22,7 @@ impl Api {
     }
 }
 
-const SRC: &str = "struct Mover { pos: Vec3, vel: Vec3, timer: float, hits: int }\n\
+const SRC: &str = "use math::Vec3\nstruct Mover { pos: Vec3, vel: Vec3, timer: float, hits: int }\n\
 fn pure_update(var m: Mover, dt: float) {\n\
     m.pos = m.pos + m.vel * dt\n\
     m.timer += dt\n\
