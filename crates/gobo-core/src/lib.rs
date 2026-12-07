@@ -17,6 +17,7 @@ pub mod log;
 pub mod project;
 pub mod repl;
 pub mod schema;
+pub mod stdlib;
 pub mod sugar;
 pub mod testing;
 pub mod ty;
@@ -267,7 +268,8 @@ pub(crate) fn builtin_interface_items() -> Vec<gobo_syntax::ast::Item> {
     static ITEMS: std::sync::OnceLock<Vec<gobo_syntax::ast::Item>> = std::sync::OnceLock::new();
     ITEMS
         .get_or_init(|| {
-            let parsed = gobo_syntax::parse_interface(log::BUILTIN_INTERFACE);
+            let text = format!("{}{}", log::BUILTIN_INTERFACE, stdlib::BUILTIN_INTERFACE);
+            let parsed = gobo_syntax::parse_interface(&text);
             assert!(
                 parsed.diagnostics.is_empty(),
                 "the builtin interface must parse cleanly: {:?}",

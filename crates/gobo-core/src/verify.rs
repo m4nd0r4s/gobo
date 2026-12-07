@@ -155,6 +155,8 @@ pub fn verify(p: &Program) -> Result<(), VerifyError> {
                 | Op::DivF
                 | Op::MinF
                 | Op::MaxF
+                | Op::PowF
+                | Op::Atan2F
                 | Op::EqI
                 | Op::NeI
                 | Op::LtI
@@ -163,6 +165,19 @@ pub fn verify(p: &Program) -> Result<(), VerifyError> {
                 | Op::NeF
                 | Op::LtF
                 | Op::LeF => {
+                    prim(a, 1)?;
+                    prim(b, 1)?;
+                    prim(c, 1)?;
+                }
+                Op::MathF => {
+                    prim(a, 1)?;
+                    prim(b, 1)?;
+                    if c >= crate::stdlib::UNARY.len() {
+                        return Err(fail(pc, "MathF: unknown function".into()));
+                    }
+                }
+                Op::RandF | Op::RandSeed => prim(a, 1)?,
+                Op::RandI => {
                     prim(a, 1)?;
                     prim(b, 1)?;
                     prim(c, 1)?;

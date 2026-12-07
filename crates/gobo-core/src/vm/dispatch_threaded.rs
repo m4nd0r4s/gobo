@@ -341,6 +341,29 @@ unsafe fn h_log(vm: &mut Vm, pc: *const u32, p: *mut u64, fuel: i64, ctx: *mut (
     }
 }
 
+unsafe fn h_randf(vm: &mut Vm, pc: *const u32, p: *mut u64, fuel: i64, ctx: *mut ()) -> Res {
+    unsafe {
+        *p.add(a_of(*pc)) = vm.rng.float().to_bits();
+        dispatch!(vm, pc.add(1), p, fuel, ctx)
+    }
+}
+
+unsafe fn h_randi(vm: &mut Vm, pc: *const u32, p: *mut u64, fuel: i64, ctx: *mut ()) -> Res {
+    unsafe {
+        let ins = *pc;
+        let (lo, hi) = (*p.add(b_of(ins)) as i64, *p.add(c_of(ins)) as i64);
+        *p.add(a_of(ins)) = vm.rng.int(lo, hi) as u64;
+        dispatch!(vm, pc.add(1), p, fuel, ctx)
+    }
+}
+
+unsafe fn h_randseed(vm: &mut Vm, pc: *const u32, p: *mut u64, fuel: i64, ctx: *mut ()) -> Res {
+    unsafe {
+        vm.rng = crate::stdlib::Rng::new(*p.add(a_of(*pc)));
+        dispatch!(vm, pc.add(1), p, fuel, ctx)
+    }
+}
+
 unsafe fn h_suspend(vm: &mut Vm, pc: *const u32, p: *mut u64, fuel: i64, _ctx: *mut ()) -> Res {
     unsafe {
         let ins = *pc;
@@ -397,6 +420,9 @@ static HANDLERS: [H; 256] = {
     t[Op::Spawn as usize] = h_spawn;
     t[Op::LogGate as usize] = h_loggate;
     t[Op::Log as usize] = h_log;
+    t[Op::RandF as usize] = h_randf;
+    t[Op::RandI as usize] = h_randi;
+    t[Op::RandSeed as usize] = h_randseed;
     t
 };
 

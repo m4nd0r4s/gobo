@@ -247,6 +247,8 @@ pub struct Vm {
     pub(crate) dbg: Option<Box<debug::DebugState>>,
     /// Where `print` and `log::*` go, and what the gate lets through (see [`crate::log`]).
     pub(crate) log: LogState,
+    /// The generator behind `rand::*` (see [`crate::stdlib`]).
+    pub(crate) rng: crate::stdlib::Rng,
 }
 
 /// The logging side of a VM.
@@ -484,7 +486,13 @@ impl Vm {
             cur_task: None,
             dbg: None,
             log: LogState::new(),
+            rng: crate::stdlib::Rng::new(crate::stdlib::DEFAULT_SEED),
         })
+    }
+
+    /// Restart this VM's `rand::*` generator from `seed` (what `rand::seed(n)` does from a script).
+    pub fn seed_rng(&mut self, seed: u64) {
+        self.rng = crate::stdlib::Rng::new(seed);
     }
 
     /// Send what `print` and `log::*` produce to `sink` (the default is [`TerminalSink`]).

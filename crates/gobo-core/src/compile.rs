@@ -121,7 +121,7 @@ pub fn compile_with(hir: &Hir, opts: Options) -> Result<Program, Vec<Diagnostic>
             host: hir
                 .host
                 .iter()
-                .filter(|h| crate::log::builtin_kind(&h.name).is_none())
+                .filter(|h| !crate::log::is_builtin(&h.name))
                 .cloned()
                 .collect(),
             structs: hir.structs.clone(),
@@ -2075,7 +2075,7 @@ impl<'a> FnCompiler<'a> {
     fn host_ix(&self, h: u32) -> usize {
         self.hir.host[..h as usize]
             .iter()
-            .filter(|s| crate::log::builtin_kind(&s.name).is_none())
+            .filter(|s| !crate::log::is_builtin(&s.name))
             .count()
     }
 
@@ -2104,6 +2104,11 @@ impl<'a> FnCompiler<'a> {
             && args.len() == 1
         {
             return self.log_call(kind, &args[0].expr, at);
+        }
+        if let Callee::Host(h) = callee
+            && let Some(which) = crate::stdlib::builtin(&self.hir.host[*h as usize].name)
+        {
+            return self.std_call(which, args, at);
         }
         if let Callee::Intrinsic(i) = callee {
             let dst = at.unwrap_or_else(|| {
@@ -2388,6 +2393,50 @@ impl<'a> FnCompiler<'a> {
         }
         self.rc_next = rmark;
         a
+    }
+
+    /// `math::*` and `rand::*` (see `stdlib`): float ops and the VM's generator, no host call.
+    fn std_call(&mut self, which: crate::stdlib::Std, args: &[HArg], at: Option<u8>) -> u8 {
+        use crate::stdlib::Std;
+        let dst = at.unwrap_or_else(|| self.alloc(1));
+        let mark = self.next;
+        let regs: Vec<u8> = args.iter().map(|a| self.expr_reg(&a.expr)).collect();
+        if let Some(a) = args.first() {
+            self.cur_span = a.expr.span.start;
+        }
+        match which {
+            Std::Unary(f) => self.emit(abc(Op::MathF, dst, regs[0], f)),
+            Std::Pow => self.emit(abc(Op::PowF, dst, regs[0], regs[1])),
+            Std::Atan2 => self.emit(abc(Op::Atan2F, dst, regs[0], regs[1])),
+            Std::Sqrt => self.emit(abc(Op::SqrtF, dst, regs[0], 0)),
+            Std::Abs => self.emit(abc(Op::AbsF, dst, regs[0], 0)),
+            Std::Min => self.emit(abc(Op::MinF, dst, regs[0], regs[1])),
+            Std::Max => self.emit(abc(Op::MaxF, dst, regs[0], regs[1])),
+            Std::Clamp => {
+                let t = self.alloc(1);
+                self.emit(abc(Op::MaxF, t, regs[0], regs[1]));
+                self.emit(abc(Op::MinF, dst, t, regs[2]))
+            }
+            Std::Lerp => {
+                let t = self.alloc(1);
+                self.emit(abc(Op::SubF, t, regs[1], regs[0]));
+                self.emit(abc(Op::MulF, t, t, regs[2]));
+                self.emit(abc(Op::AddF, dst, regs[0], t))
+            }
+            Std::RandFloat => self.emit(abc(Op::RandF, dst, 0, 0)),
+            Std::RandRange => {
+                let t = self.alloc(1);
+                self.emit(abc(Op::RandF, t, 0, 0));
+                let w = self.alloc(1);
+                self.emit(abc(Op::SubF, w, regs[1], regs[0]));
+                self.emit(abc(Op::MulF, w, w, t));
+                self.emit(abc(Op::AddF, dst, regs[0], w))
+            }
+            Std::RandInt => self.emit(abc(Op::RandI, dst, regs[0], regs[1])),
+            Std::RandSeed => self.emit(abc(Op::RandSeed, regs[0], 0, 0)),
+        };
+        self.next = mark;
+        dst
     }
 
     fn intrinsic(&mut self, i: Intrinsic, args: &[HArg], dst: u8, ret_w: u16) {

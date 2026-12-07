@@ -185,6 +185,11 @@ impl<F: FnMut(&LogRecord) + Send> LogSink for FnSink<F> {
     }
 }
 
+/// Whether a host function is a builtin the compiler turns into ops (logging or `math`/`rand`): no host binds it.
+pub fn is_builtin(host_name: &str) -> bool {
+    builtin_kind(host_name).is_some() || crate::stdlib::builtin(host_name).is_some()
+}
+
 /// The names the compiler turns into `LogGate`/`Log`, and the kind byte of each.
 pub fn builtin_kind(host_name: &str) -> Option<u8> {
     Some(match host_name {

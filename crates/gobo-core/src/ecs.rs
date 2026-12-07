@@ -32,6 +32,8 @@ pub const OP_INSERT: i64 = 3;
 pub const OP_REMOVE: i64 = 4;
 /// `set_res(R { .. })`
 pub const OP_SET_RES: i64 = 5;
+/// `spawn(.., Ship)` / `insert(e, Ship)`: attach a behaviour with its default exports (after the stage).
+pub const OP_ATTACH: i64 = 6;
 pub const OP_SHIFT: u32 = 20;
 
 /// `removed<C>()` calls the fetch function with `REMOVED_BASE + id`, to tell it from a query.
@@ -41,6 +43,8 @@ pub const REMOVED_BASE: i64 = 1 << 20;
 pub const GET_BASE: i64 = 2 << 20;
 pub const HAS_BASE: i64 = 3 << 20;
 pub const RES_BASE: i64 = 4 << 20;
+/// `spawn(..)` calls the fetch function with this: it returns the new entity.
+pub const SPAWN_BASE: i64 = 5 << 20;
 
 /// Attributes the pass consumes (the checker never sees them).
 const ROLE_ATTRS: [&str; 4] = ["component", "event", "message", "resource"];
@@ -853,6 +857,16 @@ struct Pass {
     /// The `cmd_*` host functions already declared.
     cmds: HashSet<String>,
     n_access: u32,
+    /// Names of the script's behaviours in declaration order (the index `OP_ATTACH` carries).
+    behaviours: Vec<String>,
+    /// Names of the program's own functions: `spawn`, `send`, ... are commands unless one shadows them.
+    user_fns: HashSet<String>,
+    /// The operations used with a value that is not a literal (`set_res(g)`): each gets a method
+    /// `$set_res`, `$send`, `$insert` or `$trigger` on every type that can take it.
+    dyn_ops: Vec<i64>,
+    n_spawn: u32,
+    /// Components with no fields (markers): `get<C>()` cannot carry a row of zero words, so it tests `has`.
+    markers: HashSet<String>,
 }
 
 /// The result of [`desugar`].
@@ -882,6 +896,11 @@ pub fn desugar(module: Module, skip: usize) -> Desugared {
         in_system: false,
         cmds: HashSet::new(),
         n_access: 0,
+        behaviours: Vec::new(),
+        user_fns: HashSet::new(),
+        dyn_ops: Vec::new(),
+        n_spawn: 0,
+        markers: HashSet::new(),
     };
     for it in &module.items {
         match it {
@@ -900,6 +919,18 @@ pub fn desugar(module: Module, skip: usize) -> Desugared {
             _ => {}
         }
     }
+    for it in module.items.iter().skip(skip) {
+        match it {
+            Item::Behaviour(d) => p.behaviours.push(d.name.name.clone()),
+            Item::Fn(f) => {
+                p.user_fns.insert(f.name.name.clone());
+            }
+            Item::System(f) => {
+                p.user_fns.insert(f.name.name.clone());
+            }
+            _ => {}
+        }
+    }
     // 1. the names of the ECS types
     for it in module.items.iter().skip(skip) {
         match it {
@@ -911,6 +942,9 @@ pub fn desugar(module: Module, skip: usize) -> Desugared {
                 };
                 match d.kind {
                     EcsKind::Component => {
+                        if d.decl.fields.is_empty() {
+                            p.markers.insert(ti.name.clone());
+                        }
                         p.components.insert(ti.name.clone());
                         p.info.components.push(ti);
                     }
@@ -935,6 +969,9 @@ pub fn desugar(module: Module, skip: usize) -> Desugared {
                     };
                     match a.name.name.as_str() {
                         "component" => {
+                            if s.fields.is_empty() {
+                                p.markers.insert(ti.name.clone());
+                            }
                             p.components.insert(ti.name.clone());
                             p.info.components.push(ti);
                         }
@@ -992,6 +1029,7 @@ pub fn desugar(module: Module, skip: usize) -> Desugared {
             other => out.push(other),
         }
     }
+    p.dynamic_impls(&mut out);
     let n_host = p.host_items.len();
     out.append(&mut p.extra_structs);
     let mut module = Module { items: out };
@@ -1710,6 +1748,7 @@ impl Pass {
             AccessOp::Get => (&self.info.components, GET_BASE, "component"),
             AccessOp::Has => (&self.info.components, HAS_BASE, "component"),
             AccessOp::Res => (&self.info.resources, RES_BASE, "resource"),
+            AccessOp::Remove => (&self.info.components, 0, "component"),
         };
         let Some(idx) = table.iter().position(|t| t.name == tname) else {
             let help = match op {
@@ -1719,11 +1758,35 @@ impl Pass {
             self.not_a_component(&tname, ty.span, &format!("`{tname}` is not a {what}"), help);
             return;
         };
+        if op == AccessOp::Remove {
+            // `e.remove<C>()` is `remove(e, C)`
+            let target = base.map_or_else(|| path("self", span), |b| *b);
+            e.kind = ExprKind::Call {
+                callee: Box::new(path("remove", span)),
+                args: vec![
+                    Arg {
+                        var: false,
+                        expr: target,
+                    },
+                    Arg {
+                        var: false,
+                        expr: path(&tname, span),
+                    },
+                ],
+            };
+            self.command(e);
+            return;
+        }
+        // a marker has no words to carry: `get` of one asks `has` and builds the empty value
+        let marker_get = op == AccessOp::Get && self.markers.contains(&tname);
+        let base_id = if marker_get { HAS_BASE } else { base_id };
         let id = int(base_id + idx as i64, span);
         let (fname, ret) = match op {
+            AccessOp::Get if marker_get => (format!("has_{tname}"), list_of(named("Entity", span))),
             AccessOp::Get => (format!("get_{tname}"), list_of(named(&tname, span))),
             AccessOp::Has => (format!("has_{tname}"), list_of(named("Entity", span))),
             AccessOp::Res => (format!("res_{tname}"), list_of(named(&tname, span))),
+            AccessOp::Remove => unreachable!(),
         };
         if self.cmds.insert(fname.clone()) {
             let mut params = vec![param("id", named("int", span), span)];
@@ -1762,6 +1825,7 @@ impl Pass {
         };
         *e = match op {
             AccessOp::Res => index0(call),
+            AccessOp::Remove => unreachable!(),
             AccessOp::Has => Expr {
                 kind: ExprKind::Binary(BinOp::Gt, Box::new(len(call)), Box::new(int(0, span))),
                 span,
@@ -1778,7 +1842,17 @@ impl Pass {
                         callee: Box::new(path("Some", span)),
                         args: vec![Arg {
                             var: false,
-                            expr: index0(path(&g, span)),
+                            expr: if marker_get {
+                                Expr {
+                                    kind: ExprKind::StructLit {
+                                        name: ident(&tname, span),
+                                        fields: vec![],
+                                    },
+                                    span,
+                                }
+                            } else {
+                                index0(path(&g, span))
+                            },
                         }],
                     },
                     span,
@@ -1843,9 +1917,15 @@ impl Pass {
     }
 
     /// `trigger(e, Ev { .. })`, `e.trigger(Ev { .. })`, `send(Msg { .. })`, `insert(e, C { .. })`
-    /// and `remove(e, C)`: calls on a typed literal become one host call per type (`cmd_*`),
-    /// carrying the operation and the type's index in its first argument.
+    /// (also `e.insert(C { .. })`), `remove(e, C)`, `set_res(R { .. })` and `spawn(C { .. }, ..)`:
+    /// calls on a typed literal become one host call per type (`cmd_*`), carrying the operation
+    /// and the type's index in its first argument. The same calls with a value that is not a
+    /// literal (`set_res(r)`, `send(m)`, `insert(e, c)`) become a method call on the value
+    /// (`r.$set_res()`), which the checker resolves by the value's type.
     fn command(&mut self, e: &mut Expr) {
+        if self.spawn_call(e) || self.dynamic_command(e) {
+            return;
+        }
         let span = e.span;
         let ExprKind::Call { callee, args } = &mut e.kind else {
             return;
@@ -1856,6 +1936,7 @@ impl Pass {
             ExprKind::Path(p) => Some(p.clone()),
             _ => None,
         };
+        let shadowed = |n: &str, this: &Pass| this.user_fns.contains(n);
         let (op, target, payload, ty): (i64, Option<Expr>, Option<Expr>, String) =
             match (&callee.kind, args.len()) {
                 (ExprKind::Path(f), 2) if f == "trigger" => {
@@ -1886,7 +1967,7 @@ impl Pass {
                     }
                     _ => return,
                 },
-                (ExprKind::Path(f), 2) if f == "insert" => {
+                (ExprKind::Path(f), 2) if f == "insert" && !shadowed("insert", self) => {
                     match args.get(1).and_then(|a| lit_name(&a.expr)) {
                         Some(n) if self.components.contains(&n) => (
                             OP_INSERT,
@@ -1894,16 +1975,32 @@ impl Pass {
                             Some(args[1].expr.clone()),
                             n,
                         ),
+                        Some(n)
+                            if self.behaviours.contains(&n)
+                                && matches!(args[1].expr.kind, ExprKind::Path(_)) =>
+                        {
+                            (OP_ATTACH, Some(args[0].expr.clone()), None, n)
+                        }
                         _ => return,
                     }
                 }
+                // `e.insert(C { .. })`: only a literal of a component (a list's `insert` is not ours)
+                (ExprKind::Field(recv, m), 1) if m.name == "insert" => match &args[0].expr.kind {
+                    ExprKind::StructLit { name, .. } if self.components.contains(&name.name) => (
+                        OP_INSERT,
+                        Some((**recv).clone()),
+                        Some(args[0].expr.clone()),
+                        name.name.clone(),
+                    ),
+                    _ => return,
+                },
                 (ExprKind::Path(f), 1) if f == "set_res" => match lit_name(&args[0].expr) {
                     Some(n) if self.info.resources.iter().any(|r| r.name == n) => {
                         (OP_SET_RES, None, Some(args[0].expr.clone()), n)
                     }
                     _ => return,
                 },
-                (ExprKind::Path(f), 2) if f == "remove" => {
+                (ExprKind::Path(f), 2) if f == "remove" && !shadowed("remove", self) => {
                     match args.get(1).and_then(|a| lit_name(&a.expr)) {
                         Some(n) if self.components.contains(&n) => {
                             (OP_REMOVE, Some(args[0].expr.clone()), None, n)
@@ -1913,15 +2010,26 @@ impl Pass {
                 }
                 _ => return,
             };
-        let table = match op {
-            OP_TRIGGER => &self.info.events,
-            OP_SEND => &self.info.messages,
-            OP_SET_RES => &self.info.resources,
-            _ => &self.info.components,
-        };
-        let Some(idx) = table.iter().position(|t| t.name == ty) else {
-            return;
-        };
+        *e = self.cmd_call(op, target, payload, &ty, span);
+    }
+
+    /// The call of the `cmd_*` host function for operation `op` on type `ty` (declared on first use).
+    fn cmd_call(
+        &mut self,
+        op: i64,
+        target: Option<Expr>,
+        payload: Option<Expr>,
+        ty: &str,
+        span: Span,
+    ) -> Expr {
+        let idx = match op {
+            OP_TRIGGER => self.info.events.iter().position(|t| t.name == ty),
+            OP_SEND => self.info.messages.iter().position(|t| t.name == ty),
+            OP_SET_RES => self.info.resources.iter().position(|t| t.name == ty),
+            OP_ATTACH => self.behaviours.iter().position(|n| n == ty),
+            _ => self.info.components.iter().position(|t| t.name == ty),
+        }
+        .unwrap_or(0);
         let code = (op << OP_SHIFT) | idx as i64;
         let fname = format!("cmd_{op}_{ty}");
         if self.cmds.insert(fname.clone()) {
@@ -1929,7 +2037,7 @@ impl Pass {
             if target.is_some() {
                 params.push(param("target", named("Entity", span), span));
             }
-            params.push(param("payload", list_of(named(&ty, span)), span));
+            params.push(param("payload", list_of(named(ty, span)), span));
             self.declare_host(vec![host_fn(&fname, params, None, span)]);
         }
         let mut new_args = vec![Arg {
@@ -1944,21 +2052,218 @@ impl Pass {
         }
         new_args.push(Arg {
             var: false,
-            expr: match payload {
-                Some(p) => Expr {
-                    kind: ExprKind::List(vec![p]),
-                    span,
-                },
-                None => Expr {
-                    kind: ExprKind::List(vec![]),
-                    span,
-                },
+            expr: Expr {
+                kind: ExprKind::List(payload.into_iter().collect()),
+                span,
             },
         });
-        e.kind = ExprKind::Call {
-            callee: Box::new(path(&format!("{QUERY_MODULE}::{fname}"), span)),
-            args: new_args,
+        Expr {
+            kind: ExprKind::Call {
+                callee: Box::new(path(&format!("{QUERY_MODULE}::{fname}"), span)),
+                args: new_args,
+            },
+            span,
+        }
+    }
+
+    /// `set_res(x)`, `send(x)`, `insert(e, x)` and `trigger(e, x)` where `x` is not a literal of a
+    /// type of that role: `x.$set_res()` (and `$send`, `$insert(e)`, `$trigger(e)`), a method every
+    /// type of the role gets ([`Pass::dynamic_impls`]).
+    fn dynamic_command(&mut self, e: &mut Expr) -> bool {
+        let span = e.span;
+        let ExprKind::Call { callee, args } = &e.kind else {
+            return false;
         };
+        let ExprKind::Path(f) = &callee.kind else {
+            return false;
+        };
+        if self.user_fns.contains(f) {
+            return false;
+        }
+        let (op, method, value, target) = match (f.as_str(), args.len()) {
+            ("set_res", 1) => (OP_SET_RES, "$set_res", &args[0].expr, None),
+            ("send", 1) => (OP_SEND, "$send", &args[0].expr, None),
+            ("insert", 2) => (OP_INSERT, "$insert", &args[1].expr, Some(&args[0].expr)),
+            ("trigger", 2) => (OP_TRIGGER, "$trigger", &args[1].expr, Some(&args[0].expr)),
+            _ => return false,
+        };
+        // a Path naming a type of the role is a literal-like use the static path handles; a
+        // struct literal of an unknown type falls through to the method, which says why
+        let role_has = |n: &str, this: &Pass| match op {
+            OP_SET_RES => this.info.resources.iter().any(|r| r.name == n),
+            OP_SEND => this.messages.contains(n),
+            OP_INSERT => this.components.contains(n) || this.behaviours.iter().any(|b| b == n),
+            _ => this.events.contains(n),
+        };
+        match &value.kind {
+            ExprKind::StructLit { name, .. } if role_has(&name.name, self) => return false,
+            ExprKind::Path(n) if role_has(n, self) => return false,
+            _ => {}
+        }
+        // the collection forms (`insert(list, ..)` is not a thing, but `trigger`/`send`/`set_res`
+        // user-visible names are only commands when the value is a script value)
+        if !self.dyn_ops.contains(&op) {
+            self.dyn_ops.push(op);
+        }
+        let mut margs = Vec::new();
+        if let Some(t) = target {
+            margs.push(Arg {
+                var: false,
+                expr: t.clone(),
+            });
+        }
+        let recv = value.clone();
+        e.kind = ExprKind::Call {
+            callee: Box::new(field(recv, method, span)),
+            args: margs,
+        };
+        true
+    }
+
+    /// The methods [`Pass::dynamic_command`] calls: `impl R { fn $set_res(self) { cmd(.., [self]) } }`
+    /// for every type of the role.
+    fn dynamic_impls(&mut self, out: &mut Vec<Item>) {
+        let span = Span::new(0, 0);
+        for op in std::mem::take(&mut self.dyn_ops) {
+            let (names, method): (Vec<String>, &str) = match op {
+                OP_SET_RES => (
+                    self.info.resources.iter().map(|t| t.name.clone()).collect(),
+                    "$set_res",
+                ),
+                OP_SEND => (
+                    self.info.messages.iter().map(|t| t.name.clone()).collect(),
+                    "$send",
+                ),
+                OP_INSERT => (
+                    self.info
+                        .components
+                        .iter()
+                        .map(|t| t.name.clone())
+                        .collect(),
+                    "$insert",
+                ),
+                _ => (
+                    self.info.events.iter().map(|t| t.name.clone()).collect(),
+                    "$trigger",
+                ),
+            };
+            let with_target = matches!(op, OP_INSERT | OP_TRIGGER);
+            for name in names {
+                let mut params = vec![Param {
+                    var: false,
+                    name: ident("self", span),
+                    ty: TypeExpr {
+                        kind: TypeKind::Infer,
+                        span,
+                    },
+                }];
+                if with_target {
+                    params.push(param("target", named("Entity", span), span));
+                }
+                let call = self.cmd_call(
+                    op,
+                    with_target.then(|| path("target", span)),
+                    Some(path("self", span)),
+                    &name,
+                    span,
+                );
+                out.push(Item::Impl(ImplDecl {
+                    trait_name: None,
+                    ty: named(&name, span),
+                    methods: vec![FnDecl {
+                        name: ident(method, span),
+                        generics: vec![],
+                        has_body: true,
+                        params,
+                        ret: None,
+                        body: Block {
+                            stmts: vec![Stmt::Expr(call)],
+                            tail: None,
+                            span,
+                        },
+                        span,
+                        attrs: vec![],
+                        doc: String::new(),
+                        coro: false,
+                    }],
+                    span,
+                }));
+            }
+        }
+    }
+
+    /// `spawn(A { .. }, B { .. }, Ship)` is `{ let $sp = <a new entity>; insert($sp, A { .. }); ..; $sp }`.
+    fn spawn_call(&mut self, e: &mut Expr) -> bool {
+        let span = e.span;
+        let ExprKind::Call { callee, args } = &e.kind else {
+            return false;
+        };
+        if !matches!(&callee.kind, ExprKind::Path(f) if f == "spawn")
+            || self.user_fns.contains("spawn")
+        {
+            return false;
+        }
+        let args: Vec<Expr> = args.iter().map(|a| a.expr.clone()).collect();
+        self.n_spawn += 1;
+        let var = format!("$sp{}", self.n_spawn);
+        if self.cmds.insert("spawn_new".to_string()) {
+            self.declare_host(vec![host_fn(
+                "spawn_new",
+                vec![param("id", named("int", span), span)],
+                Some(list_of(named("Entity", span))),
+                span,
+            )]);
+        }
+        let new = Expr {
+            kind: ExprKind::Index(
+                Box::new(Expr {
+                    kind: ExprKind::Call {
+                        callee: Box::new(path(&format!("{QUERY_MODULE}::spawn_new"), span)),
+                        args: vec![Arg {
+                            var: false,
+                            expr: int(SPAWN_BASE, span),
+                        }],
+                    },
+                    span,
+                }),
+                Box::new(int(0, span)),
+            ),
+            span,
+        };
+        let mut stmts = vec![Stmt::Let(LetStmt {
+            mutable: false,
+            name: ident(&var, span),
+            ty: None,
+            init: new,
+            span,
+        })];
+        for a in args {
+            let aspan = a.span;
+            let mut call = Expr {
+                kind: ExprKind::Call {
+                    callee: Box::new(path("insert", aspan)),
+                    args: vec![
+                        Arg {
+                            var: false,
+                            expr: path(&var, aspan),
+                        },
+                        Arg {
+                            var: false,
+                            expr: a,
+                        },
+                    ],
+                },
+                span: aspan,
+            };
+            self.command(&mut call);
+            stmts.push(Stmt::Expr(call));
+        }
+        e.kind = ExprKind::Block(Block {
+            stmts,
+            tail: Some(Box::new(path(&var, span))),
+            span,
+        });
+        true
     }
 
     fn declare_host(&mut self, items: Vec<Item>) {

@@ -291,6 +291,19 @@ unsafe fn run_at<const DEBUG: bool>(
                     vm.emit_log(b_of(ins) as u8, *r_base.add(rb + a_of(ins)), f, pc);
                     pc = pc.add(1);
                 }
+                Op::RandF => {
+                    *p.add(a_of(ins)) = vm.rng.float().to_bits();
+                    pc = pc.add(1);
+                }
+                Op::RandI => {
+                    let (lo, hi) = (*p.add(b_of(ins)) as i64, *p.add(c_of(ins)) as i64);
+                    *p.add(a_of(ins)) = vm.rng.int(lo, hi) as u64;
+                    pc = pc.add(1);
+                }
+                Op::RandSeed => {
+                    vm.rng = crate::stdlib::Rng::new(*p.add(a_of(ins)));
+                    pc = pc.add(1);
+                }
                 Op::Panic => {
                     let s = *r_base.add(rb + a_of(ins));
                     vm.host_error = super::obj::str_text(s);

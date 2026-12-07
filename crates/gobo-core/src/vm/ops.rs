@@ -116,6 +116,9 @@ simple! {
     s_abs_f => |p, ins| { wf(p, a_of(ins), rf(p, b_of(ins)).abs()); Ok(()) };
     s_min_f => |p, ins| { wf(p, a_of(ins), rf(p, b_of(ins)).min(rf(p, c_of(ins)))); Ok(()) };
     s_max_f => |p, ins| { wf(p, a_of(ins), rf(p, b_of(ins)).max(rf(p, c_of(ins)))); Ok(()) };
+    s_math_f => |p, ins| { wf(p, a_of(ins), crate::stdlib::unary_fn(c_of(ins) as u8, rf(p, b_of(ins)))); Ok(()) };
+    s_pow_f => |p, ins| { wf(p, a_of(ins), rf(p, b_of(ins)).powf(rf(p, c_of(ins)))); Ok(()) };
+    s_atan2_f => |p, ins| { wf(p, a_of(ins), rf(p, b_of(ins)).atan2(rf(p, c_of(ins)))); Ok(()) };
     s_i2f => |p, ins| { wf(p, a_of(ins), ri(p, b_of(ins)) as f64); Ok(()) };
     s_f2i => |p, ins| {
         let x = rf(p, b_of(ins));
@@ -210,6 +213,9 @@ macro_rules! simple_op_list {
             AbsF s_abs_f h_abs_f;
             MinF s_min_f h_min_f;
             MaxF s_max_f h_max_f;
+            MathF s_math_f h_math_f;
+            PowF s_pow_f h_pow_f;
+            Atan2F s_atan2_f h_atan2_f;
             I2F s_i2f h_i2f;
             F2I s_f2i h_f2i;
             EqI s_eq_i h_eq_i;

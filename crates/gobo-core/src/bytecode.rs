@@ -67,6 +67,8 @@ ops! {
     // logging: `LogGate a sbx` jumps `sbx` when level `a` is below the VM's minimum; `Log a b` hands
     // the string in rc register `a` to the sink as kind `b` (a level, or `log::KIND_PRINT`)
     LogGate, Log,
+    // std (L4e): `MathF a b c` (c: function of `stdlib::UNARY`), `PowF`, `Atan2F`; `RandF a`, `RandI a b c` (lo..=hi), `RandSeed a`
+    MathF, PowF, Atan2F, RandF, RandI, RandSeed,
 }
 
 /// What a `Suspend` waits for (its `c` operand).

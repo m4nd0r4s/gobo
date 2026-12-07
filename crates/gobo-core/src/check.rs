@@ -166,6 +166,7 @@ fn check_impl<'a>(
         extra_fns: Vec::new(),
         closure_count: 0,
         depth: 0,
+        n_update: 0,
         loops: Vec::new(),
     };
     let fns = cx.run(module);
@@ -266,6 +267,8 @@ struct Checker<'h> {
     closure_count: u32,
     /// Nesting depth of the walk (it moves to a fresh stack segment every few levels).
     depth: u32,
+    /// Counter of the temporaries `Foo { x: 1, ..base }` introduces.
+    n_update: u32,
     /// The loops being checked, innermost last: whether a `break` was seen in it.
     loops: Vec<bool>,
 }
@@ -670,7 +673,7 @@ impl Checker<'_> {
             // the `log` module is reached as `log::info` (or by `use log::info`), never by a bare
             // `info`: `warn` and `error` are the prelude's, and `debug` or `trace` are names a script
             // is free to use
-            if module != "log" || crate::log::builtin_kind(&qualified).is_none() {
+            if !crate::log::is_builtin(&qualified) || module.is_empty() {
                 self.host_bare
                     .entry(f.name.name.clone())
                     .or_default()
@@ -2318,6 +2321,11 @@ impl Checker<'_> {
             }
             ExprKind::Float(v) => hx(Ty::Float, HKind::Float(*v), span),
             ExprKind::Bool(v) => hx(Ty::Bool, HKind::Bool(*v), span),
+            ExprKind::Path(name) if crate::stdlib::constant(name).is_some() => hx(
+                Ty::Float,
+                HKind::Float(crate::stdlib::constant(name).unwrap_or(0.0)),
+                span,
+            ),
             ExprKind::Path(name) if name.contains("::") => match self.path_value(name, span) {
                 Some(h) => h,
                 None => {
@@ -3508,6 +3516,61 @@ impl Checker<'_> {
             return hx(Ty::Error, HKind::Error, span);
         };
         let info = self.structs[sid as usize].clone();
+        // update syntax: `Foo { x: 1.0, ..base }` is `{ let $u = base; Foo { x: 1.0, y: $u.y, .. } }`
+        if let Some(bi) = fields.iter().position(|(n, _)| n.name == "..") {
+            self.n_update += 1;
+            let tmp = format!("$u{}", self.n_update);
+            let id = |n: &str| ast::Ident {
+                name: n.to_string(),
+                span,
+            };
+            let mut nf: Vec<(ast::Ident, ast::Expr)> = fields
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| *i != bi)
+                .map(|(_, f)| f.clone())
+                .collect();
+            for f in &info.fields {
+                if !nf.iter().any(|(n, _)| n.name == f.name) {
+                    let recv = ast::Expr {
+                        kind: ast::ExprKind::Path(tmp.clone()),
+                        span: fields[bi].1.span,
+                    };
+                    nf.push((
+                        id(&f.name),
+                        ast::Expr {
+                            kind: ast::ExprKind::Field(Box::new(recv), id(&f.name)),
+                            span: fields[bi].1.span,
+                        },
+                    ));
+                }
+            }
+            let lit = ast::Expr {
+                kind: ast::ExprKind::StructLit {
+                    name: name.clone(),
+                    fields: nf,
+                },
+                span,
+            };
+            let block = ast::Block {
+                stmts: vec![ast::Stmt::Let(ast::LetStmt {
+                    mutable: false,
+                    name: id(&tmp),
+                    ty: None,
+                    init: fields[bi].1.clone(),
+                    span,
+                })],
+                tail: Some(Box::new(lit)),
+                span,
+            };
+            return self.expr(
+                &ast::Expr {
+                    kind: ast::ExprKind::Block(block),
+                    span,
+                },
+                None,
+            );
+        }
         let mut vals: Vec<Option<HExpr>> = vec![None; info.fields.len()];
         for (fname, fval) in fields {
             match info.fields.iter().position(|f| f.name == fname.name) {
@@ -4003,6 +4066,35 @@ impl Checker<'_> {
         hx(ret, HKind::Call(Callee::Intrinsic(which), hargs), span)
     }
 
+    /// `set_res(x)`, `send(x)`, `insert(e, x)` and `trigger(e, x)` of a value of the wrong type
+    /// reach the checker as `x.$set_res()` (see the ECS pass): say what the call wanted.
+    fn command_value_error(&mut self, b: &HExpr, m: &ast::Ident) -> Option<Diagnostic> {
+        let (call, role, how) = match m.name.as_str() {
+            "$set_res" => (
+                "set_res",
+                "resource",
+                "declare it with `resource Name { .. }`",
+            ),
+            "$send" => ("send", "message", "declare it with `message Name { .. }`"),
+            "$insert" => (
+                "insert",
+                "component",
+                "declare it with `component`, or have the host declare it with `@component`",
+            ),
+            "$trigger" => ("trigger", "event", "declare it with `event Name { .. }`"),
+            _ => return None,
+        };
+        let n = self.ty_name(b.ty);
+        Some(
+            Diagnostic::error(
+                "E0222",
+                format!("`{call}` takes a value of a `{role}` type, not `{n}`"),
+                m.span,
+            )
+            .with_help(how.to_string()),
+        )
+    }
+
     fn method(
         &mut self,
         base: &ast::Expr,
@@ -4012,6 +4104,24 @@ impl Checker<'_> {
         span: Span,
     ) -> HExpr {
         let b = self.expr(base, None);
+        // `e.despawn()` and `e.is_alive()`: the host's `entity` functions as methods of an Entity
+        if b.ty == Ty::Entity
+            && args.is_empty()
+            && matches!(m.name.as_str(), "despawn" | "is_alive")
+            && self.find_host(&format!("entity::{}", m.name)).is_some()
+        {
+            let arg = ast::Arg {
+                var: false,
+                expr: base.clone(),
+            };
+            return self.call_named(
+                &format!("entity::{}", m.name),
+                m.span,
+                std::slice::from_ref(&arg),
+                None,
+                span,
+            );
+        }
         if let Ty::Enum(en) = b.ty
             && self.tab.enums[en as usize].result.is_some()
         {
@@ -4045,6 +4155,10 @@ impl Checker<'_> {
         {
             let f = self.field(b, m, span);
             return self.call_value(f, args, span);
+        }
+        if !known && let Some(d) = self.command_value_error(&b, m) {
+            self.err(d);
+            return hx(Ty::Error, HKind::Error, span);
         }
         if !known {
             let n = self.ty_name(b.ty);
