@@ -16,6 +16,76 @@ use gobo_syntax::green::Node;
 use gobo_syntax::{Parsed, Span, SyntaxKind as K};
 use std::collections::{BTreeSet, HashMap};
 
+/// What `@schedule(X) @after(a, b) @before(c)` said, to become `@system(X, after: [a, b], before: [c])`.
+#[derive(Default)]
+struct Folded {
+    schedule: Option<String>,
+    after: Vec<String>,
+    before: Vec<String>,
+}
+
+impl Folded {
+    fn parts(&self) -> Vec<String> {
+        let mut v = Vec::new();
+        if let Some(s) = &self.schedule {
+            v.push(s.clone());
+        }
+        if !self.after.is_empty() {
+            v.push(format!("after: [{}]", self.after.join(", ")));
+        }
+        if !self.before.is_empty() {
+            v.push(format!("before: [{}]", self.before.join(", ")));
+        }
+        v
+    }
+}
+
+/// The inside of the parentheses of an attribute.
+fn attr_inner<'a>(a: Node<'_>, src: &'a str) -> Option<&'a str> {
+    let al = a.child_node(K::ArgList)?;
+    let sp = al.content_span();
+    let t = &src[sp.start as usize..sp.end as usize];
+    Some(t.trim().strip_prefix('(')?.strip_suffix(')')?.trim())
+}
+
+/// Collects (and deletes) the old `@schedule`, `@after` and `@before` attributes of an item.
+fn fold(n: Node<'_>, src: &str, edits: &mut Vec<(Span, String)>) -> Folded {
+    let mut f = Folded::default();
+    for a in n.child_nodes().filter(|c| c.kind() == K::Attr) {
+        let Some(name) = a.child_tokens().find(|t| t.kind() == K::Ident) else {
+            continue;
+        };
+        let list = |a: Node<'_>| -> Vec<String> {
+            attr_inner(a, src)
+                .unwrap_or("")
+                .split(',')
+                .map(|x| x.trim().to_string())
+                .filter(|x| !x.is_empty())
+                .collect()
+        };
+        match name.text() {
+            "schedule" => f.schedule = list(a).into_iter().next(),
+            "after" => f.after.extend(list(a)),
+            "before" => f.before.extend(list(a)),
+            _ => continue,
+        }
+        let cs = a.content_span();
+        let bytes = src.as_bytes();
+        let line_start = src[..cs.start as usize].rfind('\n').map_or(0, |i| i + 1);
+        let alone = src[line_start..cs.start as usize].trim().is_empty();
+        let mut end = cs.end as usize;
+        while end < bytes.len() && (bytes[end] == b' ' || bytes[end] == b'\t') {
+            end += 1;
+        }
+        if alone && end < bytes.len() && bytes[end] == b'\n' {
+            end += 1;
+        }
+        let start = if alone { line_start } else { cs.start as usize };
+        edits.push((Span::new(start as u32, end as u32), String::new()));
+    }
+    f
+}
+
 /// The edits (against `src`) that bring a parsed L4e or L4f file to the L4f syntax.
 pub fn l4f_edits(parsed: &Parsed, src: &str) -> Vec<(Span, String)> {
     let sc = hostgate::scan(parsed);
@@ -38,6 +108,44 @@ pub fn l4f_edits(parsed: &Parsed, src: &str) -> Vec<(Span, String)> {
     for n in parsed.tree.root().child_nodes() {
         let toks: Vec<Node<'_>> = n.child_tokens().filter(|t| !t.kind().is_trivia()).collect();
         match n.kind() {
+            K::FnDef | K::StructDef => {
+                // L4f-early files: `@schedule(X) @after(y) @system fn`, `@after(m) @behaviour struct`
+                let main = if n.kind() == K::FnDef {
+                    "system"
+                } else {
+                    "behaviour"
+                };
+                let main_attr = n.child_nodes().find(|a| {
+                    a.kind() == K::Attr
+                        && a.child_tokens()
+                            .find(|t| t.kind() == K::Ident)
+                            .is_some_and(|t| t.text() == main)
+                });
+                if let Some(ma) = main_attr {
+                    let mut local = Vec::new();
+                    let f = fold(n, src, &mut local);
+                    let parts = f.parts();
+                    if !parts.is_empty() {
+                        edits.extend(local);
+                        let inner = attr_inner(ma, src).unwrap_or("").to_string();
+                        let mut all = Vec::new();
+                        if main == "system" {
+                            // the folded schedule goes first, the rest of the old arguments after it
+                            all.extend(parts);
+                            if !inner.is_empty() {
+                                all.push(inner);
+                            }
+                        } else {
+                            if !inner.is_empty() {
+                                all.push(inner);
+                            }
+                            all.extend(parts);
+                        }
+                        let sp = ma.content_span();
+                        edits.push((sp, format!("@{main}({})", all.join(", "))));
+                    }
+                }
+            }
             K::EcsTypeDef => {
                 if let Some(kw) = toks.first() {
                     let name: &'static str = match kw.text() {
@@ -54,7 +162,13 @@ pub fn l4f_edits(parsed: &Parsed, src: &str) -> Vec<(Span, String)> {
             }
             K::SystemDef => {
                 if let Some(kw) = toks.first() {
-                    edits.push((kw.span(), "@system fn".into()));
+                    let parts = fold(n, src, &mut edits).parts();
+                    let attr = if parts.is_empty() {
+                        "@system".to_string()
+                    } else {
+                        format!("@system({})", parts.join(", "))
+                    };
+                    edits.push((kw.span(), format!("{attr} fn")));
                     if !sc.visible(&hostmod::ECS, "system") {
                         need.entry("ecs").or_default().insert("system");
                     }
@@ -75,10 +189,16 @@ pub fn l4f_edits(parsed: &Parsed, src: &str) -> Vec<(Span, String)> {
                         edits.push((Span::new(name.span().end, end), String::new()));
                     }
                 }
-                let attr = if reqs.is_empty() {
+                let mut parts = Vec::new();
+                if !reqs.is_empty() {
+                    parts.push(format!("requires: [{}]", reqs.join(", ")));
+                }
+                let folded = fold(n, src, &mut edits);
+                parts.extend(folded.parts().into_iter().filter(|p| p != "Update"));
+                let attr = if parts.is_empty() {
                     "@behaviour".to_string()
                 } else {
-                    format!("@behaviour(requires: [{}])", reqs.join(", "))
+                    format!("@behaviour({})", parts.join(", "))
                 };
                 edits.push((kw.span(), format!("{attr}\nstruct")));
                 if !sc.visible(&hostmod::ECS, "behaviour") {

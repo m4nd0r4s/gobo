@@ -9,7 +9,7 @@
 //! use time::wait
 //!
 //! @component struct Bullet { vy: float = 14.0 }
-//! @system @schedule(Update)
+//! @system(Update)
 //! fn move_bullets(dt: float) { for (b, var t) in query<Bullet, mut Transform>() { .. } }
 //! ```
 //!
@@ -57,7 +57,7 @@ pub struct HostAttr {
     /// `@behaviour(requires: A, B)`, as shown by hover and completion.
     pub usage: &'static str,
     pub doc: &'static str,
-    /// Valid only next to this attribute of the same module (`@schedule` needs `@system`).
+    /// Valid only next to this attribute of the same module (`@editor` needs `@on`).
     /// Importing the parent is enough: companions need no import of their own.
     pub companion_of: Option<&'static str>,
 }
@@ -218,35 +218,14 @@ pub const ECS: HostModule = HostModule {
         a(
             "system",
             Target::Fn,
-            "@system @schedule(Update) @after(other) fn name(dt: float)",
-            "A system: runs every frame in its schedule; its access set is computed from its queries and `res` calls.",
+            "@system(Update, after: [other], before: [another]) fn name(dt: float)",
+            "A system: runs every frame in its schedule (positional: First, PreUpdate, Update, PostUpdate, FixedUpdate or Last; default Update); `after` and `before` list the systems it is ordered against (paths allowed: `bullets::move_bullets`). Its access set is computed from its queries and `res` calls.",
             None,
-        ),
-        a(
-            "schedule",
-            Target::Fn,
-            "@schedule(First | PreUpdate | Update | PostUpdate | FixedUpdate | Last)",
-            "The schedule a system runs in.",
-            Some("system"),
-        ),
-        a(
-            "before",
-            Target::Fn,
-            "@before(other_system)",
-            "Run before another system.",
-            Some("system"),
-        ),
-        a(
-            "after",
-            Target::Fn,
-            "@after(other_system)",
-            "Run after another system.",
-            Some("system"),
         ),
         a(
             "behaviour",
             Target::Struct,
-            "@behaviour(requires: [Transform]) struct Name { export x: T = v, state: T }",
+            "@behaviour(requires: [Transform], after: [Mover]) struct Name { export x: T = v, state: T }",
             "A behaviour: the struct is the state of one instance per entity (exports show in Details); its hooks are the `@on` methods of `impl Name`. The host attaches it to entities.",
             None,
         ),

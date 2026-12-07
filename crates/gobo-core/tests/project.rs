@@ -168,8 +168,8 @@ use bullets::{Bullet, Hit, Score}
 use math::lerp2
 use ecs::{query, removed, res, system, behaviour, on}
 
-@schedule(Update) @after(bullets_move)
-@system fn bullets_move(dt: float) {
+
+@system(Update, after: [bullets_move]) fn bullets_move(dt: float) {
     for (var b, var t) in query<mut Bullet, mut Transform>() {
         t.translation = Vec3(t.translation.x + b.vx * dt, 0.0, 0.0)
         b.vx = lerp2(b.vx, bullets::speed())
@@ -188,8 +188,8 @@ impl Shooter {
     @on(event) fn event(var self, e: Hit) { rate = e.damage }
 }
 
-@schedule(Update) @after(bullets_move)
-@system fn count() {
+
+@system(Update, after: [bullets_move]) fn count() {
     for e in removed<Bullet>() { let gone = e }
 }
 "#;

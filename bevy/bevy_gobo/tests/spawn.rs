@@ -64,8 +64,7 @@ use ecs::{query, res, set_res, spawn, component, resource, system}
 @component struct Bullet { vy: float = 1.0, hostile: bool = false }
 @resource struct Wave { n: int = 0, last: Entity? = none }
 
-@schedule(Update)
-@system fn fire() {
+@system(Update) fn fire() {
     let w = res<Wave>()
     if w.n < 3 {
         let e = spawn(Bullet { vy: 14.0 }, Transform { translation: Vec3(1.0, 1.0, 0.0) }, Hp { cur: 5.0, max: 9.0 })
@@ -73,8 +72,8 @@ use ecs::{query, res, set_res, spawn, component, resource, system}
     }
 }
 
-@schedule(Update) @after(fire)
-@system fn fly(dt: float) {
+
+@system(Update, after: [fire]) fn fly(dt: float) {
     for (e, var b, var t) in query<Entity, mut Bullet, mut Transform>() {
         t.translation.y += b.vy * dt
         if t.translation.y > 1.5 { e.despawn() }
@@ -116,8 +115,7 @@ fn despawn_waits_for_the_end_of_the_stage() {
         r#"use log
 use ecs::{query, component, system}
 @component struct Mark { n: int = 0 }
-@schedule(Update)
-@system fn a() {
+@system(Update) fn a() {
     for (e, var m) in query<Entity, mut Mark>() {
         m.n += 1
         e.despawn()
@@ -144,8 +142,7 @@ fn insert_remove_and_optional_get() {
         r#"use log
 use ecs::{query, component, system}
 @component struct Tag { }
-@schedule(Update)
-@system fn t() {
+@system(Update) fn t() {
     for (e, hp) in query<Entity, Hp>() {
         e.insert(Tag {})
         if let Some(h) = e.get<Hp>() { log::info("hp {h.cur}") }
@@ -172,8 +169,7 @@ use ecs::{res, set_res, resource, system}
 @resource struct Game { score: int = 0, lives: int = 3, speed: float = 1.0 }
 fn bumped(g: Game, by: int) -> Game { Game { score: g.score + by, ..g } }
 
-@schedule(Update)
-@system fn s() {
+@system(Update) fn s() {
     var g = res<Game>()
     g.lives -= 1
     set_res(g)
@@ -196,7 +192,7 @@ fn bumped(g: Game, by: int) -> Game { Game { score: g.score + by, ..g } }
 fn a_wrong_value_for_set_res_says_what_it_wanted() {
     let mut app = app();
     let r = app.world_mut().gobo_load(
-        "use ecs::{set_res, resource, system}\n\n@resource struct G { n: int = 0 }\nstruct P { x: float }\n@schedule(Update)\n@system fn s() {\n    let p = P { x: 1.0 }\n    set_res(p)\n}\n",
+        "use ecs::{set_res, resource, system}\n\n@resource struct G { n: int = 0 }\nstruct P { x: float }\n@system(Update) fn s() {\n    let p = P { x: 1.0 }\n    set_res(p)\n}\n",
     );
     let why = r.rejected.expect("must be rejected");
     assert!(

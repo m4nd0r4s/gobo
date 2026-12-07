@@ -12,7 +12,7 @@ fn codes(src: &str) -> Vec<String> {
     }
 }
 
-const OLD: &str = "// a door\ncomponent Hp { cur: float = 1.0 }\n\nbehaviour Door requires Transform {\n    export speed: float = 2.0\n    var t: float = 0.0\n    // each frame\n    on update(dt: float) { t += dt * speed }\n    coro run() { loop { wait(1.0) } }\n}\n\nsystem heal(dt: float) {\n    for (var h) in query<mut Hp>() { h.cur += dt }\n}\n";
+const OLD: &str = "// a door\ncomponent Hp { cur: float = 1.0 }\n\nbehaviour Door requires Transform {\n    export speed: float = 2.0\n    var t: float = 0.0\n    // each frame\n    on update(dt: float) { t += dt * speed }\n    coro run() { loop { wait(1.0) } }\n}\n\n@schedule(FixedUpdate) @after(other)\nsystem heal(dt: float) {\n    for (var h) in query<mut Hp>() { h.cur += dt }\n}\n";
 
 #[test]
 fn the_old_keywords_are_an_error_with_a_migration_fix() {
@@ -42,6 +42,10 @@ fn migration_is_lossless_and_idempotent() {
         "{new}"
     );
     assert!(new.contains("use time::wait"), "{new}");
+    assert!(
+        new.contains("@system(FixedUpdate, after: [other]) fn heal(dt: float)"),
+        "{new}"
+    );
     assert_eq!(codes(&new), Vec::<String>::new(), "{new}");
     assert_eq!(migrate::migrate_l4f(&new), new);
 }
@@ -74,10 +78,10 @@ fn host_names_need_their_import() {
 
 #[test]
 fn a_glob_import_and_companion_attributes() {
-    let src = "use ecs::*\n@component struct A { x: float = 0.0 }\n@system @schedule(PostUpdate)\nfn s() { for a in query<A>() { } }\n";
+    let src = "use ecs::*\n@component struct A { x: float = 0.0 }\n@system(PostUpdate) \nfn s() { for a in query<A>() { } }\n";
     assert_eq!(codes(src), Vec::<String>::new());
-    // `@schedule` comes with `system`
-    let src = "use ecs::{component, system, query}\n@component struct A { x: float = 0.0 }\n@system @schedule(PostUpdate)\nfn s() { for a in query<A>() { } }\n";
+    // the schedule and the order are arguments of `@system`
+    let src = "use ecs::{component, system, query}\n@component struct A { x: float = 0.0 }\n@system(PostUpdate) \nfn s() { for a in query<A>() { } }\n";
     assert_eq!(codes(src), Vec::<String>::new());
 }
 
@@ -109,4 +113,35 @@ fn a_script_resource_must_be_plain_data() {
     );
     let ok = "use ecs::resource\n@resource struct Score { n: int = 0 }\n";
     assert!(compile_with_interface(ok, IFACE, &[]).is_ok());
+}
+
+#[test]
+fn a_system_is_one_attribute_with_arguments() {
+    let head = "use ecs::{component, system, query}\n@component struct A { x: float = 0.0 }\n";
+    let ok = format!(
+        "{head}@system fn a() {{ for x in query<A>() {{ }} }}\n@system(FixedUpdate, before: [a]) fn b() {{ for x in query<A>() {{ }} }}\n@system(PostUpdate, after: [a, b]) fn c() {{ for x in query<A>() {{ }} }}\n"
+    );
+    assert_eq!(codes(&ok), Vec::<String>::new());
+    // a schedule the host does not have, an unknown argument, a system that does not exist
+    assert!(
+        !codes(&format!(
+            "{head}@system(Sometimes) fn a() {{ for x in query<A>() {{ }} }}\n"
+        ))
+        .is_empty()
+    );
+    let d = compile_with_interface(
+        &format!("{head}@system(Update, wait: 1) fn a() {{ }}\n"),
+        IFACE,
+        &[],
+    )
+    .unwrap_err();
+    assert!(d.iter().any(|d| d.code == "E0262"), "{d:?}");
+    // the old companion attributes are an error with the migration fix
+    let old =
+        format!("{head}@schedule(PostUpdate)\n@system fn a() {{ for x in query<A>() {{ }} }}\n");
+    let d = compile_with_interface(&old, IFACE, &[]).unwrap_err();
+    assert_eq!(d[0].code, "E0260");
+    let fixed = migrate::apply(&old, &d[0].fixes[0].edits);
+    assert!(fixed.contains("@system(PostUpdate) fn a()"), "{fixed}");
+    assert_eq!(codes(&fixed), Vec::<String>::new());
 }

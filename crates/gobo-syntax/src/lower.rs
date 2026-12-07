@@ -12,7 +12,13 @@ pub fn lower(tree: &SyntaxTree, diags: &mut Vec<Diagnostic>, interface: bool) ->
             K::FnDef => {
                 let mut f = cx.fn_decl(n);
                 // `@system fn name(..)` (L4f): the host module `ecs` declares the attribute
-                if !interface && take_attr(&mut f.attrs, "system").is_some() {
+                if !interface && let Some(sys) = take_attr(&mut f.attrs, "system") {
+                    let extra = expand_ecs_args(
+                        &sys,
+                        &["a schedule (positional)", "after: [..]", "before: [..]"],
+                        cx.diags,
+                    );
+                    f.attrs.extend(extra);
                     items.push(Item::System(f));
                 } else {
                     items.push(Item::Fn(f));
@@ -283,6 +289,68 @@ fn take_attr(attrs: &mut Vec<Attr>, name: &str) -> Option<Attr> {
     Some(attrs.remove(i))
 }
 
+/// `@system(Update, after: [a], before: [b])` and `@behaviour(requires: [A], after: [x])` carry
+/// what used to be the attributes `@schedule`, `@after` and `@before`: the lowering produces those
+/// (the ECS pass reads them), and reports arguments the attribute does not have.
+fn expand_ecs_args(a: &Attr, allowed: &[&str], diags: &mut Vec<Diagnostic>) -> Vec<Attr> {
+    let mut out = Vec::new();
+    let mut label: Option<&str> = None;
+    let mut groups: Vec<(&str, Vec<Expr>)> = Vec::new();
+    for (i, e) in a.args.iter().enumerate() {
+        match a.labels.get(i).and_then(|l| l.as_deref()) {
+            Some(l) => {
+                label = Some(l);
+                groups.push((l, vec![e.clone()]));
+            }
+            None => match (label, groups.last_mut()) {
+                (Some(_), Some(g)) => g.1.push(e.clone()),
+                _ => groups.push(("", vec![e.clone()])),
+            },
+        }
+    }
+    let mk = |name: &str, args: Vec<Expr>| Attr {
+        name: Ident {
+            name: name.to_string(),
+            span: a.name.span,
+        },
+        labels: vec![None; args.len()],
+        args,
+        span: a.span,
+        text: a.text.clone(),
+    };
+    for (l, mut args) in groups {
+        // `after: [a, b]` is a list; `after: a` is one name
+        if let [
+            Expr {
+                kind: ExprKind::List(xs),
+                ..
+            },
+        ] = &args[..]
+        {
+            args = xs.clone();
+        }
+        match l {
+            "" if a.name.name == "system" => out.push(mk("schedule", args)),
+            "after" | "before" => out.push(mk(l, args)),
+            "requires" if a.name.name == "behaviour" => {}
+            _ => {
+                let span = args.first().map_or(a.span, |e| e.span);
+                let mut msg = format!("`@{}` has no argument `{l}`", a.name.name);
+                if l.is_empty() {
+                    msg = format!("`@{}` takes only named arguments", a.name.name);
+                }
+                let mut d = Diagnostic::error("E0262", msg, span)
+                    .with_help(format!("the arguments are {}", allowed.join(", ")));
+                if l == "run_if" {
+                    d = d.with_help("`run_if` is not supported yet (bead l4f-followup)");
+                }
+                diags.push(d);
+            }
+        }
+    }
+    out
+}
+
 /// The `Ident`s of the arguments of `@behaviour(requires: A, B)` after the `requires:` label.
 fn requires_of(a: &Attr) -> Vec<Ident> {
     let mut out = Vec::new();
@@ -340,6 +408,12 @@ impl Cx<'_> {
             .find(|a| a.name.name == "behaviour")
             .cloned()
         {
+            let extra = expand_ecs_args(
+                &b,
+                &["requires: [..]", "after: [..]", "before: [..]"],
+                self.diags,
+            );
+            decl.attrs.extend(extra);
             return Item::Behaviour(BehaviourDecl {
                 name: decl.name,
                 requires: requires_of(&b),

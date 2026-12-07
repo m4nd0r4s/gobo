@@ -27,8 +27,8 @@ behaviour Ship requires Transform, Pad {          @behaviour(requires: [Transfor
 system move_bullets(dt: float) { .. }                 @on(message) fn message(var self, m: ShipHit) { .. }
                                                   }
 
-                                                  @schedule(Update) @after(enemy_fire)
-                                                  @system fn move_bullets(dt: float) { .. }
+                                                  @system(Update, after: [enemy_fire])
+                                                  fn move_bullets(dt: float) { .. }
 ```
 
 ## 2. The mechanism, as built
@@ -45,7 +45,11 @@ system move_bullets(dt: float) { .. }                 @on(message) fn message(va
    AST item the old keyword produced, `@system fn` to a system, `@behaviour(requires: [..]) struct` to a behaviour
    whose hooks and helpers are merged in from `impl Name { .. }` (`@on(kind)` methods are hooks, `coro`s and other
    methods are helpers). So the downstream passes (desugar, checker, type table, Details, hot reload) are unchanged.
-   Attribute arguments may be labelled; a field's attributes may follow `export`/`var`.
+   Attribute arguments may be labelled; a field's attributes may follow `export`/`var`. **One attribute with
+   arguments** per declaration (coordinator's rule): `@system(Update, after: [fire], before: [..])` (schedule
+   positional, default `Update`), `@behaviour(requires: [Transform], after: [Mover])`, `@on(update)`; there are no
+   `@schedule`/`@after`/`@before` attributes (they fold into the one attribute, `E0260` + migration fix, `E0262` for an
+   argument the attribute does not have). `run_if:` is rejected for now (follow-up).
 4. **Hook parameters are injected** (`ecs.rs`): `self` is dropped, `e: Entity` and a component listed in `requires` are
    mapped to `self.entity` and `self.<component>`; a component that is not required is `E0225`.
 5. **Resolution**: the existing desugar pass is the "resolution hook": per call site it knows the concrete type list

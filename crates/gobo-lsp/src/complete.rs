@@ -326,6 +326,84 @@ pub fn complete(ws: &Workspace, doc: &Document, offset: u32) -> Json {
         }
         return it.json();
     }
+    // 2a. the arguments of `@system(..)` and `@behaviour(..)`: schedules, labels, system names
+    {
+        let t = line_prefix.trim_start();
+        let sys = t.starts_with("@system(") || t.contains(" @system(");
+        let beh = t.starts_with("@behaviour(") || t.contains(" @behaviour(");
+        if (sys || beh) && !t.contains(')') {
+            let inside_list = t.rfind('[').is_some_and(|i| {
+                !t[i..].contains(']')
+                    && (t[..i].ends_with("after: ")
+                        || t[..i].ends_with("before: ")
+                        || t[..i].ends_with("after:")
+                        || t[..i].ends_with("before:")
+                        || t[..i].contains("after")
+                        || t[..i].contains("before"))
+            });
+            if inside_list {
+                for d in &cx.a.index.defs {
+                    if d.kind == DefKind::System || d.kind == DefKind::Behaviour {
+                        it.add(&d.name, kind::FUNCTION, "system or behaviour", "", "0");
+                    }
+                }
+                return it.json();
+            }
+            if t.contains("requires:") && t.rfind('[').is_some_and(|i| !t[i..].contains(']')) {
+                components(&cx, &mut it, true, false);
+                return it.json();
+            }
+            if sys {
+                for sname in [
+                    "First",
+                    "PreUpdate",
+                    "Update",
+                    "PostUpdate",
+                    "FixedUpdate",
+                    "Last",
+                ] {
+                    it.add(sname, kind::ENUM_MEMBER, "schedule", "", "0");
+                }
+                it.add(
+                    "after: [",
+                    kind::PROPERTY,
+                    "run after these systems",
+                    "",
+                    "1",
+                );
+                it.add(
+                    "before: [",
+                    kind::PROPERTY,
+                    "run before these systems",
+                    "",
+                    "1",
+                );
+            } else {
+                it.add(
+                    "requires: [",
+                    kind::PROPERTY,
+                    "components the entity must have",
+                    "",
+                    "0",
+                );
+                it.add(
+                    "after: [",
+                    kind::PROPERTY,
+                    "run after these behaviours",
+                    "",
+                    "1",
+                );
+                it.add(
+                    "before: [",
+                    kind::PROPERTY,
+                    "run before these behaviours",
+                    "",
+                    "1",
+                );
+            }
+            return it.json();
+        }
+    }
     // 2b. `use ` and `use ecs::`: the host modules and their items
     if let Some(rest) = line_prefix.trim_start().strip_prefix("use ") {
         let rest = rest.trim_start_matches(['{', ' ']);

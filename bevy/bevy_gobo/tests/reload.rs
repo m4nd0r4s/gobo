@@ -273,8 +273,7 @@ impl PlayerMove {
     }
 }
 
-@schedule(Update)
-@system fn gusts(dt: float) {
+@system(Update) fn gusts(dt: float) {
     for var w in query<mut Wind>() { w.strength = math::min(w.strength + dt, 1.0) }
 }
 

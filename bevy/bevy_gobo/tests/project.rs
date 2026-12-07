@@ -41,8 +41,7 @@ const PLAYER: &str = r#"
 use bullets::{Bullet, Score}
 use ecs::{query, res, system, behaviour, on}
 
-@schedule(Update)
-@system fn fly(dt: float) {
+@system(Update) fn fly(dt: float) {
     for var b in query<mut Bullet>() {
         b.x += b.vx * dt * bullets::speed_boost()
     }

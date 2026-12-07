@@ -28,8 +28,7 @@ fn loops(n: int) -> int {
 @message struct Collected { value: int }
 
 /// A hinged door.
-@after(Mover)
-@behaviour(requires: [Transform, Health])
+@behaviour(requires: [Transform, Health], after: [Mover])
 struct Door {
     @group("Motion") @range(0, 180) export open_angle: float = 90.0
     var openness: float = 0.0
@@ -48,8 +47,8 @@ impl Door {
     fn open(var self) { openness = 1.0 }
 }
 
-@schedule(Update) @after(regenerate)
-@system fn regenerate(dt: float) {
+
+@system(Update, after: [regenerate]) fn regenerate(dt: float) {
     for (var health, regen) in query<mut Health, Regen>(without: Regen, changed: Health) {
         health.current = math::min(health.max, health.current + regen.per_second * dt)
     }

@@ -97,9 +97,9 @@ impl Door {
 
 1. pending **reloads**;
 2. `on enable` and `on start` of what was added since the last stage (and enable/disable toggles);
-3. **script systems** scheduled in `First`, `PreUpdate` and `Update`, in `@before` / `@after` order;
+3. **script systems** scheduled in `First`, `PreUpdate` and `Update`, in `@system(.., before: [..], after: [..])` order;
 4. `on change` handlers;
-5. `on update`, one batch per behaviour type, types in `@before` / `@after` order (`@after(Mover) behaviour Door ..`);
+5. `on update`, one batch per behaviour type, types in `before:` / `after:` order (`@behaviour(requires: [Transform], after: [Mover])`);
 6. events and messages scripts and Rust sent, delivered at the end of the batches (handlers may send more; delivery repeats a few rounds);
 7. despawns scripts asked for (`despawn(e)` is applied *after* the stage, so the entity's own hooks see a consistent world), then `on destroy`.
 
@@ -301,15 +301,14 @@ use ecs::{query, insert, component, system}
 @component struct Regen { per_second: float = 2.0 }
 @component struct Dead { }
 
-@schedule(Update)
-@system fn regenerate(dt: float) {
+@system(Update) fn regenerate(dt: float) {
     for (var health, regen) in query<mut Health, Regen>(without: Dead) {
         health.current = math::min(health.max, health.current + regen.per_second * dt)
     }
 }
 
-@schedule(Update) @after(regenerate)
-@system fn reap() {
+
+@system(Update, after: [regenerate]) fn reap() {
     for (e, health) in query<Entity, Health>(without: Dead) {
         if health.current <= 0.0 { insert(e, Dead {}) }
     }

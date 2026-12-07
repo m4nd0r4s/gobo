@@ -146,6 +146,20 @@ pub fn scan(parsed: &Parsed) -> Scan {
         }
     }
     for n in parsed.tree.root().child_nodes() {
+        // `@schedule(X) @after(y) @before(z)` are arguments of `@system` / `@behaviour` since L4f
+        for a in n.child_nodes().filter(|c| c.kind() == K::Attr) {
+            if let Some(t) = a.child_tokens().find(|t| t.kind() == K::Ident) {
+                let kw: Option<&'static str> = match t.text() {
+                    "schedule" => Some("schedule"),
+                    "after" => Some("after"),
+                    "before" => Some("before"),
+                    _ => None,
+                };
+                if let Some(kw) = kw {
+                    sc.old_items.push((kw, t.span()));
+                }
+            }
+        }
         match n.kind() {
             K::EcsTypeDef | K::SystemDef | K::BehaviourDef => {
                 if let Some((text, span)) = first_text(n) {
@@ -237,10 +251,15 @@ pub fn check(parsed: &Parsed, src: &str) -> Vec<Diagnostic> {
         for (i, (kw, span)) in sc.old_items.iter().enumerate() {
             let mut d = Diagnostic::error(
                 "E0260",
-                format!("`{kw}` declarations are attributes since L4f"),
+                if matches!(*kw, "schedule" | "after" | "before") {
+                    format!("`@{kw}` is an argument of `@system` / `@behaviour` since L4f")
+                } else {
+                    format!("`{kw}` declarations are attributes since L4f")
+                },
                 *span,
             )
             .with_help(match *kw {
+                "schedule" | "after" | "before" => format!("`@{kw}(..)` is an argument of the attribute of the item: `@system(Update, after: [other])` or `@behaviour(requires: [..], after: [other])`; `gobo migrate FILE` rewrites the file"),
                 "system" => "write `@system fn name(..)` after `use ecs::system`; `gobo migrate FILE` rewrites the file".to_string(),
                 "behaviour" => "write `@behaviour(requires: ..) struct Name { .. @on(update) fn update(..) { .. } }` after `use ecs::behaviour`; `gobo migrate FILE` rewrites the file".to_string(),
                 _ => format!("write `@{kw} struct Name {{ .. }}` after `use ecs::{kw}`; `gobo migrate FILE` rewrites the file"),

@@ -51,15 +51,14 @@ use ecs::{query, insert, component, system}
 @component struct Regen { per_second: float = 2.0 }
 @component struct Dead { }
 
-@schedule(Update)
-@system fn regenerate(dt: float) {
+@system(Update) fn regenerate(dt: float) {
     for (var health, regen) in query<mut Health, Regen>(without: Dead) {
         health.current = math::min(health.max, health.current + regen.per_second * dt)
     }
 }
 
-@schedule(Update) @after(regenerate)
-@system fn reap() {
+
+@system(Update, after: [regenerate]) fn reap() {
     for (e, health) in query<Entity, Health>(without: Dead) {
         if health.current <= 0.0 { insert(e, Dead {}) }
     }

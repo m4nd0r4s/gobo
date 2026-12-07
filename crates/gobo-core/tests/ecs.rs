@@ -17,8 +17,7 @@ use ecs::{query, removed, component, event, system, behaviour, on}
 @event struct Damaged { amount: float }
 
 /// A hinged door.
-@after(Mover)
-@behaviour(requires: [Transform])
+@behaviour(requires: [Transform], after: [Mover])
 struct Door {
     @range(0, 180) export open_angle: float = 90.0
     export locked: bool = false
@@ -51,15 +50,14 @@ impl Mover {
     }
 }
 
-@schedule(Update)
-@system fn regenerate(dt: float) {
+@system(Update) fn regenerate(dt: float) {
     for (var health, regen) in query<mut Health, Regen>(without: Dead) {
         health.current = math::min(health.max, health.current + regen.per_second * dt)
     }
 }
 
-@schedule(Update) @after(regenerate)
-@system fn reap() {
+
+@system(Update, after: [regenerate]) fn reap() {
     for (e, health) in query<Entity, Health>(without: Dead, changed: Health) {
         if health.current <= 0.0 { let gone = e }
     }

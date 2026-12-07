@@ -549,7 +549,7 @@ fn completion_of_attributes_and_query_types() {
     c.open(uri, src);
     let (l, ch) = find(src, "@\n", 1);
     let v = labels(&c.at("textDocument/completion", uri, l, ch));
-    for n in ["range", "unit", "reload", "schedule", "was"] {
+    for n in ["range", "unit", "reload", "system", "was"] {
         assert!(v.contains(&n.to_string()), "{n} in {v:?}");
     }
     let (l, ch) = find(src, "query<>", 6);

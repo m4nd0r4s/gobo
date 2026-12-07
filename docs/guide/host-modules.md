@@ -11,7 +11,7 @@ use time::wait
 @component struct Bullet { vy: float = 14.0, hostile: bool = false }
 @resource struct Game { score: int = 0 }
 
-@system @schedule(Update) @after(fire)
+@system(Update, after: [fire]) 
 fn move_bullets(dt: float) {
     for (e, b, var t) in query<Entity, Bullet, mut Transform>() { t.translation.y += b.vy * dt }
 }
@@ -21,14 +21,14 @@ fn move_bullets(dt: float) {
 
 | From | Names | Import |
 |---|---|---|
-| `ecs` | functions `query removed res set_res spawn send trigger insert remove`; attributes `@component @resource @message @event @system @behaviour @on` (with the companions `@schedule @before @after` of `@system` and `@editor` of `@on`); the type `Entity` | `use ecs::{..}` or `use ecs::*` |
+| `ecs` | functions `query removed res set_res spawn send trigger insert remove`; attributes `@component @resource @message @event @system(..) @behaviour(..) @on(..)` (and `@editor`, the companion of `@on`); the type `Entity` | `use ecs::{..}` or `use ecs::*` |
 | `time` | `wait wait_frames yield_frame next_frame wait_until tween tween_from` | `use time::wait` ... |
 | `math rand log` | the std modules (L4e) | `use math` ... |
 
 The rule is the one of every module: a file that uses `query` without `use ecs::query` (or `use ecs::*`) gets
 `E0258 `query` comes from the host module `ecs`, which this file does not import`, with the quick fix *Add
-`use ecs::query`*; an import of a name the module does not have is `E0257` with a "did you mean". Companion
-attributes need no import of their own: `use ecs::system` brings `@schedule`, `@before` and `@after`.
+`use ecs::query`*; an import of a name the module does not have is `E0257` with a "did you mean". The companion
+`@editor` needs no import of its own once `on` is imported.
 The L4e keywords (`component`, `resource`, `message`, `event`, `system`, `behaviour`, `on hook(..)`) are gone:
 `E0260` with the quick fix *Migrate this file to the L4f syntax* (the same rewrite as `gobo migrate`, below).
 
@@ -51,9 +51,8 @@ pub const TIME: HostModule = HostModule {
 ```
 
 ```rust
-a("system", Target::Fn, "@system @schedule(Update) @after(other) fn name(dt: float)",
+a("system", Target::Fn, "@system(Update, after: [other]) fn name(dt: float)",
   "A system: runs every frame in its schedule; its access set is computed from its queries and `res` calls.", None),
-a("schedule", Target::Fn, "@schedule(First | PreUpdate | Update | ..)", "The schedule a system runs in.", Some("system")),
 ```
 
 ## What implements a module
@@ -75,9 +74,14 @@ condition); the host decides how a reason is resumed.
 The core attributes stay core because they are language or tooling level: `@test`, `@range`, `@unit`, `@group`,
 `@visible_if`, `@was`, `@reload`, `@tool`, `@menu`, `@shortcut`.
 
-## Attribute syntax
+## Attribute syntax: one attribute with arguments
 
-Attribute arguments may be labelled: `@behaviour(requires: [Transform])`; `requires: A, B` also works. A field may
+Each declaration is **one attribute with arguments**, no companion attributes: `@system` (schedule positional,
+default `Update`; `after: [..]` and `before: [..]` list systems, paths like `bullets::move_bullets` allowed),
+`@behaviour(requires: [Transform], after: [Mover])`, `@on(update)`. Named arguments are `name: value`; an unknown
+argument is `E0262` with the list of the attribute's arguments (`run_if:` for systems is a follow-up). The
+attribute's schema lives in the host module's declaration, and the old `@schedule`, `@after` and `@before`
+attributes are `E0260` with the migration quick fix, which folds them into the one attribute. A field may
 carry attributes before or after its modifier: `export @range(0, 180) @unit("deg") open_angle: float = 90.0`.
 
 ## `gobo migrate`
