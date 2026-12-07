@@ -24,6 +24,14 @@ use std::collections::{HashMap, HashSet};
 /// write, so it cannot clash with user code.
 pub const QUERY_MODULE: &str = "ecs$q";
 
+/// The operations of `cmd_*` host functions, in the high bits of their first argument; the low
+/// bits are the index of the type in the program's `EcsInfo` (events, messages, components).
+pub const OP_TRIGGER: i64 = 1;
+pub const OP_SEND: i64 = 2;
+pub const OP_INSERT: i64 = 3;
+pub const OP_REMOVE: i64 = 4;
+pub const OP_SHIFT: u32 = 20;
+
 /// Attributes the pass consumes (the checker never sees them).
 const ROLE_ATTRS: [&str; 4] = ["component", "event", "message", "resource"];
 
@@ -561,6 +569,10 @@ struct Pass {
     cur_system: String,
     cur_queries: Vec<usize>,
     cur_removed: Vec<usize>,
+    /// Queries and `removed<..>()` are only valid inside a `system`.
+    in_system: bool,
+    /// The `cmd_*` host functions already declared.
+    cmds: HashSet<String>,
 }
 
 /// The result of [`desugar`].
@@ -586,6 +598,8 @@ pub fn desugar(module: Module, skip: usize) -> Desugared {
         cur_system: String::new(),
         cur_queries: Vec::new(),
         cur_removed: Vec::new(),
+        in_system: false,
+        cmds: HashSet::new(),
     };
     // 1. the names of the ECS types
     for it in module.items.iter().skip(skip) {
@@ -920,6 +934,8 @@ impl Pass {
             );
             sub.block(&mut body);
             self.diags.append(&mut sub.errors);
+            self.in_system = false;
+            self.rewrite_block(&mut body);
             let mut params = vec![Param {
                 var: true,
                 name: ident("self", h.name.span),
@@ -956,6 +972,8 @@ impl Pass {
                 sub.block(&mut f.body);
                 self.diags.append(&mut sub.errors);
             }
+            self.in_system = false;
+            self.rewrite_block(&mut f.body);
             methods.push(f);
         }
         out.push(Item::Impl(ImplDecl {
@@ -1035,6 +1053,7 @@ impl Pass {
         self.cur_system = name.clone();
         self.cur_queries.clear();
         self.cur_removed.clear();
+        self.in_system = true;
         let mut body = std::mem::replace(&mut f.body, empty_block(f.span));
         self.rewrite_block(&mut body);
         f.body = body;
@@ -1162,7 +1181,10 @@ impl Pass {
                 else {
                     unreachable!()
                 };
-                if let ExprKind::Query(q) = iter.kind {
+                if matches!(iter.kind, ExprKind::Query(_)) && self.in_system {
+                    let ExprKind::Query(q) = iter.kind else {
+                        unreachable!()
+                    };
                     *e = self.query_loop(q, vars, body, span);
                 } else {
                     e.kind = ExprKind::For {
@@ -1174,7 +1196,7 @@ impl Pass {
                     };
                 }
             }
-            ExprKind::Removed(t) => {
+            ExprKind::Removed(t) if self.in_system => {
                 let comp = type_name(t).unwrap_or("").to_string();
                 if !self.components.contains(&comp) {
                     self.err(
@@ -1208,8 +1230,121 @@ impl Pass {
                     }],
                 };
             }
+            ExprKind::Call { .. } => self.command(e),
             _ => {}
         }
+    }
+
+    /// `trigger(e, Ev { .. })`, `e.trigger(Ev { .. })`, `send(Msg { .. })`, `insert(e, C { .. })`
+    /// and `remove(e, C)`: calls on a typed literal become one host call per type (`cmd_*`),
+    /// carrying the operation and the type's index in its first argument.
+    fn command(&mut self, e: &mut Expr) {
+        let span = e.span;
+        let ExprKind::Call { callee, args } = &mut e.kind else {
+            return;
+        };
+        // (operation, target entity, the typed payload)
+        let lit_name = |x: &Expr| match &x.kind {
+            ExprKind::StructLit { name, .. } => Some(name.name.clone()),
+            ExprKind::Path(p) => Some(p.clone()),
+            _ => None,
+        };
+        let (op, target, payload, ty): (i64, Option<Expr>, Option<Expr>, String) =
+            match (&callee.kind, args.len()) {
+                (ExprKind::Path(f), 2) if f == "trigger" => {
+                    match args.get(1).and_then(|a| lit_name(&a.expr)) {
+                        Some(n) if self.events.contains(&n) => (
+                            OP_TRIGGER,
+                            Some(args[0].expr.clone()),
+                            Some(args[1].expr.clone()),
+                            n,
+                        ),
+                        _ => return,
+                    }
+                }
+                (ExprKind::Field(recv, m), 1) if m.name == "trigger" => {
+                    match lit_name(&args[0].expr) {
+                        Some(n) if self.events.contains(&n) => (
+                            OP_TRIGGER,
+                            Some((**recv).clone()),
+                            Some(args[0].expr.clone()),
+                            n,
+                        ),
+                        _ => return,
+                    }
+                }
+                (ExprKind::Path(f), 1) if f == "send" => match lit_name(&args[0].expr) {
+                    Some(n) if self.messages.contains(&n) => {
+                        (OP_SEND, None, Some(args[0].expr.clone()), n)
+                    }
+                    _ => return,
+                },
+                (ExprKind::Path(f), 2) if f == "insert" => {
+                    match args.get(1).and_then(|a| lit_name(&a.expr)) {
+                        Some(n) if self.components.contains(&n) => (
+                            OP_INSERT,
+                            Some(args[0].expr.clone()),
+                            Some(args[1].expr.clone()),
+                            n,
+                        ),
+                        _ => return,
+                    }
+                }
+                (ExprKind::Path(f), 2) if f == "remove" => {
+                    match args.get(1).and_then(|a| lit_name(&a.expr)) {
+                        Some(n) if self.components.contains(&n) => {
+                            (OP_REMOVE, Some(args[0].expr.clone()), None, n)
+                        }
+                        _ => return,
+                    }
+                }
+                _ => return,
+            };
+        let table = match op {
+            OP_TRIGGER => &self.info.events,
+            OP_SEND => &self.info.messages,
+            _ => &self.info.components,
+        };
+        let Some(idx) = table.iter().position(|t| t.name == ty) else {
+            return;
+        };
+        let code = (op << OP_SHIFT) | idx as i64;
+        let fname = format!("cmd_{op}_{ty}");
+        if self.cmds.insert(fname.clone()) {
+            let mut params = vec![param("code", named("int", span), span)];
+            if target.is_some() {
+                params.push(param("target", named("Entity", span), span));
+            }
+            params.push(param("payload", list_of(named(&ty, span)), span));
+            self.declare_host(vec![host_fn(&fname, params, None, span)]);
+        }
+        let mut new_args = vec![Arg {
+            var: false,
+            expr: int(code, span),
+        }];
+        if let Some(t) = target {
+            new_args.push(Arg {
+                var: false,
+                expr: t,
+            });
+        }
+        new_args.push(Arg {
+            var: false,
+            expr: match payload {
+                Some(p) => Expr {
+                    kind: ExprKind::List(vec![p]),
+                    span,
+                },
+                None => Expr {
+                    kind: ExprKind::List(vec![]),
+                    span,
+                },
+            },
+        });
+        e.kind = ExprKind::Call {
+            callee: Box::new(path(&format!("{QUERY_MODULE}::{fname}"), span)),
+            args: new_args,
+        };
     }
 
     fn declare_host(&mut self, items: Vec<Item>) {

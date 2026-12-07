@@ -175,6 +175,14 @@ pub struct TypeDesc {
     pub fields: Vec<FieldDesc>,
     /// The name of the compiled `validate` function, if the type has one.
     pub validator: Option<String>,
+    /// `"behaviour"`, `"component"`, `"event"`, `"message"` or `"resource"` for the ECS items,
+    /// empty for a `struct` or `data`. A behaviour's fields are its `export`s and `var`s (plus
+    /// `entity` and its required components, which are not exported).
+    pub role: String,
+    /// `requires A, B` of a behaviour.
+    pub requires: Vec<String>,
+    /// The hooks of a behaviour: `update`, `event(Interacted)`, `change(Health)`, ...
+    pub hooks: Vec<String>,
 }
 
 /// One variant of an enum, as the Details dropdown and the scene serializer see it.
@@ -221,6 +229,22 @@ pub fn type_table(module: &str, src: &str, host: &[HostSig]) -> Result<TypeTable
     Ok(TypeTable::from_hir(module, &hir))
 }
 
+fn ecs_role(e: &crate::ecs::EcsInfo, name: &str) -> &'static str {
+    if e.behaviour(name).is_some() {
+        "behaviour"
+    } else if e.components.iter().any(|t| t.name == name) {
+        "component"
+    } else if e.events.iter().any(|t| t.name == name) {
+        "event"
+    } else if e.messages.iter().any(|t| t.name == name) {
+        "message"
+    } else if e.resources.iter().any(|t| t.name == name) {
+        "resource"
+    } else {
+        ""
+    }
+}
+
 impl TypeTable {
     pub fn from_hir(module: &str, hir: &Hir) -> TypeTable {
         let tys = Types {
@@ -251,6 +275,25 @@ impl TypeTable {
                     })
                     .collect(),
                 validator: d.validator.clone(),
+                role: ecs_role(&hir.ecs, &d.name).to_string(),
+                requires: hir
+                    .ecs
+                    .behaviour(&d.name)
+                    .map(|b| b.requires.clone())
+                    .unwrap_or_default(),
+                hooks: hir
+                    .ecs
+                    .behaviour(&d.name)
+                    .map(|b| {
+                        b.hooks
+                            .iter()
+                            .map(|h| match &h.ty {
+                                Some(t) => format!("{}({t})", h.kind.name()),
+                                None => h.kind.name().to_string(),
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default(),
             })
             .collect();
         let fns = hir
@@ -1024,10 +1067,28 @@ impl TypeTable {
             q(&self.module)
         );
         for t in &self.types {
+            let variant = match t.role.as_str() {
+                "behaviour" => "Behaviour",
+                "component" => "Component",
+                "event" => "Event",
+                "message" => "Message",
+                "resource" => "Resource",
+                _ if t.data => "Data",
+                _ => "Struct",
+            };
+            let names = |v: &[String]| v.iter().map(|x| q(x)).collect::<Vec<_>>().join(", ");
+            let extra = if t.role == "behaviour" {
+                format!(
+                    "            requires: [{}],\n            hooks: [{}],\n",
+                    names(&t.requires),
+                    names(&t.hooks)
+                )
+            } else {
+                String::new()
+            };
             let _ = writeln!(
                 o,
-                "        {}(\n            name: {},\n            doc: {},\n            validator: {},\n            fields: [",
-                if t.data { "Data" } else { "Struct" },
+                "        {variant}(\n            name: {},\n            doc: {},\n            validator: {},\n{extra}            fields: [",
                 q(&t.name),
                 q(&t.doc),
                 t.validator
@@ -1133,10 +1194,25 @@ impl TypeTable {
                         )
                     })
                     .collect();
+                let kind = match t.role.as_str() {
+                    "" if t.data => "data",
+                    "" => "struct",
+                    r => r,
+                };
+                let list = |v: &[String]| v.iter().map(|x| q(x)).collect::<Vec<_>>().join(",");
+                let extra = if t.role == "behaviour" {
+                    format!(
+                        "\"requires\":[{}],\"hooks\":[{}],",
+                        list(&t.requires),
+                        list(&t.hooks)
+                    )
+                } else {
+                    String::new()
+                };
                 format!(
-                    "{{\"name\":{},\"kind\":{},\"doc\":{},\"validator\":{},\"fields\":[{}]}}",
+                    "{{\"name\":{},\"kind\":{},\"doc\":{},\"validator\":{},{extra}\"fields\":[{}]}}",
                     q(&t.name),
-                    q(if t.data { "data" } else { "struct" }),
+                    q(kind),
                     q(&t.doc),
                     t.validator.as_deref().map_or("null".to_string(), q),
                     fields.join(",")

@@ -470,7 +470,7 @@ pub struct Engine<C> {
     limits: Limits,
     dispatch: Dispatch,
     /// The functions that fetch and write back the rows of script queries (`ecs$q::*`).
-    rows: Option<(RowsOutFn, RowsInFn)>,
+    rows: Option<(RowsOutFn, RowsInFn, RowsInFn)>,
     _c: PhantomData<fn(&mut C)>,
 }
 
@@ -491,11 +491,13 @@ impl<C> Engine<C> {
             _c: PhantomData,
         }
     }
-    /// Bind the host functions of script queries: `fetch` fills the rows of `query<..>` (and the
-    /// entities of `removed<..>()`), `commit` receives the rows back. Both get the query's id as
-    /// their first argument and decide from the program's `EcsInfo` what to do.
-    pub fn query_rows(mut self, fetch: RowsOutFn, commit: RowsInFn) -> Engine<C> {
-        self.rows = Some((fetch, commit));
+    /// Bind the host functions the ECS vocabulary compiles to: `fetch` fills the rows of
+    /// `query<..>` (and the entities of `removed<..>()`), `commit` receives the rows back, and
+    /// `command` runs `trigger`, `send`, `insert` and `remove` (its first argument is the
+    /// operation and the index of the type, see `gobo_core::ecs::OP_*`). Queries get their id as
+    /// the first argument; all of them decide from the program's `EcsInfo` what to do.
+    pub fn ecs_hooks(mut self, fetch: RowsOutFn, commit: RowsInFn, command: RowsInFn) -> Engine<C> {
+        self.rows = Some((fetch, commit, command));
         self
     }
     pub fn module(mut self, m: Module<C>) -> Engine<C> {
@@ -546,11 +548,13 @@ impl<C> Engine<C> {
         let mut entries = Vec::new();
         for sig in &prog.host {
             if let Some(local) = sig.name.strip_prefix("ecs$q::") {
-                let Some((fetch, commit)) = self.rows else {
+                let Some((fetch, commit, command)) = self.rows else {
                     return Err(LoadError::MissingHost(sig.name.clone()));
                 };
                 entries.push(if local.starts_with("commit_") {
                     HostEntry::RowsIn(commit)
+                } else if local.starts_with("cmd_") {
+                    HostEntry::RowsIn(command)
                 } else {
                     HostEntry::RowsOut(fetch)
                 });

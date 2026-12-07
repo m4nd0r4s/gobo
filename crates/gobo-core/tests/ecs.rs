@@ -302,3 +302,40 @@ fn f(x: int) -> int {
     unsafe { vm.call(std::ptr::null_mut(), id, &[9], &mut r).unwrap() };
     assert_eq!(r[0], 9);
 }
+
+#[test]
+fn the_type_table_lists_behaviours_and_writes_their_exports_sparsely() {
+    use gobo_core::schema::{TypeTable, Value};
+    let hir = gobo_core::check_source_with(DOOR, Some(IFACE), &[], false)
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    let table = TypeTable::from_hir("door", &hir);
+    let door = table.find("Door").unwrap();
+    assert_eq!(door.role, "behaviour");
+    assert_eq!(door.requires, ["Transform"]);
+    assert_eq!(door.hooks, ["update", "event(Interacted)", "start"]);
+    assert_eq!(table.find("Health").unwrap().role, "component");
+    assert_eq!(table.find("Damaged").unwrap().role, "event");
+    // only the exports are stored, and only those that differ from their defaults
+    let mut fields = vec![];
+    for f in &door.fields {
+        fields.push((f.name.clone(), f.default.clone().unwrap_or(Value::Int(0))));
+    }
+    let set = |fs: &mut Vec<(String, Value)>, n: &str, v: Value| {
+        fs.iter_mut().find(|(k, _)| k == n).unwrap().1 = v;
+    };
+    set(&mut fields, "open_angle", Value::Float(110.0));
+    set(&mut fields, "openness", Value::Float(0.7)); // a `var`: never written
+    let text = table
+        .write_instance("Door", &Value::Struct(fields))
+        .unwrap();
+    assert_eq!(text, "(open_angle: 110.0)");
+    let back = table.read_instance("Door", &text).unwrap();
+    assert_eq!(back.field("open_angle"), Some(&Value::Float(110.0)));
+    assert_eq!(
+        back.field("locked"),
+        Some(&Value::Bool(false)),
+        "defaults fill in"
+    );
+    assert!(table.to_ron().contains("Behaviour("));
+    assert!(table.to_json().contains("\"kind\":\"behaviour\""));
+}
