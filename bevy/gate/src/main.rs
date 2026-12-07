@@ -700,7 +700,13 @@ fn project(types: usize, extra_field: bool) -> String {
 
 fn reload() {
     header("Hot reload (ms)", "time | what is kept");
-    let types = 60;
+    // 60 types is 1,080 lines; 280 types is B3's 5,000 lines
+    for types in [60usize, 280] {
+        reload_of(types);
+    }
+}
+
+fn reload_of(types: usize) {
     let (v1, v2) = (project(types, false), project(types, true));
     let lines = v1.lines().count();
     let mut app = base_app();
@@ -1192,6 +1198,7 @@ fn main() {
     match only {
         Some("luau") => return luau_columns(),
         Some("b2") => return coroutines(),
+        Some("reload") => return reload(),
         _ => {}
     }
     compute();
