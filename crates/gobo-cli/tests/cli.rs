@@ -222,5 +222,9 @@ fn check_of_a_project_reads_the_host_interface_next_to_it() {
     )
     .unwrap();
     let out = bin().arg("check").arg(&dir).output().unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
