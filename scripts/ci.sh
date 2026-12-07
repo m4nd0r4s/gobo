@@ -104,8 +104,9 @@ step "debugger: gobo-dap tests, gobo test --json smoke"
 cargo test -p gobo-dap --release
 cargo test -p gobo-core --release --test debug --test assets --test testrunner --test logging
 ./target/editor/gobo test editors/vscode/examples/debug/brain.gobo --json | grep -q '"event":"suite_end"'
+# (grep without -q: a closed pipe made the writer's second line panic with exit 101)
 # L4c: `print` goes to stdout, `log::*` to stderr; a test's output is captured and shown on request
-./target/editor/gobo run editors/vscode/examples/debug/brain.gobo main 2>/dev/null | grep -q 'main: total = 7.5'
+./target/editor/gobo run editors/vscode/examples/debug/brain.gobo main 2>/dev/null | grep 'main: total = 7.5' >/dev/null
 ./target/editor/gobo test editors/vscode/examples/debug/brain.gobo --show-output | grep -q 'chase starts 10.0 m away'
 # L4d: a project is a directory with a gobo.toml; its files are modules that `use` each other
 cargo test -p gobo-core --release --test project --test project_fuzz
@@ -113,7 +114,7 @@ cargo test -p gobo-core --release --test project --test project_fuzz
 cargo test -p gobo-core --release --test stdlib
 ./target/editor/gobo check editors/vscode/examples/project | grep -q '(3 files)'
 ./target/editor/gobo test editors/vscode/examples/project | grep -q '3 passed; 0 failed'
-./target/editor/gobo run editors/vscode/examples/project main 2>/dev/null | grep -q '^50.0$'
+./target/editor/gobo run editors/vscode/examples/project main 2>/dev/null | grep '^50.0$' >/dev/null
 
 step "swap seam: rowan differential test"
 if (cd spikes/lossless-tree && cargo test --release --offline >/dev/null 2>&1); then
