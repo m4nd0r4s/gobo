@@ -205,6 +205,8 @@ dependencies = [
  "bevy",
  "gobo",
  "gobo-core",
+ "gobo-dap",
+ "gobo-lsp",
 ]
 
 [[package]]
@@ -732,6 +734,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "gobo-dap"
+version = "0.0.0"
+dependencies = [
+ "gobo-core",
+ "gobo-lsp",
+ "gobo-syntax",
+]
+
+[[package]]
 name = "gobo-gate"
 version = "0.0.0"
 dependencies = [
@@ -759,6 +770,14 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "gobo-lsp"
+version = "0.0.0"
+dependencies = [
+ "gobo-core",
+ "gobo-syntax",
 ]
 
 [[package]]

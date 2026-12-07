@@ -184,6 +184,16 @@ impl EntityApi {
     pub fn is_alive(ctx: &mut HostCtx, e: EntityId) -> bool {
         ctx.world().get_entity(Entity::from_bits(e.0)).is_ok()
     }
+    /// The entity with Bevy's `Name` `name` (the REPL's `entity::named("door_hall")`); traps
+    /// when there is none.
+    pub fn named(ctx: &mut HostCtx, name: String) -> Result<EntityId, String> {
+        let w = ctx.world();
+        let mut q = w.query::<(Entity, &Name)>();
+        q.iter(w)
+            .find(|(_, n)| n.as_str() == name)
+            .map(|(e, _)| EntityId(e.to_bits()))
+            .ok_or_else(|| format!("no entity is named \"{name}\""))
+    }
 }
 
 pub struct TimeApi;

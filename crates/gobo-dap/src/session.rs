@@ -488,7 +488,18 @@ impl Session {
                 ));
                 h.out.push(event("initialized", obj([])));
             }
-            "launch" | "attach" | "configurationDone" => h.out.push(ok(req, obj([]))),
+            "launch" | "attach" => {
+                // `program` (or `scriptPath`) names the script the editor has open
+                if let Some(p) = args
+                    .get("scriptPath")
+                    .or_else(|| args.get("program"))
+                    .and_then(Json::as_str)
+                {
+                    self.path = p.to_string();
+                }
+                h.out.push(ok(req, obj([])));
+            }
+            "configurationDone" => h.out.push(ok(req, obj([]))),
             "setBreakpoints" => {
                 let items = args
                     .get("breakpoints")

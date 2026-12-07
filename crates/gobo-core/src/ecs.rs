@@ -960,6 +960,15 @@ pub fn desugar(module: Module, skip: usize) -> Desugared {
             }
             Item::Behaviour(b) => p.behaviour(b, &mut out),
             Item::System(f) => out.push(Item::Fn(p.system(f))),
+            // a plain function may read the world too (`e.get<C>()`, `res<R>()`): these are host
+            // calls like a behaviour's, and the debugger's watch and REPL are such functions
+            Item::Fn(mut f) if f.has_body => {
+                p.in_system = false;
+                let mut body = std::mem::replace(&mut f.body, empty_block(f.span));
+                p.rewrite_block(&mut body);
+                f.body = body;
+                out.push(Item::Fn(f));
+            }
             other => out.push(other),
         }
     }

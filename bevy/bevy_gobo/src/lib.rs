@@ -16,10 +16,12 @@
 #![allow(unsafe_code)]
 mod codec;
 mod columns;
+mod debug;
 mod host;
 mod runtime;
 
 pub use codec::*;
+pub use debug::{GoboDebugPlugin, GoboDebugServer};
 pub use host::HostCtx;
 pub use runtime::*;
 

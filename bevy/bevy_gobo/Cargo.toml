@@ -10,3 +10,7 @@ publish.workspace = true
 bevy = { workspace = true }
 gobo = { workspace = true }
 gobo-core = { workspace = true }
+gobo-dap = { workspace = true }
+
+[dev-dependencies]
+gobo-lsp = { workspace = true }

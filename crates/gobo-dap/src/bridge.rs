@@ -137,7 +137,12 @@ pub fn poll(shared: &Shared, vm: &mut Vm, ctx: Ctx, source: &str) -> bool {
             }
         }
     }
-    shared.lock().unwrap().connected
+    // a hot reload made the VM a new one: attach again (and put the breakpoints back)
+    let connected = shared.lock().unwrap().connected;
+    if connected && !vm.debugger_attached() {
+        attach(shared, vm, source);
+    }
+    connected
 }
 
 /// The hook the VM runs when it may have to stop.

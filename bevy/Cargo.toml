@@ -17,6 +17,8 @@ bevy = { version = "0.20.1", default-features = false }
 gobo = { path = "../crates/gobo" }
 gobo-core = { path = "../crates/gobo-core" }
 gobo-host = { path = "../crates/gobo-host" }
+gobo-dap = { path = "../crates/gobo-dap" }
+gobo-lsp = { path = "../crates/gobo-lsp" }
 bevy_gobo = { path = "bevy_gobo" }
 
 [profile.dev]

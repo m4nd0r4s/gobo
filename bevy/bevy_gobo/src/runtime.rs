@@ -455,6 +455,8 @@ pub struct GoboRuntime {
     elapsed: f64,
     /// Lines scripts logged.
     pub log: Vec<String>,
+    /// Counts the scripts loaded so far (the debugger refreshes its snapshot when it changes).
+    pub(crate) generation: u64,
 }
 
 impl Default for GoboRuntime {
@@ -534,6 +536,7 @@ impl GoboRuntime {
             fixed_dt: 1.0 / 64.0,
             elapsed: 0.0,
             log: Vec::new(),
+            generation: 0,
         }
     }
 
@@ -628,6 +631,33 @@ impl GoboRuntime {
         }
         s.push_str(&self.extra_interface);
         s
+    }
+
+    /// What the debugger's evaluator needs to compile and run an expression against the loaded
+    /// script: a snapshot, refreshed when the scripts reload.
+    pub(crate) fn eval_env(&self) -> Option<crate::debug::EvalEnv> {
+        let l = self.loaded.as_ref()?;
+        Some(crate::debug::EvalEnv {
+            src: l.src.clone(),
+            interface: self.interface(),
+            extra_modules: self.extra_modules.clone(),
+            limits: self.limits,
+            prog: l.prog.clone(),
+            codecs: self
+                .codec_ix
+                .iter()
+                .map(|(n, &i)| (n.clone(), self.codecs[i].clone()))
+                .collect(),
+        })
+    }
+
+    /// The parts the debugger drives between frames: the VM, the host state its functions read
+    /// and the source text.
+    pub(crate) fn debug_parts(
+        &mut self,
+    ) -> Option<(&mut gobo::Runtime<HostCtx>, &mut QState, &str)> {
+        let l = self.loaded.as_mut()?;
+        Some((&mut l.rt, &mut *l.q, l.src.as_str()))
     }
 
     fn engine(&self) -> Engine<HostCtx> {
@@ -1210,6 +1240,7 @@ impl GoboRuntime {
                 self.retired.push(v);
             }
         }
+        self.generation += 1;
         self.loaded = Some(Loaded {
             src: src.to_string(),
             rt,

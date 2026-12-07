@@ -180,6 +180,18 @@ pub fn probe_type(hir: &gobo_core::hir::Hir) -> Result<String, String> {
     }
 }
 
+/// The result type of an evaluation from the checked probe: a probe that fails because the input
+/// produces no value (`E0140`) is a unit evaluation (a command), anything else is its error.
+pub fn ret_of_probe(
+    r: Result<&gobo_core::hir::Hir, &[gobo_syntax::Diagnostic]>,
+) -> Result<String, String> {
+    match r {
+        Ok(h) => probe_type(h),
+        Err(d) if d.iter().any(|x| x.code == "E0140") => Ok(String::new()),
+        Err(d) => Err(first_error(d)),
+    }
+}
+
 impl Evaluator for ProgramEvaluator {
     fn eval(
         &mut self,
@@ -190,8 +202,8 @@ impl Evaluator for ProgramEvaluator {
         fuel: i64,
     ) -> Result<Value, String> {
         let probe = probe_source(&self.source, scope, input);
-        let hir = gobo_core::check_source(&probe, &[], true).map_err(|d| first_error(&d))?;
-        let ret = probe_type(&hir)?;
+        let checked = gobo_core::check_source(&probe, &[], true);
+        let ret = ret_of_probe(checked.as_ref().map_err(|d| d.as_slice()))?;
         let src = eval_source(&self.source, scope, input, &ret);
         let (prog, id) = match self.cache.get(&src) {
             Some(c) => c.clone(),
