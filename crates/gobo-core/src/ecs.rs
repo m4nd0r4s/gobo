@@ -361,6 +361,7 @@ fn host_fn(name: &str, params: Vec<Param>, ret: Option<TypeExpr>, span: Span) ->
         attrs: vec![],
         doc: String::new(),
         coro: false,
+        fn_kw: 0,
     })
 }
 
@@ -1032,6 +1033,7 @@ pub fn desugar(module: Module, skip: usize) -> Desugared {
             // calls like a behaviour's, and the debugger's watch and REPL are such functions
             Item::Fn(mut f) if f.has_body => {
                 p.in_system = false;
+                p.cur_system.clear();
                 let mut body = std::mem::replace(&mut f.body, empty_block(f.span));
                 if f.ret.is_none() {
                     p.discard_spawn_tail(&mut body);
@@ -1687,6 +1689,7 @@ impl Pass {
             sub.block(&mut body);
             self.diags.append(&mut sub.errors);
             self.in_system = false;
+            self.cur_system.clear();
             self.discard_spawn_tail(&mut body);
             self.rewrite_block(&mut body);
             let mut params = vec![Param {
@@ -1709,6 +1712,7 @@ impl Pass {
                 attrs: vec![],
                 doc: h.doc.clone(),
                 coro: false,
+                fn_kw: 0,
             });
             hooks.push(HookInfo {
                 kind,
@@ -1742,6 +1746,7 @@ impl Pass {
                 self.diags.append(&mut sub.errors);
             }
             self.in_system = false;
+            self.cur_system.clear();
             if f.ret.is_none() {
                 let mut b = std::mem::replace(&mut f.body, empty_block(f.span));
                 self.discard_spawn_tail(&mut b);
@@ -2038,7 +2043,7 @@ impl Pass {
                 else {
                     unreachable!()
                 };
-                if matches!(iter.kind, ExprKind::Query(_)) && self.in_system {
+                if matches!(iter.kind, ExprKind::Query(_)) {
                     let ExprKind::Query(q) = iter.kind else {
                         unreachable!()
                     };
@@ -2580,6 +2585,7 @@ impl Pass {
                         attrs: vec![],
                         doc: String::new(),
                         coro: false,
+                        fn_kw: 0,
                     }],
                     span,
                 }));
@@ -2873,6 +2879,23 @@ impl Pass {
             n_tmp: 0,
         };
         let mut body = body;
+        if any_mut {
+            // the rows are a snapshot that is written back after the loop: a wait inside would
+            // write back what the world has since changed
+            let coros = &self.coro_fns;
+            let waits = |n: &str| {
+                coros.contains(n)
+                    || crate::hostmod::module("time").is_some_and(|m| m.function(n).is_some())
+            };
+            if let Some(sp) = wb::first_suspension(&body.stmts, &body.tail, &waits) {
+                self.err(
+                    "E0269",
+                    "a `mut` query is held across a suspension",
+                    sp,
+                    "the rows are written back after the loop and would be stale: do the waiting outside the loop, or query again after it",
+                );
+            }
+        }
         sub.block(&mut body);
         let len = Expr {
             kind: ExprKind::Call {

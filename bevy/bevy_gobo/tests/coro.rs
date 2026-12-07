@@ -189,7 +189,7 @@ impl Guard {
     @on(run) coro run(var self) {
         race {
             { wait(10.0); self.result = 1 }
-            { wait_until(|| self.alarm); self.result = 2 }
+            { wait_until { self.alarm }; self.result = 2 }
         }
         all {
             { wait(0.25); self.result += 10 }
@@ -393,8 +393,8 @@ struct Slider {
 
 impl Slider {
     @on(run) coro run(var self) {
-        tween(self.width, 5.0, 1.0, Ease::Linear)
-        tween(self.transform.translation, Vec3::new(4.0, 0.0, 0.0), 0.5, Ease::InOutCubic)
+        tween(var self.width, 5.0, 1.0, Ease::Linear)
+        tween(var self.transform.translation, Vec3::new(4.0, 0.0, 0.0), 0.5, Ease::InOutCubic)
         self.done = true
     }
 }

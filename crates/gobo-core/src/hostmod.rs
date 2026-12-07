@@ -317,13 +317,13 @@ pub const TIME: HostModule = HostModule {
         ),
         f(
             "wait_until",
-            "wait_until(|| condition)",
-            "Suspend until the condition holds (checked every frame).",
+            "wait_until { condition }",
+            "Suspend until the block is true (it reads live state, checked every frame).",
             false,
         ),
         f(
             "tween",
-            "tween(place, to, seconds, Ease::..)",
+            "tween(var place, to, seconds, Ease::..)",
             "Move a value to a target over time (sugar for a loop with `yield_frame`).",
             false,
         ),
@@ -335,7 +335,7 @@ pub const TIME: HostModule = HostModule {
         ),
         f(
             "tween_from",
-            "tween_from(place, from, to, seconds, Ease::..)",
+            "tween_from(var place, from, to, seconds, Ease::..)",
             "As `tween`, starting from a given value.",
             false,
         ),

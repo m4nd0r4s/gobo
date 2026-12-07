@@ -1067,7 +1067,7 @@ fn scope(cx: &Cx<'_>, it: &mut Items) {
         }
     }
     for (w, sig, doc) in intrinsics() {
-        if w != "race" && w != "all" {
+        if !matches!(w, "race" | "all" | "wait_until") {
             it.add(w, kind::FUNCTION, sig, doc, "3");
         }
     }

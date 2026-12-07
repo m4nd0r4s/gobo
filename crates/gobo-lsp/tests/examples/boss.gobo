@@ -26,7 +26,7 @@ impl Boss {
         self.enraged = true
         race {
             loop { self.attack(2); wait(0.5) }
-            wait_until(|| self.health.hp <= 20.0)
+            wait_until { self.health.hp <= 20.0 }
         }
         // phase 3: the finale, two attack patterns at once, then it is done
         self.phase = 3

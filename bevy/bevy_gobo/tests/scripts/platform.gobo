@@ -18,9 +18,9 @@ impl MovingPlatform {
     @on(run) coro run(var self) {
         self.transform.translation = self.a
         loop {
-            tween(self.transform.translation, self.b, self.secs, self.curve)
+            tween(var self.transform.translation, self.b, self.secs, self.curve)
             wait(0.5)
-            tween(self.transform.translation, self.a, self.secs, self.curve)
+            tween(var self.transform.translation, self.a, self.secs, self.curve)
             wait(0.5)
             self.trips += 1
         }

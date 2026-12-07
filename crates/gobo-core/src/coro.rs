@@ -232,6 +232,7 @@ pub fn analyze(hir: &mut Hir, info: &EcsInfo) -> Vec<Diagnostic> {
     }
     let system_names: HashSet<&str> = info.systems.iter().map(|s| s.name.as_str()).collect();
     let mut diags = Vec::new();
+    let mut unmarked: Vec<usize> = Vec::new();
     for (i, f) in hir.fns.iter().enumerate() {
         if !yields[i] || f.branch {
             continue;
@@ -251,7 +252,13 @@ pub fn analyze(hir: &mut Hir, info: &EcsInfo) -> Vec<Diagnostic> {
         } else {
             None
         };
-        let Some(what) = what else { continue };
+        let Some(what) = what else {
+            // an ordinary function: it must say so (the rule of L4i: no inference of `coro`)
+            if !f.coro && f.closure_sig.is_none() && i >= hir.prelude_fns && f.fn_kw != 0 {
+                unmarked.push(i);
+            }
+            continue;
+        };
         // the first reason: a direct suspension, or a call to a function that may yield
         let (span, culprit) = match facts[i].direct {
             Some((s, name)) => (s, format!("`{name}` suspends")),
@@ -322,6 +329,42 @@ pub fn analyze(hir: &mut Hir, info: &EcsInfo) -> Vec<Diagnostic> {
                 }
             }
         }
+        diags.push(d);
+    }
+    // E0232: a function that can suspend is declared `coro`. One diagnostic per function; the
+    // fix writes the marker. (A hook, system, closure or validator that waits is E0230 above.)
+    for i in unmarked {
+        let f = &hir.fns[i];
+        let me = f.name.rsplit("::").next().unwrap_or(&f.name);
+        let (what, label) = match facts[i].direct {
+            Some((s, name)) => (
+                format!("`{name}` suspends"),
+                (s, format!("`{name}` suspends here")),
+            ),
+            None => {
+                let (c, s) = facts[i]
+                    .calls
+                    .iter()
+                    .find(|(c, _)| yields.get(*c as usize).copied().unwrap_or(false))
+                    .copied()
+                    .unwrap_or((0, f.span));
+                let cname = hir.fns.get(c as usize).map_or("?", |g| g.name.as_str());
+                let cname = cname.rsplit("::").next().unwrap_or(cname);
+                (
+                    format!("it calls `{cname}`, which can suspend"),
+                    (s, format!("`{cname}` can suspend")),
+                )
+            }
+        };
+        let at = Span::new(f.fn_kw, f.fn_kw);
+        let d = Diagnostic::error(
+            "E0232",
+            format!("`{me}` can suspend ({what}) but is not declared `coro`"),
+            f.name_span,
+        )
+        .with_label(label.0, label.1)
+        .with_help("a function that can wait says so: write `coro fn`, and so does every function that calls it")
+        .with_fix(format!("Declare `{me}` as `coro`"), vec![(at, "coro ".to_string())]);
         diags.push(d);
     }
     for (f, y) in hir.fns.iter_mut().zip(yields) {

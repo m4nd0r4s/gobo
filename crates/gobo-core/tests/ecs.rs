@@ -275,11 +275,50 @@ fn query_diagnostics() {
         "E0222",
         "not a query filter",
     );
+    // a query is valid anywhere (L4i); a `mut` query cannot wait inside its loop
     has_error(
-        &format!("{head}fn f() {{ for a in query<A>() {{ }} }}"),
-        "E0222",
-        "inside a `system`",
+        &format!("use time::wait\n{head}coro fn f() {{ for a in query<mut A>() {{ wait(1.0) }} }}"),
+        "E0269",
+        "held across a suspension",
     );
+}
+
+#[test]
+fn queries_run_in_plain_functions_hooks_and_coroutines() {
+    let src = r#"
+use ecs::{@component, @behaviour, @on, query}
+use time::wait
+
+@component struct A { x: float = 0.0 }
+@component struct B { y: float = 0.0 }
+
+fn total() -> float {
+    var s = 0.0
+    for a in query<A>() { s += a.x }
+    s
+}
+
+@behaviour
+struct Scanner {
+    var seen: float = 0.0
+}
+impl Scanner {
+    @on(update) fn update(var self, dt: float) {
+        for b in query<B>(with: A) { self.seen += b.y }
+    }
+    @on(run) coro run(var self) {
+        loop {
+            wait(1.0)
+            for (a, b) in query<A, mut B>() { b.y += a.x }
+            self.seen = total()
+        }
+    }
+}
+"#;
+    let prog = compile(src).unwrap_or_else(|e| panic!("{e:?}"));
+    // three queries, none of them in a system
+    assert_eq!(prog.ecs.queries.len(), 3);
+    assert!(prog.ecs.queries.iter().all(|q| q.system.is_empty()));
 }
 
 #[test]

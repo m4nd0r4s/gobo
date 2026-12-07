@@ -189,8 +189,13 @@ const INTRINSIC_DOCS: &[(&str, &str, &str)] = &[
     ),
     (
         "tween",
-        "coro fn tween(place, to, secs: float, ease: Ease)",
+        "coro fn tween(var place, to, secs: float, ease: Ease)",
         "Move `place` to `to` over `secs` seconds with an easing curve.",
+    ),
+    (
+        "wait_until",
+        "wait_until { condition }",
+        "Suspend until the block is true. It is checked every frame and reads live state (`self` included), unlike a closure.",
     ),
     (
         "race",
@@ -550,6 +555,7 @@ const KEYWORDS: &[&str] = &[
     "coro",
     "race",
     "all",
+    "wait_until",
     "true",
     "false",
     "none",

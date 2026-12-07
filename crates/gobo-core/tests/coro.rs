@@ -330,9 +330,9 @@ fn err_of(src: &str) -> String {
 
 #[test]
 fn what_cannot_wait_is_a_compile_error_with_the_chain() {
-    // a plain function that waits is inferred to be a coroutine; a closure may not call one
+    // a closure may not call a coroutine
     let e = err_of(
-        "use time::wait\n\nfn f() -> int { wait(1.0)\n 3 }\nfn g(xs: [int]) -> [int] { xs.sorted_by(|x| { f()\n x }) }",
+        "use time::wait\n\ncoro fn f() -> int { wait(1.0)\n 3 }\nfn g(xs: [int]) -> [int] { xs.sorted_by(|x| { f()\n x }) }",
     );
     assert!(
         e.contains("E0230") && e.contains("a closure cannot wait"),
@@ -347,10 +347,20 @@ fn what_cannot_wait_is_a_compile_error_with_the_chain() {
     assert!(e.contains("E0231"), "{e}");
     let e = err_of("coro fn r() { all { let x = 1 } }");
     assert!(e.contains("E0231"), "{e}");
-    // a plain function that waits compiles (it is a coroutine now)
+    // a plain function that waits must say `coro` (L4i: no inference), with a fix that writes it
+    let src = "use time::wait\n\nfn pause() { wait(1.0) }\ncoro fn r() { pause()\n mark(1) }";
+    let d = compile_source(src, &[sig()]).err().expect("E0232");
+    let d = d.iter().find(|d| d.code == "E0232").expect("E0232");
+    assert!(d.message.contains("`pause` can suspend"), "{}", d.message);
+    let fix = &d.fixes[0].edits[0];
+    assert_eq!(
+        &src[fix.0.start as usize..][..2],
+        "fn",
+        "the fix goes before `fn`"
+    );
     assert!(
         compile_source(
-            "use time::wait\n\nfn pause() { wait(1.0) }\ncoro fn r() { pause()\n mark(1) }",
+            "use time::wait\n\ncoro fn pause() { wait(1.0) }\ncoro fn r() { pause()\n mark(1) }",
             &[sig()]
         )
         .is_ok()
@@ -449,4 +459,53 @@ fn the_type_table_lists_coroutines_with_their_policy() {
         t.to_json()
             .contains("\"coros\":[\"run(restart)\",\"helper(abort)\"]")
     );
+}
+
+#[test]
+fn wait_until_is_a_block_that_reads_live_state_and_the_old_forms_migrate() {
+    // `wait_until { cond }` compiles in a coroutine; `race`, `all` and the list method `all`
+    // are different things (keywords at the start of a block, a method after a dot)
+    let ok = "use time::wait_until\n\ncoro fn r(xs: [int]) { wait_until { xs.all(|x| x > 0) }\n let all = 1\n all { wait_until { all > 0 } } }";
+    assert!(
+        compile_source(ok, &[sig()]).is_ok(),
+        "{:?}",
+        compile_source(ok, &[sig()]).err()
+    );
+    // the call form is E0261 with the whole migration as the fix
+    let old = "use time::wait_until\n\ncoro fn r(ok: bool) { wait_until(|| ok) }";
+    let d = compile_source(old, &[sig()]).err().expect("E0261");
+    assert!(
+        d.iter()
+            .any(|d| d.code == "E0261" && d.message.contains("wait_until { condition }")),
+        "{d:?}"
+    );
+    let fixed = gobo_core::migrate::migrate(old);
+    assert!(fixed.contains("wait_until { ok }"), "{fixed}");
+    assert!(compile_source(&fixed, &[sig()]).is_ok());
+}
+
+#[test]
+fn tween_marks_the_place_it_changes_with_var() {
+    let old = "use time::tween\nuse math::Ease\n\ncoro fn r() { var x = 0.0\n tween(x, 1.0, 1.0, Ease::Linear) }";
+    let d = compile_source(old, &[sig()]).err().expect("E0261");
+    assert!(
+        d.iter()
+            .any(|d| d.code == "E0261" && d.message.contains("write `var`")),
+        "{d:?}"
+    );
+    let fixed = gobo_core::migrate::migrate(old);
+    assert!(fixed.contains("tween(var x,"), "{fixed}");
+    assert!(compile_source(&fixed, &[sig()]).is_ok());
+}
+
+#[test]
+fn migrate_declares_the_functions_that_wait_as_coro() {
+    let old = "use time::wait\n\nfn pause() { wait(1.0) }\nfn twice() { pause()\n pause() }\nfn plain() -> int { 1 }";
+    let fixed = gobo_core::migrate::migrate(old);
+    assert!(
+        fixed.contains("coro fn pause") && fixed.contains("coro fn twice"),
+        "{fixed}"
+    );
+    assert!(fixed.contains("\nfn plain"), "{fixed}");
+    assert!(compile_source(&fixed, &[sig()]).is_ok());
 }

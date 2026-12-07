@@ -38,7 +38,7 @@ impl Guard {
         loop {
             race {
                 self.patrol()
-                wait_until(|| self.sees_player())
+                wait_until { self.sees_player() }
             }
             if self.sees_player() { self.chase() }
         }

@@ -1451,6 +1451,18 @@ impl<'a> Parser<'a> {
             self.finish();
             return;
         }
+        // `wait_until { cond }`: suspend until the block (read live, every frame) is true
+        if self.text() == "wait_until"
+            && !self.no_struct
+            && self.tok(1).kind == K::LBrace
+            && !self.tok(1).nl_before
+        {
+            self.start(K::WaitUntilExpr);
+            self.bump();
+            self.block();
+            self.finish();
+            return;
+        }
         // a path `a::b::C`; a struct literal when the last segment is capitalized
         let mut last = self.text();
         let mut n = 0usize;

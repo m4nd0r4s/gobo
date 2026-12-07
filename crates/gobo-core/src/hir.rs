@@ -157,6 +157,10 @@ pub struct HirFn {
     pub locals: Vec<Local>,
     pub body: HExpr,
     pub span: Span,
+    /// The span of the declared name (where a quick fix puts `coro`: just before the `fn`).
+    pub name_span: Span,
+    /// Offset of the `fn` keyword in the source (0: synthesized).
+    pub fn_kw: u32,
     pub doc: String,
     pub attrs: FnAttrs,
     /// `validate T(self)`: the struct id `T`.

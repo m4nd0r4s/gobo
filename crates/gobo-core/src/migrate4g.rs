@@ -100,6 +100,10 @@ pub fn findings_homes(
     free_calls(root, src, &declared, &mut out);
     renamed_math(root, &mut out);
     l4h_forms(root, src, parsed, &declared, &mut out);
+    l4i_forms(root, src, &mut out);
+    if with_bare {
+        coro_marks(root, &mut out);
+    }
     for b in crate::ecs_bare::findings(
         &parsed.module,
         0,
@@ -682,6 +686,175 @@ fn renamed_math(root: Node<'_>, out: &mut Vec<Finding>) {
 /// the `math::` functions (one spelling: the function, which is generic over ints and floats); `ease::out_back`
 /// is `Ease::OutBack`; `yield_frame()` is `next_frame()`; `.sort_by(key)` used as a value is `.sorted_by(key)`
 /// (it sorts in place now).
+/// L4i: a function that can wait is declared `coro` (no inference). By name, over the file: a
+/// function is a coroutine when its body (outside closures) waits, uses `wait_until`/`race`/`all`/
+/// `tween`, or calls a function of that name that is one. The compiler's `E0232` is the exact
+/// check; this rule is what `gobo migrate` writes.
+fn coro_marks(root: Node<'_>, out: &mut Vec<Finding>) {
+    struct F<'t> {
+        node: Node<'t>,
+        name: String,
+        coro: bool,
+        skip: bool,
+        direct: bool,
+        calls: Vec<String>,
+    }
+    fn scan<'t>(n: Node<'t>, direct: &mut bool, calls: &mut Vec<String>) {
+        for c in n.child_nodes() {
+            match c.kind() {
+                K::ClosureExpr => continue,
+                K::ConcurrentExpr | K::WaitUntilExpr => *direct = true,
+                K::CallExpr => {
+                    if let Some(callee) = c.child_nodes().next() {
+                        let name = match callee.kind() {
+                            K::PathExpr => ident_text(callee).last().map(|s| s.to_string()),
+                            K::FieldExpr => ident_text(callee).last().map(|s| s.to_string()),
+                            _ => None,
+                        };
+                        if let Some(name) = name {
+                            if matches!(
+                                name.as_str(),
+                                "wait"
+                                    | "wait_frames"
+                                    | "next_frame"
+                                    | "yield_frame"
+                                    | "tween"
+                                    | "tween_from"
+                                    | "animate"
+                            ) {
+                                *direct = true;
+                            }
+                            calls.push(name);
+                        }
+                    }
+                }
+                _ => {}
+            }
+            scan(c, direct, calls);
+        }
+    }
+    let mut fns: Vec<F<'_>> = Vec::new();
+    walk(root, &mut |n| {
+        if n.kind() != K::FnDef {
+            return;
+        }
+        let name = ident_text(n)
+            .first()
+            .map(|s| s.to_string())
+            .unwrap_or_default();
+        let skip = n.child_nodes().any(|a| {
+            a.kind() == K::Attr
+                && ident_text(a)
+                    .first()
+                    .is_some_and(|x| matches!(*x, "on" | "system" | "test" | "validate"))
+        });
+        let (mut direct, mut calls) = (false, Vec::new());
+        if let Some(b) = n.child_node(K::Block) {
+            scan(b, &mut direct, &mut calls);
+        }
+        fns.push(F {
+            node: n,
+            name,
+            coro: n.child_node(K::CoroMark).is_some(),
+            skip,
+            direct,
+            calls,
+        });
+    });
+    let mut yields: Vec<bool> = fns.iter().map(|f| f.coro || f.direct).collect();
+    loop {
+        let mut changed = false;
+        for i in 0..fns.len() {
+            if !yields[i]
+                && fns[i]
+                    .calls
+                    .iter()
+                    .any(|c| fns.iter().zip(&yields).any(|(g, y)| *y && &g.name == c))
+            {
+                yields[i] = true;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    for (f, y) in fns.iter().zip(yields) {
+        if !y || f.coro || f.skip {
+            continue;
+        }
+        let Some(kw) = f.node.child_token(K::FnKw) else {
+            continue;
+        };
+        let at = kw.content_span().start;
+        out.push(Finding {
+            span: kw.content_span(),
+            msg: format!("`{}` can wait: declare it `coro`", f.name),
+            help: "a function that can suspend is written `coro fn`".into(),
+            edits: vec![(Span::new(at, at), "coro ".to_string())],
+        });
+    }
+}
+
+/// L4i: `wait_until(|| cond)` is `wait_until { cond }` (the block reads live state), and the
+/// place of `tween(place, ..)` / `tween_from(place, ..)` is marked `var`.
+fn l4i_forms(root: Node<'_>, src: &str, out: &mut Vec<Finding>) {
+    walk(root, &mut |n| {
+        let Some((name, _)) = call_of(n) else { return };
+        let args = args_of(n);
+        match name {
+            "wait_until" if args.len() == 1 => {
+                let a = args[0];
+                let Some(e) = a.child_nodes().next() else {
+                    return;
+                };
+                let text = if e.kind() == K::ClosureExpr {
+                    let body = e
+                        .child_nodes()
+                        .filter(|c| !matches!(c.kind(), K::ClosureParam | K::RetType))
+                        .last();
+                    let has_params = e.child_nodes().any(|c| c.kind() == K::ClosureParam);
+                    match body {
+                        Some(b) if !has_params => {
+                            let t = src
+                                [b.content_span().start as usize..b.content_span().end as usize]
+                                .trim();
+                            if b.kind() == K::Block {
+                                format!("wait_until {t}")
+                            } else {
+                                format!("wait_until {{ {t} }}")
+                            }
+                        }
+                        _ => return,
+                    }
+                } else {
+                    let t = &src[e.content_span().start as usize..e.content_span().end as usize];
+                    format!("wait_until {{ {}() }}", t.trim())
+                };
+                out.push(Finding {
+                    span: n.content_span(),
+                    msg: "`wait_until(..)` is the block form `wait_until { condition }`".into(),
+                    help: "the block reads live state every frame (a closure would capture `self` by value)".into(),
+                    edits: vec![(n.content_span(), text)],
+                });
+            }
+            "tween" | "tween_from" => {
+                let Some(a) = args.first() else { return };
+                if a.child_token(K::VarKw).is_none() {
+                    let at = a.content_span().start;
+                    out.push(Finding {
+                        span: a.content_span(),
+                        msg: format!("`{name}` changes its first argument: write `var`"),
+                        help: format!("`{name}(var self.x, ..)`: mutation is always marked"),
+                        edits: vec![(Span::new(at, at), "var ".to_string())],
+                    });
+                }
+            }
+            _ => {}
+        }
+    });
+}
+
 fn l4h_forms(
     root: Node<'_>,
     src: &str,

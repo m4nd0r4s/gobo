@@ -170,6 +170,7 @@ kinds!(
     RemovedExpr,
     CoroMark,
     ConcurrentExpr,
+    WaitUntilExpr,
     AccessExpr,
     ErrorNode,
 );

@@ -235,6 +235,8 @@ pub struct FnDecl {
     pub doc: String,
     /// Declared `coro`: the function may suspend (`wait`, `yield_frame`, `race`, `all`).
     pub coro: bool,
+    /// Offset of the `fn` keyword (where a quick fix writes `coro `).
+    pub fn_kw: u32,
 }
 
 /// `validate Type(self) -> [Problem] { .. }`

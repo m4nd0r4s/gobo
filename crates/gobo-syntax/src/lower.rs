@@ -784,6 +784,9 @@ impl Cx<'_> {
             attrs: self.attrs(n),
             doc: doc_of(n),
             coro: n.child_node(K::CoroMark).is_some(),
+            fn_kw: n
+                .child_token(K::FnKw)
+                .map_or_else(|| ident(n).span.start, |t| t.content_span().start),
         }
     }
 
@@ -1056,6 +1059,35 @@ impl Cx<'_> {
                     None => ExprKind::Error,
                 }
             }
+            // `wait_until { cond }` is the call of the checker's own `wait_until` with a closure of
+            // no parameters; the sugar pass turns it into a loop that reads the live state
+            K::WaitUntilExpr => match nodes().find(|b| b.kind() == K::Block) {
+                Some(b) => {
+                    let bspan = trimmed(b);
+                    let body = Expr {
+                        kind: ExprKind::Block(self.block(b)),
+                        span: bspan,
+                    };
+                    ExprKind::Call {
+                        callee: Box::new(Expr {
+                            kind: ExprKind::Path("wait_until".to_string()),
+                            span,
+                        }),
+                        args: vec![Arg {
+                            var: false,
+                            expr: Expr {
+                                kind: ExprKind::Closure {
+                                    params: vec![],
+                                    ret: None,
+                                    body: Box::new(body),
+                                },
+                                span: bspan,
+                            },
+                        }],
+                    }
+                }
+                None => ExprKind::Error,
+            },
             K::LoopExpr => match nodes().find(|b| b.kind() == K::Block) {
                 Some(b) => ExprKind::Loop(self.block(b)),
                 None => ExprKind::Error,

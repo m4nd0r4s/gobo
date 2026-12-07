@@ -97,7 +97,7 @@
     },
     "keywords": {
       "patterns": [
-        { "name": "keyword.control.gobo", "match": "\\b(if|else|while|for|in|loop|break|continue|return|match|race|all)\\b" },
+        { "name": "keyword.control.gobo", "match": "\\b(if|else|while|for|in|loop|break|continue|return|match|race|all|wait_until)\\b" },
         { "name": "storage.modifier.gobo", "match": "\\b(export|requires|test|module|use)\\b" },
         { "name": "keyword.operator.word.gobo", "match": "\\b(and|or|not|as)\\b" },
         { "name": "variable.language.self.gobo", "match": "\\bself\\b" }

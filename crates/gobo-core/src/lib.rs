@@ -145,11 +145,6 @@ fn ease_apply(e: Ease, k0: float) -> float {
         Ease::Smooth => k * k * (3.0 - 2.0 * k),
     }
 }
-/// Wait until `pred()` holds, checking once per frame. (Written with a closure literal,
-/// `wait_until(|| cond)` is rewritten into a loop that reads the live `self`.)
-coro fn wait_until(pred: fn() -> bool) {
-    while not pred() { yield_frame() }
-}
 /// For `secs` seconds call `f(k)` once per frame with the eased progress, ending on exactly 1.
 coro fn animate(secs: float, e: Ease, f: fn(float)) {
     var t = 0.0

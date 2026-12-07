@@ -732,6 +732,7 @@ impl Checker<'_> {
                     attrs: Vec::new(),
                     doc: String::new(),
                     coro: false,
+                    fn_kw: 0,
                 }),
                 _ => None,
             })
@@ -1364,6 +1365,8 @@ impl Checker<'_> {
             locals: std::mem::take(&mut self.locals),
             body: hx(Ty::Unit, HKind::Unit, f.span),
             span: f.span,
+            name_span: f.name.span,
+            fn_kw: f.fn_kw,
             doc: f.doc.clone(),
             attrs: self.fn_attrs(&f.attrs),
             validate_of,
@@ -1445,6 +1448,8 @@ impl Checker<'_> {
             locals: std::mem::take(&mut self.locals),
             body,
             span: f.span,
+            name_span: f.name.span,
+            fn_kw: f.fn_kw,
             doc: f.doc.clone(),
             attrs: self.fn_attrs(&f.attrs),
             validate_of,
@@ -1635,6 +1640,7 @@ impl Checker<'_> {
                 attrs: Vec::new(),
                 doc: v.doc.clone(),
                 coro: false,
+                fn_kw: 0,
             });
         }
         out
