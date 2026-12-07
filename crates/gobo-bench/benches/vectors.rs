@@ -37,10 +37,14 @@ fn run(n: int) -> float {{\n\
 
 fn main() {
     let src = src();
-    println!("# vector micro bench ({} spelling), 2,000,000 iterations\n", if NEW { "L4h" } else { "L4g" });
+    println!(
+        "# vector micro bench ({} spelling), 2,000,000 iterations\n",
+        if NEW { "L4h" } else { "L4g" }
+    );
     for d in [Dispatch::Match, Dispatch::Threaded] {
-        let prog = compile_source(&src, &[])
-            .unwrap_or_else(|e| panic!("{}", gobo_core::render_diagnostics("bench.gobo", &src, &e)));
+        let prog = compile_source(&src, &[]).unwrap_or_else(|e| {
+            panic!("{}", gobo_core::render_diagnostics("bench.gobo", &src, &e))
+        });
         let mut vm = Vm::new(
             Arc::new(prog),
             vec![],
@@ -54,9 +58,16 @@ fn main() {
         let id = vm.program().func_index("run").unwrap();
         let s = measure(2, 9, || {
             let mut ret = [0u64];
-            unsafe { vm.call(std::ptr::null_mut(), id, &[2_000_000], &mut ret).unwrap() };
+            unsafe {
+                vm.call(std::ptr::null_mut(), id, &[2_000_000], &mut ret)
+                    .unwrap()
+            };
             ret[0]
         });
-        println!("{d:?}: min {:.2} ms, median {:.2} ms", ms(s.min), ms(s.median));
+        println!(
+            "{d:?}: min {:.2} ms, median {:.2} ms",
+            ms(s.min),
+            ms(s.median)
+        );
     }
 }
