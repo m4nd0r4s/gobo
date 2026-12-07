@@ -34,6 +34,9 @@ fuzz_target!(|data: &[u8]| {
             rc_locals: 4,
             rc_regs: 8,
  closure_sig: None,
+            // half the inputs may yield, so `Suspend` and `Spawn` are verified both ways
+            may_yield: n % 2 == 0,
+            self_stride: 0,
         }],
         host: vec![],
         structs: vec![],

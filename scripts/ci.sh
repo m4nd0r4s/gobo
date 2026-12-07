@@ -83,7 +83,7 @@ if [ "$secs" != 0 ] && command -v cargo-fuzz >/dev/null 2>&1 && rustup toolchain
     # the sanitizer retains freed memory on macOS: do not trip over its RSS accounting
     # the corpus of the syntax tests (including the L3 coroutine syntax) seeds every target, and
     # fuzz/gobo.dict gives libFuzzer the vocabulary
-    (cd fuzz && cargo +nightly fuzz run "$t" "corpus/$t" ../crates/gobo-syntax/tests/corpus -- -max_total_time="$secs" -rss_limit_mb=8192 -dict=gobo.dict)
+    (cd fuzz && mkdir -p "corpus/$t" && cargo +nightly fuzz run "$t" "corpus/$t" ../crates/gobo-syntax/tests/corpus -- -max_total_time="$secs" -rss_limit_mb=8192 -dict=gobo.dict)
   done
 else
   echo "SKIP: fuzzing (needs cargo-fuzz and a nightly toolchain, or GOBO_FUZZ_SECS=0)"
