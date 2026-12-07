@@ -301,6 +301,15 @@ impl TypeTable {
             .iter()
             .skip(hir.prelude_fns)
             .filter(|f| f.validate_of.is_none() && f.closure_sig.is_none() && !f.name.contains('<'))
+            // methods of prelude types (`Timer::tick`) belong to the std, not to the module
+            .filter(|f| {
+                f.name.split_once("::").is_none_or(|(ty, _)| {
+                    hir.structs
+                        .iter()
+                        .position(|s| s.name == ty)
+                        .is_none_or(|sid| sid >= hir.prelude_structs)
+                })
+            })
             .map(|f| FnDesc {
                 name: f.name.clone(),
                 doc: f.doc.clone(),
