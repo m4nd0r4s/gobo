@@ -6,17 +6,39 @@ const { LanguageClient, TransportKind } = require('vscode-languageclient/node');
 
 let client;
 
-function serverCommand() {
-  const configured = vscode.workspace.getConfiguration('gobo').get('server.path');
-  if (configured) return configured;
-  const exe = process.platform === 'win32' ? 'gobo-lsp.exe' : 'gobo-lsp';
-  for (const folder of vscode.workspace.workspaceFolders || []) {
-    for (const profile of ['editor', 'release', 'debug']) {
-      const candidate = path.join(folder.uri.fsPath, 'target', profile, exe);
+// Where to look for a binary built in this repo: every workspace folder and its parents
+// (so opening `examples/debug` still finds the repo's `target/`), then the repo the
+// extension itself lives in (`editors/vscode` -> repo root).
+function searchRoots() {
+  const roots = [];
+  const add = (dir) => {
+    while (dir && !roots.includes(dir)) {
+      roots.push(dir);
+      const up = path.dirname(dir);
+      if (up === dir) break;
+      dir = up;
+    }
+  };
+  for (const folder of vscode.workspace.workspaceFolders || []) add(folder.uri.fsPath);
+  add(path.resolve(__dirname, '..', '..'));
+  return roots;
+}
+
+function findBinary(name, profiles) {
+  const exe = process.platform === 'win32' ? `${name}.exe` : name;
+  for (const root of searchRoots()) {
+    for (const profile of profiles) {
+      const candidate = path.join(root, 'target', profile, exe);
       if (fs.existsSync(candidate)) return candidate;
     }
   }
   return exe; // on the PATH
+}
+
+function serverCommand() {
+  const configured = vscode.workspace.getConfiguration('gobo').get('server.path');
+  if (configured) return configured;
+  return findBinary('gobo-lsp', ['editor', 'release', 'debug']);
 }
 
 function settings() {
@@ -37,14 +59,7 @@ function settings() {
 function cliCommand() {
   const configured = vscode.workspace.getConfiguration('gobo').get('cli.path');
   if (configured) return configured;
-  const exe = process.platform === 'win32' ? 'gobo.exe' : 'gobo';
-  for (const folder of vscode.workspace.workspaceFolders || []) {
-    for (const profile of ['release', 'debug', 'editor']) {
-      const candidate = path.join(folder.uri.fsPath, 'target', profile, exe);
-      if (fs.existsSync(candidate)) return candidate;
-    }
-  }
-  return exe;
+  return findBinary('gobo', ['release', 'debug', 'editor']);
 }
 
 async function start(context) {

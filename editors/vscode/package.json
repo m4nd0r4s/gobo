@@ -61,7 +61,7 @@
         "gobo.server.path": {
           "type": "string",
           "default": "",
-          "description": "The gobo-lsp executable. Empty: look for target/editor/gobo-lsp, target/release/gobo-lsp and target/debug/gobo-lsp in the workspace, then gobo-lsp on the PATH."
+          "description": "The gobo-lsp executable. Empty: look for target/editor/gobo-lsp, target/release/gobo-lsp and target/debug/gobo-lsp in the workspace folder or any folder above it, then next to this extension, then gobo-lsp on the PATH."
         },
         "gobo.hints.types": {
           "type": "boolean",
@@ -106,7 +106,7 @@
         "gobo.cli.path": {
           "type": "string",
           "default": "",
-          "description": "The gobo executable (runs `gobo dap` to debug a script or a test, and `gobo test`). Empty: target/release/gobo or target/debug/gobo in the workspace, then gobo on the PATH."
+          "description": "The gobo executable (runs `gobo dap` to debug a script or a test, and `gobo test`). Empty: target/release/gobo or target/debug/gobo in the workspace folder or any folder above it, then next to this extension, then gobo on the PATH."
         }
       }
     },
