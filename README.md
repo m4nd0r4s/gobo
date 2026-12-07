@@ -4,7 +4,7 @@ A statically typed, hot-reloadable scripting language embedded in Rust. A *gobo*
 
 Gobo is designed as **the scripting language of [Prism Studio](../prism-studio)**: behaviours, editor extensions, data validation and gameplay for an opinionated Bevy workflow. Its core has **no dependency on Bevy or Prism** and can be embedded in any Rust host; `bevy_gobo` adds the Bevy ECS binding.
 
-> Status: **L2 delivered (2026-12-07): behaviours, the ECS vocabulary, `bevy_gobo`, hot reload with state, the scene round trip of exports, and the decision gate** (Gobo against Luau and Rhai; verdict: continue with Gobo, for the editor's sake, not for speed). See [docs/language-l2.md](docs/language-l2.md) and the guide [docs/guide/behaviours.md](docs/guide/behaviours.md). Next: L3 (coroutines), starting with the cost of component byte access.
+> Status: **L3 delivered (2026-12-07): coroutines and tasks (`coro`, `wait`, `race`, `all`, owned tasks, `@reload` policies), `tween` and easing, `get`/`has`/`res`, five examples (Turret both ways, identical frame by frame), B2, and the Luau native/bulk gate.** See [docs/language-l3.md](docs/language-l3.md). Next: L4a (editor intelligence). Before it, **L2 delivered (2026-12-07): behaviours, the ECS vocabulary, `bevy_gobo`, hot reload with state, the scene round trip of exports, and the decision gate** (Gobo against Luau and Rhai; verdict: continue with Gobo, for the editor's sake, not for speed). See [docs/language-l2.md](docs/language-l2.md) and the guide [docs/guide/behaviours.md](docs/guide/behaviours.md).
 >
 > Earlier: **L1 "Gobo Lite" delivered** (L1 on 2026-12-06, L1b on 2026-12-07): heap objects, enums, `match`, `Result`, tuples, closures, `Map`/`Set`, generics, traits, the Studio-facing type table, host binding with strings and structs and the `.goboi` interface, `gobo fmt` and `gobo test`, the CLI and REPL. See [docs/language-l1b.md](docs/language-l1b.md) and [docs/language-l1.md](docs/language-l1.md) (what was built, the measurements, what is left) and the L0 verdicts in [docs/language-spikes.md](docs/language-spikes.md). 
 
@@ -12,6 +12,7 @@ Gobo is designed as **the scripting language of [Prism Studio](../prism-studio)*
 - **L0 report (verdicts and numbers):** [docs/language-spikes.md](docs/language-spikes.md)
 - **L1 report:** [docs/language-l1.md](docs/language-l1.md)
 - **L1b report:** [docs/language-l1b.md](docs/language-l1b.md)
+- **L3 report (coroutines, tasks, B2):** [docs/language-l3.md](docs/language-l3.md)
 - **L2 report and the decision gate:** [docs/language-l2.md](docs/language-l2.md); **guide:** [docs/guide/behaviours.md](docs/guide/behaviours.md)
 - **History:** it grew out of the *Ferrule* design ([v0.1](docs/history/ferrule-proposta.md), [review](docs/history/ferrule-review-v1.md), [v2](docs/history/ferrule-proposta-v2.md), in Portuguese).
 - **Companion projects:** [Prism](../prism) (materials, compute, VFX and shader graph for Bevy) and [Prism Studio](../prism-studio) (the editor).
@@ -30,7 +31,7 @@ crates/                     the Cargo workspace (edition 2024, stable Rust)
   gobo-bench                benchmarks against Lua 5.4 (mlua is a dev-dependency here and nowhere else)
 bevy/                       NOT a member of the workspace: its own workspace, lockfile and target dir (Bevy 0.20.1)
   bevy_gobo                 GoboPlugin, behaviours as components over a dense arena, systems and queries, reload, scenes
-  gate                      the L2 decision gate: Gobo, Luau (mlua) and Rhai on the same Bevy world
+  gate                      the decision gate and B2: Gobo, Luau (mlua, interpreter and native code generation) and Rhai on the same Bevy world
 spikes/                     NOT workspace members: own lockfile and target dir
   lossless-tree             rowan against the hand-rolled tree (rowan lives only here)
   bevy                      10,000 behaviours in a Bevy 0.20.1 exclusive system; reflection bridge cost
