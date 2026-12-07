@@ -46,3 +46,11 @@ harness = false
 [[bench]]
 name = "debugger"
 harness = false
+
+[[bench]]
+name = "vectors"
+harness = false
+
+[features]
+# the L4g spelling of the vector bench (`Vec3(..)`, `dot(a, b)`), for before/after runs against an L4g tree
+l4g = []

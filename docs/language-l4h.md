@@ -84,11 +84,40 @@ let tint = #6B9B3A                      // Color (sRGB hex -> linear), a constan
 
 ## 4. Numbers
 
-TBD-NUMBERS
+Same machine, quiet, the L4g tree (commit `64294c3`, built in a scratch directory) against this tree, one run after the other
+(`cargo bench -p gobo-bench`, min of the runs; the new `vectors` bench is in `crates/gobo-bench/benches/vectors.rs`, with a
+feature `l4g` that spells the same program the L4g way):
+
+| | L4g | L4h |
+|---|---|---|
+| fib(30), match / threaded | 26.13 / 17.67 ms (Lua 5.4: 22.0 ms) | 27.32 / 17.21 ms (Lua 5.4: 22.0 ms) |
+| n-body unrolled, threaded | 49.5 ms | 51.4 ms |
+| n-body arrays, threaded | 128.9 ms | 127.3 ms |
+| B1 `pure_update` threaded / match, bulk 10k | 0.052 / 0.091 ms | 0.052 / 0.088 ms |
+| B1 `read_update` threaded / match | 0.082 / 0.128 ms | 0.082 / 0.122 ms |
+| B1 `empty_update` threaded | 0.038 ms | 0.038 ms |
+| vector micro bench (2,000,000 iterations of `p + v * dt`, `dot`, `length`, `Vec3::new`), match / threaded | 48.8 / 45.1 ms | 47.5 / 45.4 ms |
+| compiling a small program (`compile_source`, per call) | 0.207 ms | **0.146 ms** (the prelude's methods are not cloned any more) |
+| `mutated_sources_never_panic` (60,000 compiles) | 84 s | 62 s |
+| language server keystroke, 2,000 lines / 8 files, p50 | 5.00 / 6.39 ms | 5.18 / 6.16 ms |
+
+No regression beyond noise: nothing on the runtime path changed (the new ops are used only by the new methods; `Vec3` is the
+same intrinsic and the same `V3*` ops).
+
+**Language server.** The 3.6 ms of L4a and the 4.8 ms of L4g are not what this machine gives today (5.0 ms for the L4g tree), so the
+comparison that matters is L4g against L4h: parity. A `sample` profile of 1,500 keystrokes (`LAT_ITERS` loop on the latency test)
+says where the 5 ms go: `ecs::desugar` 23% of the flush (it clones and walks the whole module), the checker 22%, `resolve::index`
+24%, the incremental reparse and the drop of the previous analysis 30%, `with_prelude` 7%. The prelude's growth (about 80 new methods)
+would have cost a visible share of that; keeping the methods in a static table is what kept the number flat. Fix ideas are in bead
+`gobo-i2v.146`.
 
 ## 5. Volley
 
-TBD-VOLLEY
+`gobo migrate scripts` rewrote `Vec3(` to `Vec3::new(`; by hand: `spots.is_empty()`, component writes
+(`t.translation.x = x` instead of copying the vector), and formatted logs (`{g.elapsed:0.0} s`, `score {g.score:0000}`).
+`scripts/*.gobo` 305 lines (as at L4g), Rust unchanged. `cargo build --release`; `gobo check scripts` 0 errors;
+`VOLLEY_AUTOPLAY=1 VOLLEY_EXIT_AFTER=30` clears the formation (20.3 s, score 1200) and restarts; hot reload (`base_speed()`
+edited while it ran) reaches the Director; `docs/img/volley-1.png` refreshed; "After L4h" in `docs/findings.md`.
 
 ## 6. Not done, and why (label `l4h-followup`)
 

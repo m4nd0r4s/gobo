@@ -384,7 +384,7 @@ fn tween_moves_a_place_and_lands_exactly() {
 
 use ecs::{@behaviour, @on}
 use time::tween
-use math::Vec3
+use math::{Ease, Vec3}
 @behaviour(requires: [Transform])
 struct Slider {
     var width: float = 1.0
@@ -393,8 +393,8 @@ struct Slider {
 
 impl Slider {
     @on(run) coro run(var self) {
-        tween(self.width, 5.0, 1.0, ease::linear)
-        tween(self.transform.translation, Vec3::new(4.0, 0.0, 0.0), 0.5, ease::in_out_cubic)
+        tween(self.width, 5.0, 1.0, Ease::Linear)
+        tween(self.transform.translation, Vec3::new(4.0, 0.0, 0.0), 0.5, Ease::InOutCubic)
         self.done = true
     }
 }
