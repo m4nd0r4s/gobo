@@ -1,0 +1,2 @@
+# A script root: every .gobo file below this directory is a module, named by its path
+# (bullets.gobo is `bullets`, enemies/formation.gobo is `enemies::formation`).

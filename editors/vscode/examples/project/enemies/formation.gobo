@@ -1,0 +1,15 @@
+use bullets::{Bullet, Kind}
+
+/// The bullets a wave of `n` enemies fires: every other enemy fires a fast one.
+fn volley(n: int) -> [Bullet] {
+    var out: [Bullet] = []
+    for i in 0..n {
+        let kind = if i % 2 == 0 { Kind::Slow } else { Kind::Fast }
+        out.push(bullets::spawn(kind))
+    }
+    out
+}
+
+test "a volley has one bullet per enemy" {
+    assert_eq(volley(5).len(), 5)
+}

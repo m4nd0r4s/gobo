@@ -1,0 +1,20 @@
+use bullets::*
+use enemies::formation
+
+fn farthest(dt: float) -> float {
+    var best = 0.0
+    for b in formation::volley(4) {
+        best = max(best, advanced(b, dt))
+    }
+    best
+}
+
+fn main() -> float {
+    let d = farthest(2.0)
+    print("farthest after 2 s: {d}")
+    d
+}
+
+test "main reaches the fast bullets" {
+    assert_eq(farthest(2.0), 50.0)
+}

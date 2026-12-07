@@ -1,0 +1,31 @@
+/// How fast a bullet flies.
+enum Kind { Slow, Fast }
+
+/// A bullet in flight (a component: the systems below find it with a query).
+component Bullet {
+    x: float = 0.0
+    speed: float = 10.0
+    kind: Kind = Kind::Slow
+}
+
+fn speed_of(kind: Kind) -> float {
+    match kind {
+        Kind::Slow => 10.0,
+        Kind::Fast => 25.0,
+    }
+}
+
+fn spawn(kind: Kind) -> Bullet {
+    Bullet { speed: speed_of(kind), kind: kind }
+}
+
+/// Where a bullet is after `dt` seconds.
+fn advanced(b: Bullet, dt: float) -> float {
+    b.x + b.speed * dt
+}
+
+test "a fast bullet outruns a slow one" {
+    let slow = spawn(Kind::Slow)
+    let fast = spawn(Kind::Fast)
+    assert(advanced(fast, 1.0) > advanced(slow, 1.0))
+}
