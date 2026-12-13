@@ -142,7 +142,10 @@ fn buttons_axes_and_the_composite_wasd_read_from_the_devices() {
     press(&mut app, KeyCode::KeyW);
     app.update();
     let s = seen(&app);
-    assert!((f(&s, "mx") - 0.7071).abs() < 1e-3 && (f(&s, "my") - 0.7071).abs() < 1e-3);
+    assert!(
+        (f(&s, "mx") - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-3
+            && (f(&s, "my") - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-3
+    );
     press(&mut app, KeyCode::ArrowLeft);
     release(&mut app, KeyCode::KeyD);
     release(&mut app, KeyCode::KeyW);

@@ -1,5 +1,6 @@
 //! Hot reload with state, `@was`, the report, rejections; the fixed-step and late hooks.
 use bevy::prelude::*;
+use bevy_gobo::State;
 use bevy_gobo::*;
 use gobo_core::schema::Value;
 

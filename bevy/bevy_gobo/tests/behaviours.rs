@@ -1,5 +1,6 @@
 //! The proposal's behaviour examples, run headless in a Bevy app and asserted.
 use bevy::prelude::*;
+use bevy_gobo::State;
 use bevy_gobo::*;
 use gobo_core::schema::Value;
 

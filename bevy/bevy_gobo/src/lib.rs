@@ -34,6 +34,8 @@ pub use input::{
 };
 pub use log::LogRouter;
 pub use runtime::*;
+// Explicit so it wins over the `State` of bevy_state (a glob of the prelude below).
+pub use runtime::State;
 pub use scripts::GoboScriptsPlugin;
 pub use state::{GoboState, GoboStates, MAX_STATES};
 

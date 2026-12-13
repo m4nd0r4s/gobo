@@ -3,6 +3,7 @@
 //! view of the debugger. All headless, with a fixed `dt` of 1/64 s (exact in binary, so a wait
 //! of 0.5 s is exactly 32 frames).
 use bevy::prelude::*;
+use bevy_gobo::State;
 use bevy_gobo::*;
 use gobo_core::schema::Value;
 

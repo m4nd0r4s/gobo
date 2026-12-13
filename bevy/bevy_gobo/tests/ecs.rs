@@ -1,6 +1,7 @@
 //! Script systems, queries and filters, components, events, messages, change hooks, the
 //! lifecycle, traps and the reflection bridge, headless.
 use bevy::prelude::*;
+use bevy_gobo::State;
 use bevy_gobo::*;
 use gobo::GoboData;
 use gobo_core::schema::Value;
