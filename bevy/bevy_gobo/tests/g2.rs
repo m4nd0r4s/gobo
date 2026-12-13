@@ -79,7 +79,7 @@ fn run() {
     if op == 29 { c.b = save::has("seen_intro") }
     if op == 30 { save::flush() }
     if op == 31 { c.b = save::profile() == "ben" }
-    if op == 32 { save::remove("highscore") }
+    if op == 32 { save::forget("highscore") }
     if op == 40 { c.b = app::env("GOBO_G2_TEST_UNSET", "fallback") == "fallback" }
     if op == 41 { input::rebind(Action::Fire, "key:KeyF"); }
     if op == 42 { input::reset_bindings(Action::Fire) }

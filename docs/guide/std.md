@@ -201,3 +201,10 @@ Rules worth knowing:
 - **Cost** (release, 5 M-element `0..n` filter+map+sum): a hand written `for` loop 9 ns an element, the fused chain 26 ns
   (each closure is still one VM call), the eager list version 30 ns plus a list per step. The chain allocates nothing.
   Inlining literal closures is bead `gobo-29b`.
+
+## Host modules of the game (G1, G2)
+
+The standard modules above are the language's. A game adds its own through the host (`bevy_gobo` does these):
+`input` and `state` ([input and states](input-and-states.md)), and, since G2, `scene`, `asset`, `audio`, `camera`, `save` and
+`app` ([scenes, assets, audio, camera and save](scenes-assets-audio-camera-save.md)). Each function has a `///` doc in the
+generated `host.goboi`, which hover and completion show. Qualify them (`audio::play(..)`); they are not in the prelude.

@@ -468,7 +468,7 @@ impl SaveApi {
         save(ctx).get(&key).is_some()
     }
     /// Forget the value under `key`.
-    pub fn remove(ctx: &mut HostCtx, key: String) {
+    pub fn forget(ctx: &mut HostCtx, key: String) {
         save(ctx).remove(&key);
     }
     /// Switch to another player's progress (a new profile starts empty). Preferences stay.

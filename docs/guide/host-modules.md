@@ -174,4 +174,6 @@ modules and types a file uses are added. Types of the host interface are importe
 does the same to the string literals of `.rs` files. The language server offers it as a quick fix on the first
 error of each kind in a file.
 
-See also [input and states](input-and-states.md) (the `input` and `state` modules of G1).
+See also [input and states](input-and-states.md) (the `input` and `state` modules of G1) and
+[scenes, assets, audio, camera and save](scenes-assets-audio-camera-save.md) (G2; the `///` doc of a host function reaches
+the generated `.goboi` and so hover and completion).

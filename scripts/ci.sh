@@ -12,7 +12,8 @@
 #    `threaded_dispatch_does_not_grow_the_native_stack` (50 M iterations and a 3,000-deep
 #    recursion): if LLVM stops emitting sibling calls on a target, that test overflows the stack
 #    or fails, and `Dispatch::Threaded` must not be the default there (keep `Match`);
-# 5. bevy_gobo (its own workspace under bevy/): fmt, clippy -D warnings and its tests (the
+# 5. bevy_gobo and bevy_gobo_scene (their own workspace under bevy/; fmt is per package, because `--all`
+#    would also format the path dependencies: Prism and the Studio's `prism_scene`): fmt, clippy -D warnings and its tests (the
 #    behaviours, systems, queries, reload and scene round trips, headless in a Bevy app);
 #    GOBO_CI_BEVY=0 skips it (it compiles Bevy);
 # 6. the swap seam: the rowan differential test of the spikes (skipped if rowan is not
@@ -84,7 +85,7 @@ done
 
 if [ "${GOBO_CI_BEVY:-1}" != 0 ]; then
   step "bevy_gobo: fmt, clippy, tests (bevy/, its own workspace)"
-  (cd bevy && cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace)
+  (cd bevy && cargo fmt -p bevy_gobo -p bevy_gobo_scene -p gobo-gate -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace)
 else
   echo "SKIP: bevy_gobo (GOBO_CI_BEVY=0)"
 fi

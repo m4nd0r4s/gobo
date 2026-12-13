@@ -116,7 +116,7 @@ fn get_string(key: string, default: string) -> string
 /// Is there a value under `key`?
 fn has(key: string) -> bool
 /// Forget the value under `key`.
-fn remove(key: string)
+fn forget(key: string)
 /// Switch to another player's progress (a new profile starts empty). Preferences stay.
 fn use_profile(name: string)
 /// The profile in use (`"default"` until `use_profile`).
