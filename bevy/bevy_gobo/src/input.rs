@@ -378,6 +378,8 @@ pub struct GoboInput {
     pub gamepad_connected: bool,
     /// Sticks and axes under this are zero.
     pub deadzone: f32,
+    /// Bumped by every rebind and reset: the `save` module persists the bindings when it changes.
+    version: u64,
 }
 
 impl GoboInput {
@@ -411,6 +413,7 @@ impl GoboInput {
             mouse_delta: Vec2::ZERO,
             gamepad_connected: false,
             deadzone: 0.15,
+            version: 0,
         })
     }
 
@@ -468,6 +471,46 @@ impl GoboInput {
             .index(action)
             .ok_or_else(|| format!("no action `{action}`"))?;
         self.actions[i].def.bindings = vec![b];
+        self.version += 1;
+        Ok(())
+    }
+
+    /// How many times a binding was changed (a rebind or a reset).
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    /// The actions whose bindings are not the file's, with their bindings in the spelling
+    /// `rebind` takes: what a game saves to keep a player's rebinding. An action with a binding
+    /// that has no short spelling (a composite) is left out.
+    pub fn rebound(&self) -> Vec<(String, Vec<String>)> {
+        self.actions
+            .iter()
+            .filter(|a| a.def.bindings != a.original)
+            .filter_map(|a| {
+                let specs: Vec<String> = a.def.bindings.iter().map(Binding::spec).collect();
+                specs
+                    .iter()
+                    .all(|s| Binding::parse(s).is_ok())
+                    .then(|| (a.def.name.clone(), specs))
+            })
+            .collect()
+    }
+
+    /// Replace the bindings of an action by these (`key:KeyF`, ..) without counting it as a
+    /// change: what loading a saved rebinding does.
+    pub fn restore(&mut self, action: &str, specs: &[String]) -> Result<(), String> {
+        let bs = specs
+            .iter()
+            .map(|s| Binding::parse(s))
+            .collect::<Result<Vec<_>, _>>()?;
+        if bs.is_empty() {
+            return Err("no bindings".into());
+        }
+        let i = self
+            .index(action)
+            .ok_or_else(|| format!("no action `{action}`"))?;
+        self.actions[i].def.bindings = bs;
         Ok(())
     }
 
@@ -475,6 +518,7 @@ impl GoboInput {
     pub fn reset(&mut self, action: &str) {
         if let Some(i) = self.index(action) {
             self.actions[i].def.bindings = self.actions[i].original.clone();
+            self.version += 1;
         }
     }
 

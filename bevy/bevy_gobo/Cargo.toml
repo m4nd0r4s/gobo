@@ -7,7 +7,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-bevy = { workspace = true, features = ["bevy_log", "bevy_window", "bevy_state", "gamepad"] }
+bevy = { workspace = true, features = ["bevy_log", "bevy_window", "bevy_state", "gamepad", "bevy_audio", "bevy_camera"] }
 ron = "0.12"
 serde = { version = "1", features = ["derive"] }
 gobo = { workspace = true }

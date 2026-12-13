@@ -2,6 +2,7 @@
 //! the row functions queries and commands compile to.
 use crate::codec::ComponentCodec;
 use crate::columns::Columns;
+use bevy::app::AppExit;
 use bevy::ecs::archetype::ArchetypeId;
 use bevy::ecs::change_detection::Tick;
 use bevy::ecs::component::ComponentId;
@@ -228,6 +229,23 @@ impl TimeApi {
         if let Some(mut t) = ctx.world().get_resource_mut::<Time<Virtual>>() {
             t.unpause();
         }
+    }
+}
+
+pub struct AppApi;
+#[gobo::module(name = "app", ctx = HostCtx)]
+impl AppApi {
+    /// The environment variable `name`, or `default` when it is not set or empty (`app::env("VOLLEY_LEVEL", "levels/arena.scene.ron")`).
+    pub fn env(ctx: &mut HostCtx, name: String, default: String) -> String {
+        let _ = ctx;
+        std::env::var(&name)
+            .ok()
+            .filter(|v| !v.is_empty())
+            .unwrap_or(default)
+    }
+    /// Ask the app to exit (it finishes the frame first).
+    pub fn quit(ctx: &mut HostCtx) {
+        ctx.world().write_message(AppExit::Success);
     }
 }
 

@@ -14,6 +14,8 @@
 //! * [`GoboWorld`] is the world API: load and reload scripts, attach behaviours with a scene's
 //!   RON blob, read and write exports, enable and disable, resume a faulted behaviour.
 #![allow(unsafe_code)]
+mod audio;
+mod camera;
 mod codec;
 mod columns;
 mod debug;
@@ -21,10 +23,13 @@ mod host;
 mod input;
 mod log;
 mod runtime;
+mod save;
 mod scripts;
 mod state;
 pub mod testing;
 
+pub use audio::{Bus, GoboAudio, MusicTrack, Played, SfxSound};
+pub use camera::{CameraRig, main_camera, screen_to_world, world_to_screen};
 pub use codec::*;
 pub use debug::{GoboDebugPlugin, GoboDebugServer};
 pub use host::HostCtx;
@@ -36,6 +41,7 @@ pub use log::LogRouter;
 pub use runtime::*;
 // Explicit so it wins over the `State` of bevy_state (a glob of the prelude below).
 pub use runtime::State;
+pub use save::{GoboSave, GoboSavePlugin, SaveValue, data_dir};
 pub use scripts::GoboScriptsPlugin;
 pub use state::{GoboState, GoboStates, MAX_STATES};
 
@@ -65,6 +71,10 @@ impl Plugin for GoboPlugin {
         rt.register_codec(Arc::new(TransformCodec::new(app.world_mut())));
         app.insert_resource(rt);
         state::build(app);
+        app.init_resource::<Time<Real>>();
+        audio::build(app);
+        camera::build(app);
+        save::build(app);
         app.add_systems(Update, script_stage.in_set(ScriptSet::Update));
         app.add_systems(
             FixedUpdate,
