@@ -1,0 +1,234 @@
+//! G1: the `input` module: an action map (`.input.ron`) read in scripts as typed actions, from
+//! Bevy's `ButtonInput` resources, injected from Rust, and rebound at run time. Headless.
+use bevy::input::ButtonInput;
+use bevy::input::keyboard::KeyCode;
+use bevy::input::mouse::{AccumulatedMouseMotion, MouseButton};
+use bevy::prelude::*;
+use bevy_gobo::*;
+use gobo_core::schema::Value;
+
+const MAP: &str = r#"
+(
+    actions: [
+        (name: "move", kind: Vec2, bindings: [
+            Keys(up: ["W", "ArrowUp"], down: ["S", "ArrowDown"], left: ["A", "ArrowLeft"], right: ["D", "ArrowRight"]),
+            Stick("Left"),
+        ]),
+        (name: "fire", kind: Button, bindings: [Key("Space"), Mouse("Left"), Pad("South")]),
+        (name: "zoom", kind: Axis, bindings: [KeyAxis(neg: ["Q"], pos: ["E"]), PadAxis("RightStickY")]),
+        (name: "pause_game", kind: Button, bindings: [Key("Escape")]),
+    ],
+)
+"#;
+
+const SRC: &str = r#"
+use ecs::{@system, @resource, res}
+use input::Action
+
+@resource struct Seen {
+    fire: bool = false,
+    fired: int = 0,
+    released: int = 0,
+    mx: float = 0.0,
+    my: float = 0.0,
+    zoom: float = 0.0,
+    pause: bool = false,
+    pad: bool = false,
+    dx: float = 0.0,
+}
+
+@resource struct Cmd { rebind: bool = false, ok: bool = false, listed: int = 0 }
+
+@system(Update)
+fn read(dt: float) {
+    var s = res<mut Seen>()
+    s.fire = input::pressed(Action::Fire)
+    if input::just_pressed(Action::Fire) { s.fired += 1 }
+    if input::just_released(Action::Fire) { s.released += 1 }
+    let m = input::vec2(Action::Move)
+    s.mx = m.x
+    s.my = m.y
+    s.zoom = input::axis(Action::Zoom)
+    s.pause = input::pressed(Action::PauseGame)
+    s.pad = input::gamepad_connected()
+    s.dx = input::mouse_delta().x
+}
+
+@system(Update)
+fn rebinder(dt: float) {
+    var c = res<mut Cmd>()
+    if c.rebind {
+        c.rebind = false
+        c.ok = input::rebind(Action::Fire, "key:KeyF")
+        c.listed = input::bindings(Action::Fire).len()
+    }
+}
+"#;
+
+fn app() -> App {
+    let mut app = App::new();
+    app.add_plugins(GoboPlugin);
+    app.add_plugins(GoboInputPlugin::from_text(MAP));
+    app.insert_resource(ButtonInput::<KeyCode>::default());
+    app.insert_resource(ButtonInput::<MouseButton>::default());
+    app.world_mut().resource_mut::<GoboRuntime>().dt_override = Some(1.0 / 60.0);
+    let r = app.world_mut().gobo_load(SRC);
+    assert!(r.rejected.is_none(), "{}", r.rejected.unwrap_or_default());
+    app
+}
+
+fn res_value(app: &App, name: &str) -> Value {
+    app.world()
+        .resource::<GoboRuntime>()
+        .resource_value(name)
+        .unwrap_or_else(|| panic!("no resource {name}"))
+}
+fn seen(app: &App) -> Value {
+    res_value(app, "Seen")
+}
+fn f(v: &Value, name: &str) -> f64 {
+    v.field(name)
+        .and_then(Value::as_f64)
+        .unwrap_or_else(|| panic!("no float {name} in {v:?}"))
+}
+fn i(v: &Value, name: &str) -> i64 {
+    v.field(name)
+        .and_then(Value::as_i64)
+        .unwrap_or_else(|| panic!("no int {name} in {v:?}"))
+}
+fn b(v: &Value, name: &str) -> bool {
+    matches!(v.field(name), Some(Value::Bool(true)))
+}
+fn press(app: &mut App, k: KeyCode) {
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(k);
+}
+fn release(app: &mut App, k: KeyCode) {
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .release(k);
+}
+
+#[test]
+fn buttons_axes_and_the_composite_wasd_read_from_the_devices() {
+    let mut app = app();
+    app.update();
+    let s = seen(&app);
+    assert!(!b(&s, "fire") && f(&s, "mx") == 0.0 && f(&s, "zoom") == 0.0);
+    // a button: held, `just_pressed` once, `just_released` once
+    press(&mut app, KeyCode::Space);
+    app.update();
+    app.update();
+    let s = seen(&app);
+    assert!(b(&s, "fire"));
+    assert_eq!(i(&s, "fired"), 1, "just_pressed is one frame");
+    release(&mut app, KeyCode::Space);
+    app.update();
+    let s = seen(&app);
+    assert!(!b(&s, "fire"));
+    assert_eq!(i(&s, "released"), 1);
+    // another binding of the same action
+    app.world_mut()
+        .resource_mut::<ButtonInput<MouseButton>>()
+        .press(MouseButton::Left);
+    app.update();
+    assert!(b(&seen(&app), "fire"));
+    // the composite: D alone is full right, D and W a diagonal of length 1
+    press(&mut app, KeyCode::KeyD);
+    app.update();
+    let s = seen(&app);
+    assert_eq!((f(&s, "mx"), f(&s, "my")), (1.0, 0.0));
+    press(&mut app, KeyCode::KeyW);
+    app.update();
+    let s = seen(&app);
+    assert!((f(&s, "mx") - 0.7071).abs() < 1e-3 && (f(&s, "my") - 0.7071).abs() < 1e-3);
+    press(&mut app, KeyCode::ArrowLeft);
+    release(&mut app, KeyCode::KeyD);
+    release(&mut app, KeyCode::KeyW);
+    app.update();
+    assert_eq!(f(&seen(&app), "mx"), -1.0);
+    // an axis from two sets of keys, and an action named in snake case
+    press(&mut app, KeyCode::KeyQ);
+    press(&mut app, KeyCode::Escape);
+    app.update();
+    let s = seen(&app);
+    assert_eq!(f(&s, "zoom"), -1.0);
+    assert!(b(&s, "pause"));
+    // the mouse
+    app.insert_resource(AccumulatedMouseMotion {
+        delta: Vec2::new(3.0, -1.0),
+    });
+    app.update();
+    assert_eq!(f(&seen(&app), "dx"), 3.0);
+    assert!(!b(&seen(&app), "pad"), "no gamepad is connected");
+}
+
+#[test]
+fn rust_can_drive_an_action_and_scripts_can_rebind_one() {
+    let mut app = app();
+    // injected: no device pressed, the action is
+    app.world_mut()
+        .resource_mut::<GoboInput>()
+        .inject("fire", Vec2::X);
+    app.world_mut()
+        .resource_mut::<GoboInput>()
+        .inject("move", Vec2::new(-1.0, 0.0));
+    app.update();
+    let s = seen(&app);
+    assert!(b(&s, "fire"));
+    assert_eq!(f(&s, "mx"), -1.0);
+    app.world_mut().resource_mut::<GoboInput>().release_all();
+    app.update();
+    assert!(!b(&seen(&app), "fire"));
+    // rebinding from a script: Space no longer fires, F does
+    app.world_mut()
+        .resource_mut::<GoboRuntime>()
+        .set_resource("Cmd", "(rebind: true, ok: false, listed: 0)")
+        .unwrap();
+    app.update();
+    let c = res_value(&app, "Cmd");
+    assert!(b(&c, "ok"), "{c:?}");
+    assert_eq!(i(&c, "listed"), 1);
+    press(&mut app, KeyCode::Space);
+    app.update();
+    assert!(!b(&seen(&app), "fire"));
+    press(&mut app, KeyCode::KeyF);
+    app.update();
+    assert!(b(&seen(&app), "fire"));
+    assert_eq!(
+        app.world().resource::<GoboInput>().bindings("fire"),
+        vec!["key:KeyF".to_string()]
+    );
+    // and back
+    app.world_mut().resource_mut::<GoboInput>().reset("fire");
+    release(&mut app, KeyCode::KeyF);
+    app.update();
+    assert!(b(&seen(&app), "fire"), "Space is held again");
+    // a bad binding changes nothing
+    assert!(
+        app.world_mut()
+            .resource_mut::<GoboInput>()
+            .rebind("fire", "key:Nope")
+            .is_err()
+    );
+}
+
+#[test]
+fn a_misspelt_action_is_a_compile_error_and_a_bad_map_is_reported() {
+    let mut app = app();
+    let bad = SRC.replace("Action::PauseGame", "Action::PausGame");
+    let r = app.world_mut().gobo_load(&bad);
+    let why = r.rejected.expect("a misspelt action must not compile");
+    assert!(why.contains("PausGame"), "{why}");
+    // the map is checked when it is read
+    assert!(
+        GoboInput::from_ron("(actions: [(name: \"a\", kind: Button, bindings: [Key(\"Nope\")])])")
+            .is_err()
+    );
+    assert!(
+        GoboInput::from_ron("(actions: [(name: \"a\", kind: Button), (name: \"A\", kind: Axis)])")
+            .is_err(),
+        "two actions with one variant name"
+    );
+}

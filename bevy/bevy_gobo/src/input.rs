@@ -1,0 +1,804 @@
+#![allow(non_snake_case)]
+//! The `input` host module (G1): named actions from an action map, read in scripts.
+//!
+//! `assets/input/game.input.ron` declares the actions and what drives them:
+//!
+//! ```ron
+//! (
+//!     actions: [
+//!         (name: "move", kind: Vec2, bindings: [
+//!             Keys(up: ["W", "ArrowUp"], down: ["S", "ArrowDown"], left: ["A", "ArrowLeft"], right: ["D", "ArrowRight"]),
+//!             Stick("Left"),
+//!         ]),
+//!         (name: "fire", kind: Button, bindings: [Key("Space"), Mouse("Left"), Pad("South")]),
+//!         (name: "zoom", kind: Axis, bindings: [KeyAxis(neg: ["Q"], pos: ["E"]), PadAxis("RightStickY")]),
+//!     ],
+//! )
+//! ```
+//!
+//! [`GoboInputPlugin`] reads the file, writes the interface scripts compile against (an
+//! `enum Action { Move, Fire, Zoom }` in the module `input`, so a misspelt action is a compile
+//! error and an LSP completion), and evaluates every action once a frame after Bevy's own input
+//! systems, from `ButtonInput<KeyCode>`, `ButtonInput<MouseButton>`, the `Gamepad` entities and
+//! the primary window's cursor. The embedded Play of the Studio feeds those same resources (its
+//! virtual window turns forwarded events into Bevy's input messages), so scripts see no
+//! difference; forwarding a gamepad to the embedded Play is not done.
+//!
+//! ```gobo
+//! use input::Action
+//! if input::just_pressed(Action::Fire) { .. }
+//! let dir = input::vec2(Action::Move)       // Vec2, at most length 1
+//! ```
+//!
+//! Rust can drive an action instead of a device ([`GoboInput::inject`], for tests and an
+//! autoplay) and rebinding is [`GoboInput::rebind`] / `input::rebind(Action::Fire, "key:KeyF")`.
+use crate::HostCtx;
+use bevy::input::ButtonInput;
+use bevy::input::gamepad::{Gamepad, GamepadAxis, GamepadButton};
+use bevy::input::keyboard::KeyCode;
+use bevy::input::mouse::{AccumulatedMouseMotion, MouseButton};
+use bevy::prelude::*;
+use bevy::window::PrimaryWindow;
+use gobo_core::schema::Value;
+use serde::Deserialize;
+use std::path::PathBuf;
+
+// ---- the file ------------------------------------------------------------------------------
+
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActionKind {
+    Button,
+    Axis,
+    Vec2,
+}
+
+/// What can drive an action. Key, mouse and pad button names are Bevy's (`"Space"`, `"KeyW"`,
+/// `"ArrowLeft"`, `"Left"`, `"South"`); a bare letter or digit is a key (`"W"`, `"1"`).
+#[derive(Deserialize, Clone, Debug, PartialEq)]
+pub enum Binding {
+    Key(String),
+    Mouse(String),
+    Pad(String),
+    /// A gamepad axis as a value (`"LeftStickX"`, `"RightZ"`).
+    PadAxis(String),
+    /// A gamepad stick as a vec2 (`"Left"` or `"Right"`).
+    Stick(String),
+    /// Two sets of keys that push an axis to -1 and +1.
+    KeyAxis {
+        neg: Vec<String>,
+        pos: Vec<String>,
+    },
+    /// Four sets of keys that make a vec2 (the composite WASD).
+    Keys {
+        up: Vec<String>,
+        down: Vec<String>,
+        left: Vec<String>,
+        right: Vec<String>,
+    },
+}
+
+#[derive(Deserialize, Clone, Debug)]
+pub struct ActionDef {
+    pub name: String,
+    pub kind: ActionKind,
+    #[serde(default)]
+    pub bindings: Vec<Binding>,
+}
+
+#[derive(Deserialize, Debug)]
+struct MapFile {
+    actions: Vec<ActionDef>,
+}
+
+/// `fire_missile` -> `FireMissile`: the variant of the generated `Action` enum.
+pub fn variant_name(action: &str) -> String {
+    action
+        .split(['_', '-', ' '])
+        .filter(|p| !p.is_empty())
+        .map(|p| {
+            let mut c = p.chars();
+            c.next()
+                .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
+                .unwrap_or_default()
+        })
+        .collect()
+}
+
+macro_rules! keys {
+    ($name:expr, $($k:ident),* $(,)?) => {
+        match $name {
+            $( stringify!($k) => Some(KeyCode::$k), )*
+            _ => None,
+        }
+    };
+}
+
+/// A key by name: Bevy's `KeyCode` variant (`KeyW`, `Space`, `ArrowUp`, `Digit1`, `ShiftLeft`,
+/// `Enter`, `Escape`, `F5`, ..), or a bare letter or digit.
+pub fn parse_key(name: &str) -> Option<KeyCode> {
+    let mut cs = name.chars();
+    if let (Some(c), None) = (cs.next(), cs.next()) {
+        let full = if c.is_ascii_alphabetic() {
+            format!("Key{}", c.to_ascii_uppercase())
+        } else if c.is_ascii_digit() {
+            format!("Digit{c}")
+        } else {
+            String::new()
+        };
+        if !full.is_empty() {
+            return parse_key(&full);
+        }
+    }
+    keys!(
+        name,
+        KeyA,
+        KeyB,
+        KeyC,
+        KeyD,
+        KeyE,
+        KeyF,
+        KeyG,
+        KeyH,
+        KeyI,
+        KeyJ,
+        KeyK,
+        KeyL,
+        KeyM,
+        KeyN,
+        KeyO,
+        KeyP,
+        KeyQ,
+        KeyR,
+        KeyS,
+        KeyT,
+        KeyU,
+        KeyV,
+        KeyW,
+        KeyX,
+        KeyY,
+        KeyZ,
+        Digit0,
+        Digit1,
+        Digit2,
+        Digit3,
+        Digit4,
+        Digit5,
+        Digit6,
+        Digit7,
+        Digit8,
+        Digit9,
+        ArrowUp,
+        ArrowDown,
+        ArrowLeft,
+        ArrowRight,
+        Space,
+        Enter,
+        Escape,
+        Tab,
+        Backspace,
+        ShiftLeft,
+        ShiftRight,
+        ControlLeft,
+        ControlRight,
+        AltLeft,
+        AltRight,
+        F1,
+        F2,
+        F3,
+        F4,
+        F5,
+        F6,
+        F7,
+        F8,
+        F9,
+        F10,
+        F11,
+        F12,
+        Home,
+        End,
+        PageUp,
+        PageDown,
+        Insert,
+        Delete,
+        Comma,
+        Period,
+        Slash,
+        Semicolon,
+        Quote,
+        Minus,
+        Equal,
+        Backquote,
+        BracketLeft,
+        BracketRight,
+        Backslash,
+        Numpad0,
+        Numpad1,
+        Numpad2,
+        Numpad3,
+        Numpad4,
+        Numpad5,
+        Numpad6,
+        Numpad7,
+        Numpad8,
+        Numpad9,
+    )
+}
+
+fn parse_mouse(name: &str) -> Option<MouseButton> {
+    match name {
+        "Left" => Some(MouseButton::Left),
+        "Right" => Some(MouseButton::Right),
+        "Middle" => Some(MouseButton::Middle),
+        "Back" => Some(MouseButton::Back),
+        "Forward" => Some(MouseButton::Forward),
+        _ => None,
+    }
+}
+
+fn parse_pad(name: &str) -> Option<GamepadButton> {
+    Some(match name {
+        "South" => GamepadButton::South,
+        "East" => GamepadButton::East,
+        "North" => GamepadButton::North,
+        "West" => GamepadButton::West,
+        "LeftTrigger" => GamepadButton::LeftTrigger,
+        "LeftTrigger2" => GamepadButton::LeftTrigger2,
+        "RightTrigger" => GamepadButton::RightTrigger,
+        "RightTrigger2" => GamepadButton::RightTrigger2,
+        "Select" => GamepadButton::Select,
+        "Start" => GamepadButton::Start,
+        "Mode" => GamepadButton::Mode,
+        "LeftThumb" => GamepadButton::LeftThumb,
+        "RightThumb" => GamepadButton::RightThumb,
+        "DPadUp" => GamepadButton::DPadUp,
+        "DPadDown" => GamepadButton::DPadDown,
+        "DPadLeft" => GamepadButton::DPadLeft,
+        "DPadRight" => GamepadButton::DPadRight,
+        _ => return None,
+    })
+}
+
+fn parse_pad_axis(name: &str) -> Option<GamepadAxis> {
+    Some(match name {
+        "LeftStickX" => GamepadAxis::LeftStickX,
+        "LeftStickY" => GamepadAxis::LeftStickY,
+        "LeftZ" => GamepadAxis::LeftZ,
+        "RightStickX" => GamepadAxis::RightStickX,
+        "RightStickY" => GamepadAxis::RightStickY,
+        "RightZ" => GamepadAxis::RightZ,
+        _ => return None,
+    })
+}
+
+impl Binding {
+    /// Does every name in the binding mean something?
+    pub fn check(&self) -> Result<(), String> {
+        let key = |n: &String| {
+            parse_key(n)
+                .map(|_| ())
+                .ok_or_else(|| format!("`{n}` is not a key"))
+        };
+        match self {
+            Binding::Key(n) => key(n),
+            Binding::Mouse(n) => parse_mouse(n).map(|_| ()).ok_or_else(|| {
+                format!("`{n}` is not a mouse button (Left, Right, Middle, Back, Forward)")
+            }),
+            Binding::Pad(n) => parse_pad(n).map(|_| ()).ok_or_else(|| {
+                format!("`{n}` is not a gamepad button (South, East, North, West, LeftTrigger, .., DPadUp, ..)")
+            }),
+            Binding::PadAxis(n) => parse_pad_axis(n).map(|_| ()).ok_or_else(|| {
+                format!("`{n}` is not a gamepad axis (LeftStickX, LeftStickY, RightStickX, RightStickY, LeftZ, RightZ)")
+            }),
+            Binding::Stick(n) if n == "Left" || n == "Right" => Ok(()),
+            Binding::Stick(n) => Err(format!("`{n}` is not a stick (Left or Right)")),
+            Binding::KeyAxis { neg, pos } => neg.iter().chain(pos).try_for_each(key),
+            Binding::Keys {
+                up,
+                down,
+                left,
+                right,
+            } => up
+                .iter()
+                .chain(down)
+                .chain(left)
+                .chain(right)
+                .try_for_each(key),
+        }
+    }
+
+    /// `key:Space`, `mouse:Left`, `pad:South`, `padaxis:LeftStickX`, `stick:Left`: the one-binding
+    /// spelling of `input::rebind` and `input::bindings`. Composites have no short spelling.
+    pub fn parse(spec: &str) -> Result<Binding, String> {
+        let (kind, name) = spec.split_once(':').ok_or_else(|| {
+            format!("a binding is written `key:Space`, `mouse:Left`, `pad:South`, `padaxis:LeftStickX` or `stick:Left`, not `{spec}`")
+        })?;
+        let b = match kind {
+            "key" => Binding::Key(name.into()),
+            "mouse" => Binding::Mouse(name.into()),
+            "pad" => Binding::Pad(name.into()),
+            "padaxis" => Binding::PadAxis(name.into()),
+            "stick" => Binding::Stick(name.into()),
+            _ => return Err(format!("unknown binding kind `{kind}` in `{spec}`")),
+        };
+        b.check()?;
+        Ok(b)
+    }
+
+    pub fn spec(&self) -> String {
+        match self {
+            Binding::Key(n) => format!("key:{n}"),
+            Binding::Mouse(n) => format!("mouse:{n}"),
+            Binding::Pad(n) => format!("pad:{n}"),
+            Binding::PadAxis(n) => format!("padaxis:{n}"),
+            Binding::Stick(n) => format!("stick:{n}"),
+            Binding::KeyAxis { neg, pos } => {
+                format!("keyaxis:{}/{}", neg.join(","), pos.join(","))
+            }
+            Binding::Keys {
+                up,
+                down,
+                left,
+                right,
+            } => format!(
+                "keys:{}/{}/{}/{}",
+                up.join(","),
+                down.join(","),
+                left.join(","),
+                right.join(",")
+            ),
+        }
+    }
+}
+
+// ---- the resource ----------------------------------------------------------------------------
+
+/// What one action says this frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ActionState {
+    pub value: Vec2,
+    pub pressed: bool,
+    pub just_pressed: bool,
+    pub just_released: bool,
+}
+
+struct Action {
+    def: ActionDef,
+    /// The bindings of the file, for `reset`.
+    original: Vec<Binding>,
+    state: ActionState,
+    injected: Option<Vec2>,
+}
+
+/// The action map and the state of every action, and where the mouse is.
+#[derive(Resource)]
+pub struct GoboInput {
+    actions: Vec<Action>,
+    pub mouse_position: Vec2,
+    pub mouse_delta: Vec2,
+    pub gamepad_connected: bool,
+    /// Sticks and axes under this are zero.
+    pub deadzone: f32,
+}
+
+impl GoboInput {
+    /// Read an action map (RON text, see the module docs).
+    pub fn from_ron(text: &str) -> Result<GoboInput, String> {
+        let f: MapFile = ron::from_str(text).map_err(|e| format!("the action map: {e}"))?;
+        let mut seen = std::collections::HashSet::new();
+        for a in &f.actions {
+            if !seen.insert(variant_name(&a.name)) {
+                return Err(format!(
+                    "the action map: two actions are called `{}`",
+                    variant_name(&a.name)
+                ));
+            }
+            for b in &a.bindings {
+                b.check().map_err(|e| format!("action `{}`: {e}", a.name))?;
+            }
+        }
+        Ok(GoboInput {
+            actions: f
+                .actions
+                .into_iter()
+                .map(|def| Action {
+                    original: def.bindings.clone(),
+                    def,
+                    state: ActionState::default(),
+                    injected: None,
+                })
+                .collect(),
+            mouse_position: Vec2::ZERO,
+            mouse_delta: Vec2::ZERO,
+            gamepad_connected: false,
+            deadzone: 0.15,
+        })
+    }
+
+    /// The `.goboi` text scripts compile against: the `Action` enum.
+    pub fn goboi(&self) -> String {
+        let mut s = String::from("@module(\"input\") enum Action {\n");
+        for a in &self.actions {
+            s.push_str(&format!("    {},\n", variant_name(&a.def.name)));
+        }
+        s.push_str("}\n");
+        s
+    }
+
+    /// The number of an action by its name in the file (`fire_missile`) or its variant
+    /// (`FireMissile`).
+    pub fn index(&self, action: &str) -> Option<usize> {
+        let v = variant_name(action);
+        self.actions
+            .iter()
+            .position(|a| a.def.name == action || variant_name(&a.def.name) == v)
+    }
+
+    pub fn state(&self, action: &str) -> Option<ActionState> {
+        self.index(action).map(|i| self.actions[i].state)
+    }
+
+    /// Drive an action from Rust (a test, an autoplay) instead of a device, from the next
+    /// evaluation on, until [`GoboInput::release`]. A button is pressed above 0.5.
+    pub fn inject(&mut self, action: &str, value: Vec2) -> bool {
+        let Some(i) = self.index(action) else {
+            return false;
+        };
+        self.actions[i].injected = Some(value);
+        true
+    }
+
+    /// Give an injected action back to the devices.
+    pub fn release(&mut self, action: &str) {
+        if let Some(i) = self.index(action) {
+            self.actions[i].injected = None;
+        }
+    }
+
+    /// Give every injected action back to the devices.
+    pub fn release_all(&mut self) {
+        for a in &mut self.actions {
+            a.injected = None;
+        }
+    }
+
+    /// Replace the bindings of an action by one (`key:KeyF`). Persisting it is up to the game.
+    pub fn rebind(&mut self, action: &str, spec: &str) -> Result<(), String> {
+        let b = Binding::parse(spec)?;
+        let i = self
+            .index(action)
+            .ok_or_else(|| format!("no action `{action}`"))?;
+        self.actions[i].def.bindings = vec![b];
+        Ok(())
+    }
+
+    /// Put the bindings of an action back as the file had them.
+    pub fn reset(&mut self, action: &str) {
+        if let Some(i) = self.index(action) {
+            self.actions[i].def.bindings = self.actions[i].original.clone();
+        }
+    }
+
+    pub fn bindings(&self, action: &str) -> Vec<String> {
+        self.index(action)
+            .map(|i| {
+                self.actions[i]
+                    .def
+                    .bindings
+                    .iter()
+                    .map(Binding::spec)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The bindings of every action, as `(action, binding)` text: what a game saves to keep a
+    /// player's rebinding (`save` is G2's).
+    pub fn all_bindings(&self) -> Vec<(String, Vec<String>)> {
+        self.actions
+            .iter()
+            .map(|a| {
+                (
+                    a.def.name.clone(),
+                    a.def.bindings.iter().map(Binding::spec).collect(),
+                )
+            })
+            .collect()
+    }
+}
+
+/// The devices, as far as there are any (a headless app has none of them).
+struct Devices<'a> {
+    keys: Option<&'a ButtonInput<KeyCode>>,
+    mouse: Option<&'a ButtonInput<MouseButton>>,
+    pads: Vec<&'a Gamepad>,
+    deadzone: f32,
+}
+
+impl Devices<'_> {
+    fn key(&self, n: &str) -> bool {
+        parse_key(n).is_some_and(|k| self.keys.is_some_and(|b| b.pressed(k)))
+    }
+    fn any_key(&self, ns: &[String]) -> bool {
+        ns.iter().any(|n| self.key(n))
+    }
+    fn dead(&self, v: f32) -> f32 {
+        if v.abs() < self.deadzone { 0.0 } else { v }
+    }
+    fn stick(&self, name: &str) -> Vec2 {
+        let (x, y) = if name == "Left" {
+            (GamepadAxis::LeftStickX, GamepadAxis::LeftStickY)
+        } else {
+            (GamepadAxis::RightStickX, GamepadAxis::RightStickY)
+        };
+        let mut best = Vec2::ZERO;
+        for p in &self.pads {
+            let v = Vec2::new(p.get(x).unwrap_or(0.0), p.get(y).unwrap_or(0.0));
+            if v.length() > self.deadzone && v.length() > best.length() {
+                best = v;
+            }
+        }
+        best
+    }
+    fn axis_of(&self, b: &Binding) -> f32 {
+        match b {
+            Binding::Key(n) => f32::from(self.key(n)),
+            Binding::Mouse(n) => {
+                f32::from(parse_mouse(n).is_some_and(|m| self.mouse.is_some_and(|b| b.pressed(m))))
+            }
+            Binding::Pad(n) => {
+                f32::from(parse_pad(n).is_some_and(|g| self.pads.iter().any(|p| p.pressed(g))))
+            }
+            Binding::PadAxis(n) => parse_pad_axis(n).map_or(0.0, |a| {
+                self.pads
+                    .iter()
+                    .map(|p| self.dead(p.get(a).unwrap_or(0.0)))
+                    .fold(0.0, |m: f32, v| if v.abs() > m.abs() { v } else { m })
+            }),
+            Binding::KeyAxis { neg, pos } => {
+                f32::from(self.any_key(pos)) - f32::from(self.any_key(neg))
+            }
+            Binding::Stick(n) => self.stick(n).x,
+            Binding::Keys { left, right, .. } => {
+                f32::from(self.any_key(right)) - f32::from(self.any_key(left))
+            }
+        }
+    }
+    fn vec2_of(&self, b: &Binding) -> Vec2 {
+        match b {
+            Binding::Keys {
+                up,
+                down,
+                left,
+                right,
+            } => {
+                let v = Vec2::new(
+                    f32::from(self.any_key(right)) - f32::from(self.any_key(left)),
+                    f32::from(self.any_key(up)) - f32::from(self.any_key(down)),
+                );
+                v.clamp_length_max(1.0)
+            }
+            Binding::Stick(n) => self.stick(n),
+            other => Vec2::new(self.axis_of(other), 0.0),
+        }
+    }
+}
+
+fn evaluate(def: &ActionDef, dev: &Devices) -> Vec2 {
+    let mut best = Vec2::ZERO;
+    for b in &def.bindings {
+        let v = match def.kind {
+            ActionKind::Vec2 => dev.vec2_of(b),
+            ActionKind::Axis => Vec2::new(dev.axis_of(b), 0.0),
+            ActionKind::Button => Vec2::new(dev.axis_of(b).abs().min(1.0), 0.0),
+        };
+        if v.length() > best.length() {
+            best = v;
+        }
+    }
+    best
+}
+
+/// The set the evaluation runs in (`PreUpdate`, after Bevy's input systems): a Rust system that
+/// calls [`GoboInput::inject`] orders itself `.before(InputActionSet)`.
+#[derive(SystemSet, Clone, Debug, Hash, PartialEq, Eq)]
+pub struct InputActionSet;
+
+fn update_actions(
+    mut input: ResMut<GoboInput>,
+    keys: Option<Res<ButtonInput<KeyCode>>>,
+    mouse: Option<Res<ButtonInput<MouseButton>>>,
+    pads: Query<&Gamepad>,
+    window: Query<&Window, With<PrimaryWindow>>,
+    motion: Option<Res<AccumulatedMouseMotion>>,
+) {
+    let dev = Devices {
+        keys: keys.as_deref(),
+        mouse: mouse.as_deref(),
+        pads: pads.iter().collect(),
+        deadzone: input.deadzone,
+    };
+    let connected = !dev.pads.is_empty();
+    let next: Vec<Vec2> = input
+        .actions
+        .iter()
+        .map(|a| a.injected.unwrap_or_else(|| evaluate(&a.def, &dev)))
+        .collect();
+    input.gamepad_connected = connected;
+    if let Some(p) = window.iter().next().and_then(|w| w.cursor_position()) {
+        input.mouse_position = p;
+    }
+    input.mouse_delta = motion.map_or(Vec2::ZERO, |m| m.delta);
+    for (a, v) in input.actions.iter_mut().zip(next) {
+        let pressed = match a.def.kind {
+            ActionKind::Button => v.x > 0.5,
+            _ => v.length() > 0.5,
+        };
+        a.state = ActionState {
+            value: v,
+            pressed,
+            just_pressed: pressed && !a.state.pressed,
+            just_released: !pressed && a.state.pressed,
+        };
+    }
+}
+
+/// Adds the action map: `GoboInputPlugin::new("assets/input/game.input.ron")` after
+/// [`crate::GoboPlugin`] and before the scripts load.
+pub struct GoboInputPlugin {
+    path: PathBuf,
+}
+
+impl GoboInputPlugin {
+    pub fn new(path: impl Into<PathBuf>) -> GoboInputPlugin {
+        GoboInputPlugin { path: path.into() }
+    }
+    /// A plugin over map text instead of a file (tests).
+    pub fn from_text(text: &str) -> InputFromText {
+        InputFromText(text.to_string())
+    }
+}
+
+/// [`GoboInputPlugin::from_text`].
+pub struct InputFromText(String);
+
+fn install(app: &mut App, text: &str, from: &str) {
+    let input = match GoboInput::from_ron(text) {
+        Ok(i) => i,
+        Err(e) => {
+            error!("{from}: {e}");
+            return;
+        }
+    };
+    let Some(mut rt) = app.world_mut().get_resource_mut::<crate::GoboRuntime>() else {
+        error!("{from}: add `GoboPlugin` before the input map");
+        return;
+    };
+    rt.add_interface(&input.goboi());
+    rt.add_module(InputApi::module());
+    app.insert_resource(input);
+    app.configure_sets(PreUpdate, InputActionSet.after(bevy::input::InputSystems));
+    app.add_systems(PreUpdate, update_actions.in_set(InputActionSet));
+}
+
+impl Plugin for GoboInputPlugin {
+    fn build(&self, app: &mut App) {
+        match std::fs::read_to_string(&self.path) {
+            Ok(t) => install(app, &t, &self.path.display().to_string()),
+            Err(e) => error!("cannot read the action map {}: {e}", self.path.display()),
+        }
+    }
+}
+
+impl Plugin for InputFromText {
+    fn build(&self, app: &mut App) {
+        install(app, &self.0, "the action map");
+    }
+}
+
+// ---- the host module --------------------------------------------------------------------------
+
+fn input(ctx: &HostCtx) -> &GoboInput {
+    ctx.world().resource::<GoboInput>()
+}
+
+fn state(ctx: &HostCtx, a: i64) -> ActionState {
+    input(ctx)
+        .actions
+        .get(a as usize)
+        .map(|x| x.state)
+        .unwrap_or_default()
+}
+
+fn name_of(ctx: &HostCtx, a: i64) -> Option<String> {
+    input(ctx)
+        .actions
+        .get(a as usize)
+        .map(|x| x.def.name.clone())
+}
+
+pub struct InputApi;
+#[gobo::module(name = "input", ctx = HostCtx)]
+impl InputApi {
+    /// Is the action held (a button down, an axis or vec2 pushed past half way)?
+    #[gobo(sig = "(action: Action) -> bool")]
+    pub fn pressed(ctx: &mut HostCtx, a: i64) -> bool {
+        state(ctx, a).pressed
+    }
+    /// Did it start this frame?
+    #[gobo(sig = "(action: Action) -> bool")]
+    pub fn just_pressed(ctx: &mut HostCtx, a: i64) -> bool {
+        state(ctx, a).just_pressed
+    }
+    /// Did it end this frame?
+    #[gobo(sig = "(action: Action) -> bool")]
+    pub fn just_released(ctx: &mut HostCtx, a: i64) -> bool {
+        state(ctx, a).just_released
+    }
+    /// The value of an axis action, -1 to 1 (a button is 0 or 1; a vec2's x).
+    #[gobo(sig = "(action: Action) -> float")]
+    pub fn axis(ctx: &mut HostCtx, a: i64) -> f64 {
+        f64::from(state(ctx, a).value.x)
+    }
+    /// The value of a vec2 action, at most length 1 (an axis is `(x, 0)`).
+    #[gobo(values, sig = "(action: Action) -> Vec2")]
+    pub fn vec2(ctx: &mut HostCtx, a: Value) -> Value {
+        let v = action_ix(ctx, &a).map_or(Vec2::ZERO, |i| state(ctx, i as i64).value);
+        Value::Vec(vec![f64::from(v.x), f64::from(v.y)])
+    }
+    /// The cursor in window pixels (origin top left); where it was last seen when it left.
+    #[gobo(values, sig = "() -> Vec2")]
+    pub fn mouse_position(ctx: &mut HostCtx) -> Value {
+        let v = input(ctx).mouse_position;
+        Value::Vec(vec![f64::from(v.x), f64::from(v.y)])
+    }
+    /// How far the mouse moved this frame, in pixels.
+    #[gobo(values, sig = "() -> Vec2")]
+    pub fn mouse_delta(ctx: &mut HostCtx) -> Value {
+        let v = input(ctx).mouse_delta;
+        Value::Vec(vec![f64::from(v.x), f64::from(v.y)])
+    }
+    /// Is a gamepad connected?
+    pub fn gamepad_connected(ctx: &mut HostCtx) -> bool {
+        input(ctx).gamepad_connected
+    }
+    /// Replace the bindings of an action by one: `"key:KeyF"`, `"mouse:Left"`, `"pad:South"`,
+    /// `"padaxis:LeftStickX"`, `"stick:Left"`. False (and nothing changes) when the text is not a binding.
+    #[gobo(values, sig = "(action: Action, binding: string) -> bool")]
+    pub fn rebind(ctx: &mut HostCtx, a: Value, binding: String) -> bool {
+        let Some(name) = action_name(ctx, &a) else {
+            return false;
+        };
+        ctx.world()
+            .resource_mut::<GoboInput>()
+            .rebind(&name, &binding)
+            .is_ok()
+    }
+    /// Put an action's bindings back as the action map has them.
+    #[gobo(values, sig = "(action: Action)")]
+    pub fn reset_bindings(ctx: &mut HostCtx, a: Value) {
+        if let Some(name) = action_name(ctx, &a) {
+            ctx.world().resource_mut::<GoboInput>().reset(&name);
+        }
+    }
+    /// The bindings of an action, in the spelling `rebind` takes (for a controls screen).
+    #[gobo(values, sig = "(action: Action) -> [string]")]
+    pub fn bindings(ctx: &mut HostCtx, a: Value) -> Vec<String> {
+        action_name(ctx, &a)
+            .map(|n| input(ctx).bindings(&n))
+            .unwrap_or_default()
+    }
+}
+
+/// The number of the action an `Action` value names (the value trampolines get an enum as
+/// `Value::Enum`).
+fn action_ix(ctx: &HostCtx, a: &Value) -> Option<usize> {
+    match a {
+        Value::Enum { variant, .. } => input(ctx).index(variant),
+        Value::Int(i) => Some(*i as usize),
+        _ => None,
+    }
+}
+
+fn action_name(ctx: &HostCtx, a: &Value) -> Option<String> {
+    action_ix(ctx, a).and_then(|i| name_of(ctx, i as i64))
+}

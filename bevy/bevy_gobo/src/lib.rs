@@ -18,6 +18,7 @@ mod codec;
 mod columns;
 mod debug;
 mod host;
+mod input;
 mod log;
 mod runtime;
 mod scripts;
@@ -27,6 +28,10 @@ pub mod testing;
 pub use codec::*;
 pub use debug::{GoboDebugPlugin, GoboDebugServer};
 pub use host::HostCtx;
+pub use input::{
+    ActionDef, ActionKind, ActionState, Binding, GoboInput, GoboInputPlugin, InputActionSet,
+    InputFromText,
+};
 pub use log::LogRouter;
 pub use runtime::*;
 pub use scripts::GoboScriptsPlugin;
