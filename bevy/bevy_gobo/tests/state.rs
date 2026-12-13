@@ -170,3 +170,36 @@ fn more_than_the_slots_is_a_reload_error() {
         r.rejected
     );
 }
+
+#[test]
+fn time_pause_and_resume_stop_game_time() {
+    let mut app = App::new();
+    app.add_plugins((bevy::time::TimePlugin, GoboPlugin));
+    let src = r#"
+use state::@state
+use ecs::{@on, @system, @resource, res}
+use time
+@resource struct Seen { frame: int = 0 }
+@state enum Round { Playing, Paused }
+@system(Update)
+fn driver(dt: float) {
+    var s = res<mut Seen>()
+    s.frame += 1
+    if s.frame == 2 { state::set(Round::Paused) }
+    if s.frame == 6 { state::set(Round::Playing) }
+}
+@on(enter(Round::Paused)) fn freeze() { time::pause() }
+@on(exit(Round::Paused)) fn thaw() { time::resume() }
+"#;
+    let r = app.world_mut().gobo_load(src);
+    assert!(r.rejected.is_none(), "{}", r.rejected.unwrap_or_default());
+    let paused = |app: &App| app.world().resource::<Time<Virtual>>().is_paused();
+    frames(&mut app, 2);
+    assert!(!paused(&app));
+    frames(&mut app, 1);
+    assert!(paused(&app), "entering Paused stopped game time");
+    frames(&mut app, 3);
+    assert!(paused(&app));
+    frames(&mut app, 1);
+    assert!(!paused(&app), "leaving Paused started it again");
+}

@@ -216,6 +216,19 @@ impl TimeApi {
     pub fn elapsed(ctx: &mut HostCtx) -> f64 {
         ctx.q().elapsed
     }
+    /// Stop game time (Bevy's `Time<Virtual>`): `dt` is 0 and `wait` does not advance until
+    /// `time::resume()`. A pause menu is `@on(enter(Paused)) fn freeze() { time::pause() }`.
+    pub fn pause(ctx: &mut HostCtx) {
+        if let Some(mut t) = ctx.world().get_resource_mut::<Time<Virtual>>() {
+            t.pause();
+        }
+    }
+    /// Start game time again after `time::pause()`.
+    pub fn resume(ctx: &mut HostCtx) {
+        if let Some(mut t) = ctx.world().get_resource_mut::<Time<Virtual>>() {
+            t.unpause();
+        }
+    }
 }
 
 // ---- row functions -------------------------------------------------------------------------
