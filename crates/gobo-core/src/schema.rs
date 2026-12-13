@@ -509,7 +509,7 @@ fn type_ref(hir: &Hir, t: Ty) -> TypeRef {
         Ty::Bool => TypeRef::Bool,
         Ty::Vec3 => TypeRef::Vec3,
         Ty::Str => TypeRef::String,
-        Ty::Unit | Ty::Never | Ty::NoneLit | Ty::Error => TypeRef::Unit,
+        Ty::Unit | Ty::Never | Ty::NoneLit | Ty::Error | Ty::Iter(_) => TypeRef::Unit,
         Ty::Asset(i) => TypeRef::Asset(hir.tab.asset_kind(i).to_string()),
         Ty::Entity => TypeRef::Entity,
         Ty::List(i) => TypeRef::List(Box::new(type_ref(hir, hir.tab.elem(i)))),

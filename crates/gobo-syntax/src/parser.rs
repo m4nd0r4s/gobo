@@ -1506,7 +1506,15 @@ impl<'a> Parser<'a> {
         if self.at(K::RParen) {
             self.start_at(cp, K::UnitExpr);
         } else {
+            let icp = self.checkpoint();
             self.expr(0);
+            if self.at(K::DotDot) || self.at(K::DotDotEq) {
+                // `(lo..hi)` and `(lo..=hi)`: a range to chain adapters on, `(0..n).map(..)`
+                self.start_at(icp, K::RangeExpr);
+                self.bump();
+                self.expr(0);
+                self.finish();
+            }
             if self.at(K::Comma) {
                 self.start_at(cp, K::TupleExpr);
                 while self.eat(K::Comma) {
@@ -1700,7 +1708,12 @@ impl<'a> Parser<'a> {
             while !self.at(K::Pipe) && !self.at_eof() {
                 let before = self.pos;
                 self.start(K::ClosureParam);
-                self.expect(K::Ident, "a parameter name");
+                if self.at(K::LParen) {
+                    // `|(a, b)|`: a tuple pattern (the row of an enumerate, a zip or a query)
+                    self.pat_atom();
+                } else {
+                    self.expect(K::Ident, "a parameter name");
+                }
                 if self.eat(K::Colon) {
                     self.ty();
                 }

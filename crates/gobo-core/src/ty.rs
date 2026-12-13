@@ -48,6 +48,9 @@ pub enum Ty {
     Map(u32),
     /// `Set<T>`: insertion-ordered, copy-on-write (index into [`TyTable::sets`]).
     Set(u32),
+    /// `Iter<T>`: a lazy iterator, a **compile-time recipe** (source and adapters) that the checker
+    /// turns into one loop where it is consumed; it has no runtime value (index into [`TyTable::iters`]).
+    Iter(u32),
     /// The type of the `none` literal before it meets an expected type.
     NoneLit,
     /// A type error was already reported.
@@ -113,6 +116,8 @@ pub struct TyTable {
     map_ix: HashMap<(Ty, Ty), u32>,
     sets: Vec<Ty>,
     set_ix: HashMap<Ty, u32>,
+    iters: Vec<Ty>,
+    iter_ix: HashMap<Ty, u32>,
 }
 
 impl TyTable {
@@ -196,6 +201,18 @@ impl TyTable {
     pub fn set_elem(&self, i: u32) -> Ty {
         self.sets.get(i as usize).copied().unwrap_or(Ty::Error)
     }
+    pub fn iter(&mut self, t: Ty) -> Ty {
+        if let Some(&i) = self.iter_ix.get(&t) {
+            return Ty::Iter(i);
+        }
+        let i = self.iters.len() as u32;
+        self.iters.push(t);
+        self.iter_ix.insert(t, i);
+        Ty::Iter(i)
+    }
+    pub fn iter_elem(&self, i: u32) -> Ty {
+        self.iters.get(i as usize).copied().unwrap_or(Ty::Error)
+    }
     pub fn enum_info(&self, i: u32) -> Option<&EnumInfo> {
         self.enums.get(i as usize)
     }
@@ -257,7 +274,7 @@ impl Types<'_> {
         match t {
             Ty::Int | Ty::Float | Ty::Bool | Ty::Asset(_) | Ty::Entity => Shape::Prim(1),
             Ty::Vec3 => Shape::Prim(2),
-            Ty::Unit | Ty::Never | Ty::Error | Ty::NoneLit => Shape::Unit,
+            Ty::Unit | Ty::Never | Ty::Error | Ty::NoneLit | Ty::Iter(_) => Shape::Unit,
             Ty::Str | Ty::List(_) | Ty::Fn(_) | Ty::Map(_) | Ty::Set(_) => Shape::Rc,
             Ty::Enum(i) => match self.tab.enums.get(i as usize) {
                 Some(e) if e.payload => Shape::Rc,
@@ -326,6 +343,7 @@ impl Types<'_> {
                 format!("Map<{}, {}>", self.name(k), self.name(v))
             }
             Ty::Set(i) => format!("Set<{}>", self.name(self.tab.set_elem(i))),
+            Ty::Iter(i) => format!("Iter<{}>", self.name(self.tab.iter_elem(i))),
             Ty::Opt(i) => format!("{}?", self.name(self.tab.inner(i))),
         }
     }

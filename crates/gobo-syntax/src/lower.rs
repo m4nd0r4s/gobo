@@ -1583,24 +1583,60 @@ impl Cx<'_> {
     fn lower_closure(&mut self, n: Node<'_>) -> ExprKind {
         let nodes = || n.child_nodes();
 
-        let params = nodes()
-            .filter(|c| c.kind() == K::ClosureParam)
-            .map(|p| ClosureParam {
-                name: ident(p),
-                ty: p.child_nodes().next().map(|t| self.ty(t)),
-            })
-            .collect();
+        // `|(a, b)| body` is `|$p0| match $p0 { (a, b) => body }`
+        let mut destructure: Vec<(String, Pat)> = Vec::new();
+        let mut params: Vec<ClosureParam> = Vec::new();
+        for p in nodes().filter(|c| c.kind() == K::ClosureParam) {
+            let pat_node = p.child_nodes().find(|c| c.kind() == K::PatTuple);
+            let ty = p
+                .child_nodes()
+                .find(|c| c.kind() != K::PatTuple)
+                .map(|t| self.ty(t));
+            match pat_node {
+                Some(pn) => {
+                    let name = format!("$p{}", destructure.len());
+                    let span = trimmed(pn);
+                    destructure.push((name.clone(), self.pat(pn)));
+                    params.push(ClosureParam {
+                        name: Ident { name, span },
+                        ty,
+                    });
+                }
+                None => params.push(ClosureParam { name: ident(p), ty }),
+            }
+        }
         let ret = n
             .child_node(K::RetType)
             .and_then(|r| r.child_nodes().next())
             .map(|t| self.ty(t));
         let body = nodes().find(|c| !matches!(c.kind(), K::ClosureParam | K::RetType));
         match body {
-            Some(b) => ExprKind::Closure {
-                params,
-                ret,
-                body: Box::new(self.expr(b)),
-            },
+            Some(b) => {
+                let mut body = self.expr(b);
+                for (name, pat) in destructure.into_iter().rev() {
+                    let span = body.span;
+                    body = Expr {
+                        kind: ExprKind::Match {
+                            scrut: Box::new(Expr {
+                                kind: ExprKind::Path(name),
+                                span: pat.span,
+                            }),
+                            arms: vec![MatchArm {
+                                pat,
+                                guard: None,
+                                body,
+                                span,
+                            }],
+                        },
+                        span,
+                    };
+                }
+                ExprKind::Closure {
+                    params,
+                    ret,
+                    body: Box::new(body),
+                }
+            }
             None => ExprKind::Error,
         }
     }

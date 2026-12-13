@@ -11,6 +11,7 @@ mod closure;
 mod coll;
 mod fmt;
 mod generic;
+pub mod iter;
 mod listm;
 mod pat;
 use listm::str_builtin;
@@ -171,6 +172,8 @@ fn check_impl<'a>(
         depth: 0,
         n_update: 0,
         loops: Vec::new(),
+        chains: HashMap::new(),
+        n_stage: 0,
     };
     let fns = cx.run(module);
     Checked {
@@ -274,6 +277,9 @@ struct Checker<'h> {
     n_update: u32,
     /// The loops being checked, innermost last: whether a `break` was seen in it.
     loops: Vec<bool>,
+    /// The iterators kept in `let`s of the current function (see [`iter`]).
+    chains: HashMap<LocalId, iter::Chain>,
+    n_stage: usize,
 }
 
 /// A value a closure captured (by value, when the closure was created).
@@ -292,6 +298,7 @@ struct FnCtx {
     ret: Option<Ty>,
     caps: Vec<Capture>,
     loops: Vec<bool>,
+    chains: HashMap<LocalId, iter::Chain>,
 }
 
 fn hx(ty: Ty, kind: HKind, span: Span) -> HExpr {
@@ -1245,6 +1252,15 @@ impl Checker<'_> {
                     let e = self.resolve_type(&args[0]);
                     return self.set_ty(e, t.span);
                 }
+                // `Iter<T>` as a parameter or result type is the list of the items (an iterator
+                // that leaves its function is collected)
+                if n == "Iter" && args.len() == 1 {
+                    let e = self.resolve_type(&args[0]);
+                    if matches!(e, Ty::Error | Ty::Unit | Ty::Never) {
+                        return Ty::Error;
+                    }
+                    return self.tab.list(e);
+                }
                 self.err(
                     Diagnostic::error(
                         "E0122",
@@ -1340,6 +1356,7 @@ impl Checker<'_> {
     /// A function with its signature and no body (declarations-only mode).
     fn fn_stub(&mut self, f: &ast::FnDecl, id: u32) -> HirFn {
         self.locals.clear();
+        self.chains.clear();
         self.decl_spans.clear();
         self.scope.clear();
         let sig_params = self.fn_sigs[id as usize].params.clone();
@@ -1390,6 +1407,7 @@ impl Checker<'_> {
 
     fn fn_body_inner(&mut self, f: &ast::FnDecl, id: u32) -> HirFn {
         self.locals.clear();
+        self.chains.clear();
         self.decl_spans.clear();
         self.scope.clear();
         let sig_params = self.fn_sigs[id as usize].params.clone();
@@ -1509,6 +1527,7 @@ impl Checker<'_> {
                 }
                 let default = f.default.as_ref().map(|e| {
                     self.locals.clear();
+                    self.chains.clear();
                     self.scope.clear();
                     let h = self.expr(e, Some(info.ty));
                     let h = self.coerce(h, info.ty, "default value");
@@ -2143,6 +2162,7 @@ impl Checker<'_> {
         std::mem::swap(&mut self.scope, &mut other.scope);
         std::mem::swap(&mut self.caps, &mut other.caps);
         std::mem::swap(&mut self.loops, &mut other.loops);
+        std::mem::swap(&mut self.chains, &mut other.chains);
         let r = other.ret.replace(self.ret);
         self.ret = r.unwrap_or(Ty::Unit);
     }
@@ -2268,6 +2288,15 @@ impl Checker<'_> {
         for s in &b.stmts {
             match s {
                 ast::Stmt::Let(l) => {
+                    if l.ty.is_none()
+                        && !l.mutable
+                        && matches!(l.init.kind, ExprKind::Call { .. } | ExprKind::Path(_))
+                        && let Some(c) = self.chain_of(&l.init)
+                    {
+                        self.bind_chain(&l.name, c, &mut stmts);
+                        last_diverges = false;
+                        continue;
+                    }
                     let ann = l.ty.as_ref().map(|t| self.resolve_type(t));
                     let init = self.expr(&l.init, ann);
                     let init = match ann {
@@ -2377,6 +2406,9 @@ impl Checker<'_> {
             }
             ExprKind::Concurrent { race, body } => self.concurrent_expr(*race, body, span),
             ExprKind::Path(name) => match self.lookup(name) {
+                Some(id) if matches!(self.locals[id as usize].ty, Ty::Iter(_)) => {
+                    self.chain_local_value(id, span)
+                }
                 Some(id) => hx(self.locals[id as usize].ty, HKind::Local(id), span),
                 None if name == "none" => match expect {
                     Some(t @ Ty::Opt(_)) => hx(t, HKind::None, span),
@@ -2833,6 +2865,13 @@ impl Checker<'_> {
                 elem_of = None;
             }
             _ => {
+                if matches!(iter.kind, ExprKind::Call { .. } | ExprKind::Path(_))
+                    && let Some(c) = self.chain_of(iter)
+                {
+                    let h = self.for_chain(var, var2, c, body, span);
+                    self.scope.truncate(mark);
+                    return h;
+                }
                 let it = self.expr(iter, None);
                 // maps and sets iterate over their keys, in insertion order
                 let it = match it.ty {
@@ -4287,6 +4326,11 @@ impl Checker<'_> {
         expect: Option<Ty>,
         span: Span,
     ) -> HExpr {
+        if (iter::in_vocab(&m.name))
+            && let Some(h) = self.iter_method(base, m, args, expect, span)
+        {
+            return h;
+        }
         let b = self.expr(base, None);
         // `e.despawn()` and `e.is_alive()`: the host's `entity` functions as methods of an Entity
         if b.ty == Ty::Entity
