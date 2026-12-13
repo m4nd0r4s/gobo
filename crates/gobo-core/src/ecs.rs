@@ -318,6 +318,13 @@ impl crate::lowering::HostInfo for EcsInfo {
 }
 
 /// The ECS vocabulary as the core's [`crate::lowering::Lowering`].
+/// What registering a query gives the code that uses it.
+struct QuerySetup {
+    id: usize,
+    items: Vec<QItem>,
+    any_mut: bool,
+}
+
 pub struct EcsLowering;
 
 impl crate::lowering::Lowering for EcsLowering {
@@ -483,6 +490,25 @@ struct Subst {
     /// The behaviour's name (for the host functions' names).
     owner: String,
     n_tmp: u32,
+}
+
+/// Is this a chain of adapters (`.filter(..).skip(n)`) on a `mut` query?
+fn mut_query_chain(e: &Expr) -> bool {
+    let mut cur = e;
+    let mut adapters = 0;
+    loop {
+        match &cur.kind {
+            ExprKind::Call { callee, .. } => match &callee.kind {
+                ExprKind::Field(b, _) => {
+                    adapters += 1;
+                    cur = b;
+                }
+                _ => return false,
+            },
+            ExprKind::Query(q) => return adapters > 0 && q.items.iter().any(|i| i.mutable),
+            _ => return false,
+        }
+    }
 }
 
 fn pat_names(p: &Pat, out: &mut HashSet<String>) {
@@ -2144,7 +2170,7 @@ impl Pass {
             }
             ExprKind::Closure { body, .. } => self.rewrite(body),
             ExprKind::For { body, iter, .. } => {
-                if !matches!(iter.kind, ExprKind::Query(_)) {
+                if !matches!(iter.kind, ExprKind::Query(_)) && !mut_query_chain(iter) {
                     self.rewrite(iter);
                 }
                 self.discard_spawn_tail(body);
@@ -2168,7 +2194,31 @@ impl Pass {
                     let ExprKind::Query(q) = iter.kind else {
                         unreachable!()
                     };
-                    *e = self.query_loop(q, vars, body, span);
+                    *e = self.query_loop(q, vars, body, span, Vec::new());
+                } else if mut_query_chain(&iter) {
+                    // `for (var t, en) in query<mut T, E>().filter(..).take(n)`: the adapters become guards
+                    let mut adapters = Vec::new();
+                    let mut cur = *iter;
+                    let q = loop {
+                        match cur.kind {
+                            ExprKind::Call { callee, args } => {
+                                let ExprKind::Field(b, m) = callee.kind else {
+                                    unreachable!()
+                                };
+                                adapters.push((m.name, m.span, args));
+                                cur = *b;
+                            }
+                            ExprKind::Query(q) => break q,
+                            _ => unreachable!(),
+                        }
+                    };
+                    adapters.reverse();
+                    for (_, _, args) in adapters.iter_mut() {
+                        for a in args.iter_mut() {
+                            self.rewrite(&mut a.expr);
+                        }
+                    }
+                    *e = self.query_loop(q, vars, body, span, adapters);
                 } else {
                     e.kind = ExprKind::For {
                         var,
@@ -2178,6 +2228,12 @@ impl Pass {
                         body,
                     };
                 }
+            }
+            ExprKind::Query(_) => {
+                let ExprKind::Query(q) = std::mem::replace(&mut e.kind, ExprKind::Error) else {
+                    unreachable!()
+                };
+                *e = self.query_source(q, span);
             }
             ExprKind::Removed(t) if self.in_system => {
                 let comp = type_name(t).unwrap_or("").to_string();
@@ -2260,7 +2316,13 @@ impl Pass {
                 tail: None,
                 span,
             };
-            *e = self.query_loop(q, vec![(ident("$gone", span), false)], body, span);
+            *e = self.query_loop(
+                q,
+                vec![(ident("$gone", span), false)],
+                body,
+                span,
+                Vec::new(),
+            );
             return;
         }
         let (table, base_id, what) = match op {
@@ -2897,13 +2959,9 @@ impl Pass {
         self.host_items.extend(items);
     }
 
-    fn query_loop(
-        &mut self,
-        q: QueryExpr,
-        vars: Vec<(Ident, bool)>,
-        body: Block,
-        span: Span,
-    ) -> Expr {
+    /// Parse the items and filters of a query, declare its row struct and its host functions and
+    /// register it: the part that a `for` over it and a query used as an iterator share.
+    fn query_setup(&mut self, q: &QueryExpr, span: Span) -> Option<QuerySetup> {
         let id = self.info.queries.len();
         let mut items = Vec::new();
         let mut row_fields = Vec::new();
@@ -2997,45 +3055,8 @@ impl Pass {
             }
             filters.push((kind.to_string(), names));
         }
-        if vars.len() != items.len() && ok {
-            self.err(
-                "E0224",
-                format!(
-                    "the query has {} items but the loop names {} variables",
-                    items.len(),
-                    vars.len()
-                ),
-                span,
-                "write one name per query item: `for (e, var health, regen) in query<Entity, mut Health, Regen>()`",
-            );
-            ok = false;
-        }
         if !ok {
-            return Expr {
-                kind: ExprKind::Error,
-                span,
-            };
-        }
-        for ((v, var_flag), it) in vars.iter().zip(&items) {
-            if !it.mutable && *var_flag {
-                self.err(
-                    "E0224",
-                    format!("`{}` is not `mut` in the query", v.name),
-                    v.span,
-                    "write `mut` before the component in `query<..>` to write it",
-                );
-            }
-            if !it.mutable
-                && matches!(it.kind, QItemKind::Component(_))
-                && let Some(sp) = wb::first_mutation(&body, &v.name)
-            {
-                self.err(
-                    "E0265",
-                    format!("`{}` is read-only: its query item is not `mut`", v.name),
-                    sp,
-                    "write `mut` before the component in `query<..>` to change it; a change to a read-only copy would be lost",
-                );
-            }
+            return None;
         }
         let row = format!("$Row{id}");
         self.extra_structs.push(Item::Struct(StructDecl {
@@ -3073,6 +3094,205 @@ impl Pass {
             span,
         });
         self.cur_queries.push(id);
+        Some(QuerySetup { id, items, any_mut })
+    }
+
+    /// The body of the closure of a `filter`/`take_while` over a `mut` query, with the names of its
+    /// parameter (`|t|`, or `|(e, t)|` for several items) standing for the cells of the row.
+    fn cells_closure(
+        &mut self,
+        f: Expr,
+        n: usize,
+        cell: &dyn Fn(usize) -> Expr,
+        at: Span,
+    ) -> Option<Expr> {
+        let bad = |this: &mut Self| {
+            this.err(
+                "E0271",
+                "this closure does not take the items of the query",
+                at,
+                "it takes the row: `|t| ..` for one item, `|(e, t)| ..` for several",
+            );
+            None
+        };
+        let ExprKind::Closure { params, body, .. } = f.kind else {
+            return bad(self);
+        };
+        if params.len() != 1 {
+            return bad(self);
+        }
+        let mut body = *body;
+        let names: Vec<Option<String>> = if n == 1 {
+            vec![Some(params[0].name.name.clone())]
+        } else {
+            let ExprKind::Match { scrut, mut arms } = body.kind else {
+                return bad(self);
+            };
+            let is_param = matches!(&scrut.kind, ExprKind::Path(p) if *p == params[0].name.name);
+            if !is_param || arms.len() != 1 {
+                return bad(self);
+            }
+            let arm = arms.remove(0);
+            let PatKind::Tuple(ps) = arm.pat.kind else {
+                return bad(self);
+            };
+            if ps.len() != n {
+                return bad(self);
+            }
+            body = arm.body;
+            ps.iter()
+                .map(|p| match &p.kind {
+                    PatKind::Bind(b) => Some(b.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let map: HashMap<String, Expr> = names
+            .iter()
+            .enumerate()
+            .filter_map(|(k, nm)| nm.as_ref().map(|nm| (nm.clone(), cell(k))))
+            .collect();
+        let mut sub = Subst {
+            map,
+            scopes: Vec::new(),
+            requires_fix: None,
+            entity_props: None,
+            errors: Vec::new(),
+            methods: HashSet::new(),
+            rc: HashMap::new(),
+            owner: String::new(),
+            n_tmp: 0,
+        };
+        sub.expr(&mut body);
+        self.diags.append(&mut sub.errors);
+        Some(body)
+    }
+
+    /// A query that is not the iterable of a `for` (a read-only one): its rows as an iterator,
+    /// `fetch(id).iter().map(|row| (row.f0, row.f1))`, so `.filter(..)`, `.count()`, `.collect()`
+    /// and the rest of the adapters follow.
+    fn query_source(&mut self, q: QueryExpr, span: Span) -> Expr {
+        let Some(QuerySetup { id, items, any_mut }) = self.query_setup(&q, span) else {
+            return Expr {
+                kind: ExprKind::Error,
+                span,
+            };
+        };
+        if any_mut {
+            self.err(
+                "E0271",
+                "a `mut` query is written back by a `for` loop",
+                span,
+                "write `for (var t, en) in query<mut T, E>() { .. }` (it takes `.filter(..)`, `.take_while(..)`, `.skip(n)` and `.take(n)`), or query without `mut` to read copies",
+            );
+            return Expr {
+                kind: ExprKind::Error,
+                span,
+            };
+        }
+        let fetch = Expr {
+            kind: ExprKind::Call {
+                callee: Box::new(path(&format!("{QUERY_MODULE}::fetch_{id}"), span)),
+                args: vec![Arg {
+                    var: false,
+                    expr: int(id as i64, span),
+                }],
+            },
+            span,
+        };
+        let row = path("$row", span);
+        let cells: Vec<Expr> = (0..items.len())
+            .map(|k| field(row.clone(), &format!("f{k}"), span))
+            .collect();
+        let item = if cells.len() == 1 {
+            cells.into_iter().next().unwrap_or(row)
+        } else {
+            Expr {
+                kind: ExprKind::Tuple(cells),
+                span,
+            }
+        };
+        let map_fn = Expr {
+            kind: ExprKind::Closure {
+                params: vec![ClosureParam {
+                    name: ident("$row", span),
+                    ty: None,
+                }],
+                ret: None,
+                body: Box::new(item),
+            },
+            span,
+        };
+        let iter = Expr {
+            kind: ExprKind::Call {
+                callee: Box::new(field(fetch, "iter", span)),
+                args: vec![],
+            },
+            span,
+        };
+        Expr {
+            kind: ExprKind::Call {
+                callee: Box::new(field(iter, "map", span)),
+                args: vec![Arg {
+                    var: false,
+                    expr: map_fn,
+                }],
+            },
+            span,
+        }
+    }
+
+    fn query_loop(
+        &mut self,
+        q: QueryExpr,
+        vars: Vec<(Ident, bool)>,
+        body: Block,
+        span: Span,
+        adapters: Vec<(String, Span, Vec<Arg>)>,
+    ) -> Expr {
+        let Some(QuerySetup { id, items, any_mut }) = self.query_setup(&q, span) else {
+            return Expr {
+                kind: ExprKind::Error,
+                span,
+            };
+        };
+        if vars.len() != items.len() {
+            self.err(
+                "E0224",
+                format!(
+                    "the query has {} items but the loop names {} variables",
+                    items.len(),
+                    vars.len()
+                ),
+                span,
+                "write one name per query item: `for (e, var health, regen) in query<Entity, mut Health, Regen>()`",
+            );
+            return Expr {
+                kind: ExprKind::Error,
+                span,
+            };
+        }
+        for ((v, var_flag), it) in vars.iter().zip(&items) {
+            if !it.mutable && *var_flag {
+                self.err(
+                    "E0224",
+                    format!("`{}` is not `mut` in the query", v.name),
+                    v.span,
+                    "write `mut` before the component in `query<..>` to write it",
+                );
+            }
+            if !it.mutable
+                && matches!(it.kind, QItemKind::Component(_))
+                && let Some(sp) = wb::first_mutation(&body, &v.name)
+            {
+                self.err(
+                    "E0265",
+                    format!("`{}` is read-only: its query item is not `mut`", v.name),
+                    sp,
+                    "write `mut` before the component in `query<..>` to change it; a change to a read-only copy would be lost",
+                );
+            }
+        }
         // the loop: `for $i in 0..$q.len() { body }` with the loop names standing for the cells
         let (qn, iname) = (format!("$q{id}"), format!("$i{id}"));
         let cell = |k: usize| {
@@ -3119,6 +3339,116 @@ impl Pass {
             }
         }
         sub.block(&mut body);
+        // the adapters of a chain over a `mut` query run on the cells before the body
+        let mut outer: Vec<Stmt> = Vec::new();
+        if !adapters.is_empty() {
+            let mut guards: Vec<Stmt> = Vec::new();
+            for (k, (name, at, mut args)) in adapters.into_iter().enumerate() {
+                let tmp = |what: &str| format!("${what}{id}_{k}");
+                let not_cond = |c: Expr| Expr {
+                    kind: ExprKind::Unary(UnOp::Not, Box::new(c)),
+                    span,
+                };
+                let when = |c: Expr, then: Vec<Stmt>| {
+                    Stmt::Expr(Expr {
+                        kind: ExprKind::If {
+                            cond: Box::new(c),
+                            then: Block {
+                                stmts: then,
+                                tail: None,
+                                span,
+                            },
+                            els: None,
+                        },
+                        span,
+                    })
+                };
+                let add = |name: &str, by: i64| {
+                    Stmt::Expr(Expr {
+                        kind: ExprKind::Assign {
+                            op: Some(BinOp::Add),
+                            lhs: Box::new(path(name, span)),
+                            rhs: Box::new(int(by, span)),
+                        },
+                        span,
+                    })
+                };
+                match name.as_str() {
+                    "filter" | "take_while" if args.len() == 1 => {
+                        let Some(cond) =
+                            self.cells_closure(args.remove(0).expr, items.len(), &cell, at)
+                        else {
+                            continue;
+                        };
+                        let exit = if name == "filter" {
+                            ExprKind::Continue
+                        } else {
+                            ExprKind::Break
+                        };
+                        guards.push(when(
+                            not_cond(cond),
+                            vec![Stmt::Expr(Expr { kind: exit, span })],
+                        ));
+                    }
+                    "skip" | "take" if args.len() == 1 => {
+                        let (limit, count) = (tmp("lim"), tmp("n"));
+                        outer.push(Stmt::Let(LetStmt {
+                            mutable: false,
+                            name: ident(&limit, span),
+                            ty: None,
+                            init: args.remove(0).expr,
+                            span,
+                        }));
+                        outer.push(Stmt::Let(LetStmt {
+                            mutable: true,
+                            name: ident(&count, span),
+                            ty: None,
+                            init: int(0, span),
+                            span,
+                        }));
+                        let below = Expr {
+                            kind: ExprKind::Binary(
+                                if name == "skip" { BinOp::Lt } else { BinOp::Ge },
+                                Box::new(path(&count, span)),
+                                Box::new(path(&limit, span)),
+                            ),
+                            span,
+                        };
+                        if name == "skip" {
+                            guards.push(when(
+                                below,
+                                vec![
+                                    add(&count, 1),
+                                    Stmt::Expr(Expr {
+                                        kind: ExprKind::Continue,
+                                        span,
+                                    }),
+                                ],
+                            ));
+                        } else {
+                            guards.push(when(
+                                below,
+                                vec![Stmt::Expr(Expr {
+                                    kind: ExprKind::Break,
+                                    span,
+                                })],
+                            ));
+                            guards.push(add(&count, 1));
+                        }
+                    }
+                    other => {
+                        self.err(
+                            "E0271",
+                            format!("`{other}` cannot follow a `mut` query"),
+                            at,
+                            "a `for` over a `mut` query takes `filter`, `take_while`, `skip` and `take`; after `map` or `collect` the items are copies, so query without `mut`",
+                        );
+                    }
+                }
+            }
+            guards.append(&mut body.stmts);
+            body.stmts = guards;
+        }
         let len = Expr {
             kind: ExprKind::Call {
                 callee: Box::new(field(path(&qn, span), "len", span)),
@@ -3149,16 +3479,15 @@ impl Pass {
             },
             span,
         };
-        let mut stmts = vec![
-            Stmt::Let(LetStmt {
-                mutable: any_mut,
-                name: ident(&qn, span),
-                ty: None,
-                init: fetch,
-                span,
-            }),
-            Stmt::Expr(for_loop),
-        ];
+        let mut stmts = vec![Stmt::Let(LetStmt {
+            mutable: any_mut,
+            name: ident(&qn, span),
+            ty: None,
+            init: fetch,
+            span,
+        })];
+        stmts.append(&mut outer);
+        stmts.push(Stmt::Expr(for_loop));
         if any_mut {
             stmts.push(Stmt::Expr(Expr {
                 kind: ExprKind::Call {

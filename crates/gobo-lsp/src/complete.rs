@@ -189,6 +189,7 @@ fn builtin_members(ty: &str) -> Vec<(&'static str, &'static str)> {
     if t.starts_with('[') {
         vec![
             ("len", "fn len() -> int"),
+            ("iter", "fn iter() -> Iter<T>"),
             ("push", "fn push(x: T)"),
             ("pop", "fn pop() -> T?"),
             ("insert", "fn insert(i: int, x: T)"),
@@ -200,7 +201,10 @@ fn builtin_members(ty: &str) -> Vec<(&'static str, &'static str)> {
             ("reverse", "fn reverse()"),
         ]
     } else if t == "string" {
-        vec![("len", "fn len() -> int")]
+        vec![
+            ("len", "fn len() -> int"),
+            ("iter", "fn iter() -> Iter<string>"),
+        ]
     } else if t.ends_with('?') {
         vec![
             ("is_some", "fn is_some() -> bool"),
@@ -212,6 +216,7 @@ fn builtin_members(ty: &str) -> Vec<(&'static str, &'static str)> {
             ("len", "fn len() -> int"),
             ("keys", "fn keys() -> [K]"),
             ("values", "fn values() -> [V]"),
+            ("iter", "fn iter() -> Iter<(K, V)>"),
             ("contains", "fn contains(k: K) -> bool"),
             ("get", "fn get(k: K) -> V?"),
             ("insert", "fn insert(k: K, v: V)"),
@@ -221,6 +226,7 @@ fn builtin_members(ty: &str) -> Vec<(&'static str, &'static str)> {
         vec![
             ("len", "fn len() -> int"),
             ("to_list", "fn to_list() -> [T]"),
+            ("iter", "fn iter() -> Iter<T>"),
             ("contains", "fn contains(x: T) -> bool"),
             ("insert", "fn insert(x: T)"),
             ("remove", "fn remove(x: T)"),
@@ -791,6 +797,11 @@ fn members(cx: &Cx<'_>, it: &mut Items, dot: u32) {
                 "1",
                 snippet.as_deref(),
             );
+        }
+    }
+    if ty.starts_with("Iter<") {
+        for (n, sig, doc) in gobo_core::check::iter::ITER_METHODS {
+            it.add(n, kind::METHOD, &format!("fn {sig}"), doc, "1");
         }
     }
     for (m, sig) in builtin_members(&ty) {

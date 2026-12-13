@@ -443,6 +443,18 @@ fn workspace_symbols_search_open_documents() {
 }
 
 #[test]
+fn completion_offers_iterator_adapters_after_iter() {
+    let (mut c, uri) = setup();
+    let src = "fn f(xs: [int]) -> int {\n    let n = xs.iter().\n    n\n}\n";
+    c.open(uri, src);
+    let (l, ch) = find(src, "xs.iter().\n", 10);
+    let items = labels(&c.at("textDocument/completion", uri, l, ch));
+    for n in ["map", "filter", "collect", "sum", "take", "zip"] {
+        assert!(items.contains(&n.to_string()), "{n} in {items:?}");
+    }
+}
+
+#[test]
 fn completion_of_members_keywords_and_scope() {
     let (mut c, uri) = setup();
     let body = |line: &str| {

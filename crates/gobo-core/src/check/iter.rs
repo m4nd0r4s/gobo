@@ -1687,11 +1687,17 @@ impl Checker<'_> {
         &mut self,
         var: &ast::Ident,
         var2: Option<&ast::Ident>,
+        vars: &[(ast::Ident, bool)],
         c: Chain,
         body: &ast::Block,
         span: Span,
     ) -> HExpr {
         let mark = self.scope.len();
+        let names: Vec<&ast::Ident> = if vars.len() >= 2 {
+            vars.iter().map(|(n, _)| n).collect()
+        } else {
+            std::iter::once(var).chain(var2).collect()
+        };
         let elem = c.elem;
         if elem == Ty::Error {
             // the error was reported where the chain was built; still check the body
@@ -1705,33 +1711,48 @@ impl Checker<'_> {
             self.scope.truncate(mark);
             return hx(Ty::Error, HKind::Error, span);
         }
-        let (v, second): (LocalId, Option<LocalId>) = match var2 {
-            None => (self.declare(&var.name, elem, false, var.span), None),
-            Some(n2) => match elem {
+        // one name binds the item; several name the fields of a tuple item
+        let mut locals: Vec<LocalId> = Vec::new();
+        if names.len() == 1 {
+            locals.push(self.declare(&names[0].name, elem, false, names[0].span));
+        } else {
+            match elem {
                 Ty::Struct(sid)
                     if self.structs[sid as usize].tuple
-                        && self.structs[sid as usize].fields.len() == 2 =>
+                        && self.structs[sid as usize].fields.len() == names.len() =>
                 {
-                    let (a, b) = {
-                        let f = &self.structs[sid as usize].fields;
-                        (f[0].ty, f[1].ty)
-                    };
-                    let l1 = self.declare(&var.name, a, false, var.span);
-                    let l2 = self.declare(&n2.name, b, false, n2.span);
-                    (l1, Some(l2))
+                    let tys: Vec<Ty> = self.structs[sid as usize]
+                        .fields
+                        .iter()
+                        .map(|f| f.ty)
+                        .collect();
+                    for (n, t) in names.iter().zip(tys) {
+                        locals.push(self.declare(&n.name, t, false, n.span));
+                    }
                 }
                 _ => {
                     let n = self.ty_name(elem);
                     self.iter_err(
                         "E0153",
-                        format!("two loop variables need pairs, this iterator gives `{n}`"),
+                        format!(
+                            "{} loop variables need items of {} parts, this iterator gives `{n}`",
+                            names.len(),
+                            names.len()
+                        ),
                         span,
                         "use `.enumerate()` or `.zip(..)`, or iterate a map: `for (k, v) in m.iter()`",
                     );
-                    (self.declare(&var.name, Ty::Error, false, var.span), None)
+                    for n in &names {
+                        self.declare(&n.name, Ty::Error, false, n.span);
+                    }
+                    self.loops.push(false);
+                    self.block(body, None);
+                    self.loops.pop();
+                    self.scope.truncate(mark);
+                    return hx(Ty::Error, HKind::Error, span);
                 }
-            },
-        };
+            }
+        }
         self.loops.push(false);
         let b = self.block(body, None);
         let has_break = self.loops.pop().unwrap_or(false);
@@ -1755,14 +1776,13 @@ impl Checker<'_> {
         }
         let mut sink = move |this: &mut Checker<'_>, x: HExpr, _d: Option<LocalId>| {
             let mut ss = Vec::new();
-            match second {
-                Some(l2) => {
-                    let f0 = this.field_of(x.clone(), 0, span);
-                    let f1 = this.field_of(x, 1, span);
-                    ss.push(HStmt::Let(v, f0));
-                    ss.push(HStmt::Let(l2, f1));
+            if locals.len() == 1 {
+                ss.push(HStmt::Let(locals[0], x));
+            } else {
+                for (k, l) in locals.iter().enumerate() {
+                    let f = this.field_of(x.clone(), k as u16, span);
+                    ss.push(HStmt::Let(*l, f));
                 }
-                None => ss.push(HStmt::Let(v, x)),
             }
             ss.push(HStmt::Expr(b.clone()));
             Self::blk(ss, span)

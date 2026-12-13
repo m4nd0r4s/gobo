@@ -530,3 +530,43 @@ fn inside_a_behaviour_only_self_names_a_field() {
     assert!(fixed.contains("self.tick()"), "{fixed}");
     compile(&fixed).unwrap_or_else(|e| panic!("{e:?}"));
 }
+
+#[test]
+fn queries_are_iterator_values() {
+    // G1 (gobo-3gk): a read-only query is an iterator (adapters, consumers, a `let`), a `mut` one is the
+    // iterable of a `for` that takes filter/take_while/skip/take
+    let src = r#"
+use ecs::{@component, query, Entity}
+use ecs::@system
+
+@component struct Hp { v: int = 10 }
+@component struct Tag { }
+
+fn hurt() -> [Entity] {
+    query<Entity, Hp>().filter(|(_, hp)| hp.v < 5).map(|(e, _)| e).collect()
+}
+fn total() -> int { query<Hp>().map(|hp| hp.v).sum() }
+fn weakest() -> int? {
+    let weak = query<Hp>(with: Tag).min_by(|hp| hp.v)
+    weak.map(|hp| hp.v)
+}
+@system fn heal() {
+    let n = 2
+    for (var hp, e) in query<mut Hp, Entity>().filter(|(hp, _)| hp.v < 3).skip(1).take(n) { hp.v += 1 }
+    for (i, row) in query<Entity, Hp>().enumerate() { let k = i }
+    for (e, hp) in query<Entity, Hp>().filter(|(_, hp)| hp.v > 0) { let k = hp.v }
+}
+"#;
+    let prog = compile(src).unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(prog.ecs.queries.len(), 6);
+    has_error(
+        "use ecs::{@component, query}\n@component struct Hp { v: int = 10 }\nfn f() -> int { query<mut Hp>().count() }",
+        "E0271",
+        "written back by a `for`",
+    );
+    has_error(
+        "use ecs::{@component, query}\n@component struct Hp { v: int = 10 }\nfn f() { for hp in query<mut Hp>().map(|h| h) { } }",
+        "E0271",
+        "`map` cannot follow",
+    );
+}

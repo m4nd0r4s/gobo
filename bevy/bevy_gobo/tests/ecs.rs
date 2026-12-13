@@ -644,3 +644,47 @@ impl Pump {
         assert_eq!(hp.max, 8.0, "max of entity {k}");
     }
 }
+
+#[test]
+fn queries_are_lazy_iterators_and_mut_ones_write_back_in_a_for() {
+    // G1 (gobo-3gk): chains over a query, and the filter/skip/take of a `mut` query
+    let mut app = app();
+    load(
+        &mut app,
+        r#"
+use ecs::{query, @component, @resource, @system, res}
+use ecs::Entity
+
+@component struct Hp { v: int = 10 }
+@resource struct Report { total: int = 0, low: int = 0, first_low: int = 0, healed: int = 0 }
+
+@system fn report() {
+    var r = res<mut Report>()
+    r.total = query<Hp>().map(|hp| hp.v).sum()
+    r.low = query<Hp>().filter(|hp| hp.v < 5).count()
+    r.first_low = query<Hp>().filter(|hp| hp.v < 5).map(|hp| hp.v).max() ?? -1
+    for hp in query<mut Hp>().filter(|hp| hp.v < 5).skip(1).take(2) { hp.v = 50 }
+    r.healed = query<Hp>().filter(|hp| hp.v == 50).count()
+}
+"#,
+    );
+    let es: Vec<Entity> = (0..5).map(|_| app.world_mut().spawn_empty().id()).collect();
+    for (k, e) in es.iter().enumerate() {
+        give(&mut app, *e, "Hp", &format!("(v: {})", k as i64 + 1));
+    }
+    frames(&mut app, 1);
+    let r = app
+        .world()
+        .resource::<GoboRuntime>()
+        .resource_value("Report")
+        .expect("Report");
+    assert_eq!(i(&r, "total"), 15);
+    assert_eq!(i(&r, "low"), 4);
+    assert_eq!(i(&r, "first_low"), 4);
+    // the low ones are 1, 2, 3, 4: skip one, heal the next two (2 and 3)
+    assert_eq!(i(&r, "healed"), 2);
+    assert_eq!(i(&comp(&app, es[0], "Hp"), "v"), 1);
+    assert_eq!(i(&comp(&app, es[1], "Hp"), "v"), 50);
+    assert_eq!(i(&comp(&app, es[2], "Hp"), "v"), 50);
+    assert_eq!(i(&comp(&app, es[3], "Hp"), "v"), 4);
+}

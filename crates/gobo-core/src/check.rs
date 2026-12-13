@@ -2438,6 +2438,21 @@ impl Checker<'_> {
             ExprKind::Assign { op, lhs, rhs } => self.assign(*op, lhs, rhs, span),
             ExprKind::Call { callee, args } => self.call(callee, args, expect, span),
             ExprKind::Field(base, name) => {
+                if let Some(c) = self.chain_of(base) {
+                    let t = self.tab.iter(c.elem);
+                    let n = self.ty_name(t);
+                    if self.tracing
+                        && let Some(tr) = &mut self.trace
+                    {
+                        tr.exprs.push((base.span, t)); // so completion sees `Iter<T>`
+                    }
+                    self.err(Diagnostic::error(
+                        "E0114",
+                        format!("no field `{}` on type `{n}`", name.name),
+                        name.span,
+                    ));
+                    return hx(Ty::Error, HKind::Error, span);
+                }
                 let b = self.expr(base, None);
                 self.field(b, name, span)
             }
@@ -2752,20 +2767,20 @@ impl Checker<'_> {
                 self.err(
                     Diagnostic::error(
                         "E0222",
-                        "a query or `removed<..>()` can only be the iterable of a `for` inside a `system`",
+                        "this `query<..>` or `removed<..>()` could not be lowered here",
                         span,
                     )
-                    .with_help("write `for (var a, b) in query<mut A, B>() { .. }` in a `system`"),
+                    .with_help("a query needs `use ecs::query`; a `mut` query is the iterable of a `for`: `for (var a, b) in query<mut A, B>() { .. }`"),
                 );
                 hx(Ty::Error, HKind::Error, span)
             }
             ExprKind::For {
                 var,
                 var2,
+                vars,
                 iter,
                 body,
-                ..
-            } => self.for_loop(var, var2.as_ref(), iter, body, span),
+            } => self.for_loop(var, var2.as_ref(), vars, iter, body, span),
             ExprKind::Range(..) => {
                 self.err(Diagnostic::error(
                     "E0151",
@@ -2839,6 +2854,7 @@ impl Checker<'_> {
         &mut self,
         var: &ast::Ident,
         var2: Option<&ast::Ident>,
+        vars: &[(ast::Ident, bool)],
         iter: &ast::Expr,
         body: &ast::Block,
         span: Span,
@@ -2868,7 +2884,7 @@ impl Checker<'_> {
                 if matches!(iter.kind, ExprKind::Call { .. } | ExprKind::Path(_))
                     && let Some(c) = self.chain_of(iter)
                 {
-                    let h = self.for_chain(var, var2, c, body, span);
+                    let h = self.for_chain(var, var2, vars, c, body, span);
                     self.scope.truncate(mark);
                     return h;
                 }
@@ -4326,10 +4342,24 @@ impl Checker<'_> {
         expect: Option<Ty>,
         span: Span,
     ) -> HExpr {
-        if (iter::in_vocab(&m.name))
-            && let Some(h) = self.iter_method(base, m, args, expect, span)
-        {
-            return h;
+        if iter::in_vocab(&m.name) {
+            if let Some(h) = self.iter_method(base, m, args, expect, span) {
+                return h;
+            }
+        } else if let Some(c) = self.chain_of(base) {
+            // not a method of an iterator (the chain is not evaluated: nothing is left of it)
+            let t = self.tab.iter(c.elem);
+            let n = self.ty_name(t);
+            if self.tracing
+                && let Some(tr) = &mut self.trace
+            {
+                tr.exprs.push((base.span, t)); // so completion and hover see `Iter<T>`
+            }
+            self.err(
+                Diagnostic::error("E0114", format!("no method `{}` on type `{n}`", m.name), m.span)
+                    .with_help("an iterator has `map`, `filter`, `take`, `sum`, `count`, `find`, ..; `collect()` makes it a list"),
+            );
+            return hx(Ty::Error, HKind::Error, span);
         }
         let b = self.expr(base, None);
         // `e.despawn()` and `e.is_alive()`: the host's `entity` functions as methods of an Entity
