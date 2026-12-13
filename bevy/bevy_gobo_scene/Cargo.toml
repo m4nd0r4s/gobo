@@ -1,0 +1,16 @@
+[package]
+name = "bevy_gobo_scene"
+description = "Gobo's scene and asset modules: scenes, prefabs and data assets in the Studio's formats, loaded and instantiated from scripts (G2)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Kept apart from `bevy_gobo` so that the language's Bevy layer does not depend on the Studio's
+# scene crate: this one links `prism_scene`, the code the Studio reads and writes scenes with.
+[dependencies]
+bevy = { workspace = true, features = ["bevy_log", "bevy_window", "bevy_asset", "bevy_audio", "bevy_ui", "bevy_text", "bevy_camera"] }
+bevy_gobo = { workspace = true }
+gobo = { workspace = true }
+gobo-core = { workspace = true }
+prism_scene = { workspace = true }

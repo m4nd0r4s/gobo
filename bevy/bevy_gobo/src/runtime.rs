@@ -653,6 +653,13 @@ impl GoboRuntime {
         }
         Some(ld.prog.decode_flat(ty, ld.q.resources.get(i)?))
     }
+    /// The names of the script `resource`s (`game::Wave`), as `set_resource` takes them.
+    pub fn resource_names(&self) -> Vec<String> {
+        self.loaded
+            .as_ref()
+            .map(|l| l.q.resource_names.clone())
+            .unwrap_or_default()
+    }
     /// Set the script `resource` `name` from a scene value (`RON`).
     pub fn set_resource(&mut self, name: &str, ron: &str) -> Result<(), String> {
         let ld = self
