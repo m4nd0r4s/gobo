@@ -18,6 +18,9 @@ use gobo_syntax::ast::*;
 
 struct Sugar {
     n: u32,
+    /// The `@state enum`s of the program (see [`crate::state`]).
+    states: Vec<crate::state::StateInfo>,
+    diags: Vec<gobo_syntax::Diagnostic>,
 }
 
 fn ident(name: &str, span: Span) -> Ident {
@@ -104,6 +107,18 @@ impl Sugar {
                 let ExprKind::Path(name) = &callee.kind else {
                     return;
                 };
+                if name.starts_with("state::")
+                    && let Some(r) = crate::state::rewrite_call(&self.states, name, args)
+                {
+                    match r {
+                        Ok(p) => callee.kind = ExprKind::Path(p),
+                        Err(m) => {
+                            self.diags
+                                .push(gobo_syntax::Diagnostic::error("E0290", m, callee.span))
+                        }
+                    }
+                    return;
+                }
                 match (name.as_str(), args.len()) {
                     ("wait_until", 1) => {
                         let a = &args[0].expr;
@@ -352,8 +367,17 @@ impl Sugar {
 }
 
 /// Apply the sugar to every item after the first `skip` (the prelude).
-pub fn apply(module: &mut Module, skip: usize) {
-    let mut s = Sugar { n: 0 };
+pub fn apply(
+    module: &mut Module,
+    skip: usize,
+    generated_from: u32,
+) -> Vec<gobo_syntax::Diagnostic> {
+    let states = crate::state::collect(module, skip);
+    let mut s = Sugar {
+        n: 0,
+        states,
+        diags: Vec::new(),
+    };
     for it in module.items.iter_mut().skip(skip) {
         match it {
             Item::Fn(f) | Item::System(f) => s.fn_decl(f),
@@ -369,4 +393,9 @@ pub fn apply(module: &mut Module, skip: usize) {
             _ => {}
         }
     }
+    if !s.states.is_empty() {
+        let items = crate::state::generate(&s.states, generated_from);
+        module.items.extend(items);
+    }
+    s.diags
 }

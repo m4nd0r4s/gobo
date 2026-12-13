@@ -38,6 +38,8 @@ pub enum Target {
     Hook,
     /// A field of a struct, component or behaviour.
     Field,
+    /// `enum Name { .. }`
+    Enum,
 }
 
 /// A function a module exports (called by bare name after `use module::name`).
@@ -290,7 +292,7 @@ pub const ECS: HostModule = HostModule {
         a(
             "on",
             Target::Hook,
-            "@on(start | update | fixed_update | late_update | enable | disable | despawn | event | message | change | reload | edit | run) fn any_name(var self, ..)",
+            "@on(start | update | fixed_update | late_update | enable | disable | despawn | event | message | change | reload | edit | run) fn any_name(var self, ..)  |  @on(enter(GameState::Playing)) fn any_name()",
             "Marks a method of a behaviour's `impl` as the hook of that name. Parameters are injected by the host: `dt: float`, `e: Entity`, `var t: Transform` (a required component) or the message, event or component the hook is about.",
             None,
         ),
@@ -446,7 +448,51 @@ pub const EDITOR: HostModule = HostModule {
     types: &["Curve", "CurveKey", "Gradient", "GradientStop", "Problem"],
 };
 
-static MODULES: [&HostModule; 3] = [&ECS, &TIME, &EDITOR];
+/// `use state::@state`: game states declared in Gobo and run by the host (see [`crate::state`]).
+pub const STATE: HostModule = HostModule {
+    name: "state",
+    doc: "Game states: declare an enum with `@state`, switch with `state::set(..)`, react with `@on(enter(..))` and `@on(exit(..))`, and run systems and behaviours only while a state is active.",
+    fns: &[
+        f(
+            "set",
+            "state::set(GameState::Playing)",
+            "Ask for the next state. Like Bevy's `NextState`, it takes effect at the start of the next frame (`state::current()` still says the old state until then).",
+            false,
+        ),
+        f(
+            "current",
+            "state::current() -> GameState",
+            "The state the game is in (with several `@state` enums write `GameState::current()`).",
+            false,
+        ),
+        f(
+            "is",
+            "state::is(GameState::Playing) -> bool",
+            "Is the game in this state? The condition of `@system(Update, run_if: state::is(..))` and of `@in_state(..)`.",
+            false,
+        ),
+    ],
+    attrs: &[
+        a(
+            "state",
+            Target::Enum,
+            "@state enum GameState { Menu, Playing, Paused }",
+            "A game state: the first variant is the initial one. The host keeps it as a Bevy `States` value (Rust systems can read `State<..>`); a hot reload keeps the current state.",
+            None,
+        ),
+        a(
+            "in_state",
+            Target::Fn,
+            "@in_state(GameState::Playing) fn name(..)  |  @in_state(GameState::Playing) @behaviour struct Name",
+            "Run the system, the hook or the behaviour's per-frame hooks (`update`, `fixed_update`, `late_update`) only while the game is in that state.",
+            None,
+        ),
+    ],
+    methods: &[],
+    types: &[],
+};
+
+static MODULES: [&HostModule; 4] = [&ECS, &TIME, &EDITOR, &STATE];
 
 /// The modules a host added with [`register`] (`bevy_gobo` registers the ones it provides).
 static EXTRA: std::sync::RwLock<Vec<&'static HostModule>> = std::sync::RwLock::new(Vec::new());

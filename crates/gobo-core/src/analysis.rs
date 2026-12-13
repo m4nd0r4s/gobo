@@ -124,7 +124,8 @@ fn analyze_user(
     module.items.extend(user);
     let ex = crate::assets::expand(&mut module, src.len() as u32, assets);
     diags.extend(ex.diags.iter().cloned());
-    sugar::apply(&mut module, prelude_items);
+    let gen_from = ex.generated_end().max(src.len() as u32) + 1;
+    diags.extend(sugar::apply(&mut module, prelude_items, gen_from));
     let ds = crate::lowering::default_lowering().lower(module, prelude_items);
     diags.extend(ds.diags);
     let mut module = ds.module;

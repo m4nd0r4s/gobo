@@ -169,7 +169,8 @@ impl EvalEnv {
         let mut e = gobo::Engine::<HostCtx>::new()
             .interface(&self.interface)
             .module(crate::host::EntityApi::module())
-            .module(crate::host::TimeApi::module());
+            .module(crate::host::TimeApi::module())
+            .module(crate::state::StateApi::module());
         for (name, fns) in &self.extra_modules {
             e = e.module(gobo::Module::new(name, fns.clone()));
         }
@@ -278,6 +279,7 @@ impl Evaluator for WorldEvaluator {
         let mut q = Box::new(QState::default());
         q.rc = crate::host::RcPtr(lq.rc.0);
         q.rc_slots = lq.rc_slots.clone();
+        q.states = lq.states.clone();
         q.dt = lq.dt;
         q.elapsed = lq.elapsed;
         q.last_run = lq.last_run;

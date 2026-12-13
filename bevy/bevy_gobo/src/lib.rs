@@ -21,6 +21,7 @@ mod host;
 mod log;
 mod runtime;
 mod scripts;
+mod state;
 pub mod testing;
 
 pub use codec::*;
@@ -29,6 +30,7 @@ pub use host::HostCtx;
 pub use log::LogRouter;
 pub use runtime::*;
 pub use scripts::GoboScriptsPlugin;
+pub use state::{GoboState, GoboStates, MAX_STATES};
 
 use bevy::ecs::component::Mutable;
 use bevy::prelude::*;
@@ -55,6 +57,7 @@ impl Plugin for GoboPlugin {
         let mut rt = GoboRuntime::new();
         rt.register_codec(Arc::new(TransformCodec::new(app.world_mut())));
         app.insert_resource(rt);
+        state::build(app);
         app.add_systems(Update, script_stage.in_set(ScriptSet::Update));
         app.add_systems(
             FixedUpdate,

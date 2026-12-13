@@ -31,7 +31,7 @@ impl HostCtx {
         unsafe { &mut *self.world }
     }
     #[allow(clippy::mut_from_ref)]
-    fn q(&self) -> &mut QState {
+    pub(crate) fn q(&self) -> &mut QState {
         // SAFETY: as above, for the runtime's own state
         unsafe { &mut *self.q }
     }
@@ -174,6 +174,8 @@ pub(crate) struct QState {
     /// `spawn(.., Ship)` and `insert(e, Ship)`: attached after the stage, when the runtime is back in the world.
     /// The third part is the payload of a literal (`Ship { speed: 12.0 }`): the words of its plain exports.
     pub attach: Vec<(Entity, usize, Vec<u64>)>,
+    /// The program's `@state enum`s: how each maps to its slot (see `state.rs`).
+    pub states: Vec<crate::state::StateMap>,
     pub dt: f64,
     pub elapsed: f64,
     pub last_run: Tick,

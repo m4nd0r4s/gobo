@@ -797,7 +797,8 @@ impl GoboRuntime {
         let mut e = Engine::<HostCtx>::new()
             .interface(&self.interface())
             .module(EntityApi::module())
-            .module(TimeApi::module());
+            .module(TimeApi::module())
+            .module(crate::state::StateApi::module());
         for (name, fns) in &self.extra_modules {
             e = e.module(gobo::Module::new(name, fns.clone()));
         }
@@ -1258,6 +1259,22 @@ impl GoboRuntime {
             q.comps.push(codec_of(self, &c.name));
         }
         q.behaviour_names = ecs.behaviours.iter().map(|b| b.name.clone()).collect();
+        // `@state enum`s take the slot of their name (and keep it across reloads)
+        if !ecs.states.is_empty() {
+            match world.get_resource_mut::<crate::state::GoboStates>() {
+                Some(mut st) => match st.assign(&ecs.states) {
+                    Ok(maps) => q.states = maps,
+                    Err(why) => return self.reject(rep, why, t0),
+                },
+                None => {
+                    return self.reject(
+                        rep,
+                        "`@state enum` needs `GoboPlugin` (it adds the Bevy states)".into(),
+                        t0,
+                    );
+                }
+            }
+        }
         // script resources: the defaults, or the value the previous version held (when the
         // layout did not change)
         for res in &ecs.resources {

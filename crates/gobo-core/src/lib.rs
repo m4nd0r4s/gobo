@@ -24,6 +24,7 @@ pub mod migrate4g;
 pub mod project;
 pub mod repl;
 pub mod schema;
+pub mod state;
 pub mod stdgate;
 pub mod stdlib;
 pub mod sugar;
@@ -352,7 +353,14 @@ pub(crate) fn check_user_module(
     }
     // the coroutine sugar (`wait_until(|| ..)`, `tween`, `ease::name`), then behaviours,
     // components, systems and queries become structs, impls and functions
-    sugar::apply(&mut module, prelude_items);
+    let gen_from = ex.generated_end().max(src_len) + 1;
+    let sugar_diags = sugar::apply(&mut module, prelude_items, gen_from);
+    if sugar_diags
+        .iter()
+        .any(|d| d.severity == gobo_syntax::Severity::Error)
+    {
+        return Err(sugar_diags);
+    }
     let ds = lowering::default_lowering().lower(module, prelude_items);
     if ds
         .diags

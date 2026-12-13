@@ -245,6 +245,8 @@ pub struct EcsInfo {
     /// keeps a value per instance and scripts reach it through `ecs$q::rc_get_*`/`rc_set_*`,
     /// whose first argument is the index in this list.
     pub rc_slots: Vec<RcSlot>,
+    /// The `@state enum`s (slot = index): see [`crate::state`].
+    pub states: Vec<crate::state::StateInfo>,
 }
 
 /// One reference-counted field of a behaviour.
@@ -1019,6 +1021,7 @@ pub fn desugar(module: Module, skip: usize) -> Desugared {
         inits: HashMap::new(),
     };
     p.diags.extend(crate::ecs_bare::diagnostics(&module, skip));
+    p.info.states = crate::state::collect(&module, skip);
     for it in &module.items {
         match it {
             Item::Struct(d) => {

@@ -411,6 +411,13 @@ pub struct Expansion {
     aliases: Vec<(String, String, Vec<String>)>,
 }
 
+impl Expansion {
+    /// Where the generated text of the `use asset`s ends (other generated text goes past it).
+    pub fn generated_end(&self) -> u32 {
+        self.regions.last().map_or(self.user_len, |(r, ..)| r.end)
+    }
+}
+
 fn field_text(f: &AssetField) -> String {
     match &f.default {
         Some(d) => format!("{}: {} = {}", f.name, f.ty, d),

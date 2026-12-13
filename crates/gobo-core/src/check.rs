@@ -609,7 +609,7 @@ impl Checker<'_> {
                 });
             }
             self.tab.enums[id as usize].variants = variants;
-            for a in &e.attrs {
+            for a in e.attrs.iter().filter(|a| a.name.name != "state") {
                 self.err(Diagnostic::error(
                     "E0165",
                     "attributes on enums are not supported yet",

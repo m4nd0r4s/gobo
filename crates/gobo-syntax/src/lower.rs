@@ -11,6 +11,22 @@ pub fn lower(tree: &SyntaxTree, diags: &mut Vec<Diagnostic>, interface: bool) ->
         match n.kind() {
             K::FnDef => {
                 let mut f = cx.fn_decl(n);
+                // `@on(enter(S::V)) fn f()` is a system that runs the frame the state is entered
+                let state_hook = if interface {
+                    None
+                } else {
+                    take_state_hook(&mut f.attrs)
+                };
+                if !interface && let Some(arg) = take_in_state(&mut f.attrs) {
+                    f.body.stmts.insert(0, state_guard("is", arg));
+                }
+                if let Some((kind, arg)) = state_hook {
+                    f.body.stmts.insert(0, state_guard(kind, arg));
+                    if !f.attrs.iter().any(|a| a.name.name == "system") {
+                        items.push(Item::System(f));
+                        continue;
+                    }
+                }
                 // `@system fn name(..)` (L4f): the host module `ecs` declares the attribute
                 if !interface && let Some(mut sys) = take_attr(&mut f.attrs, "system") {
                     // `run_if: playing`: the system returns at once unless `playing()` holds
@@ -23,12 +39,18 @@ pub fn lower(tree: &SyntaxTree, diags: &mut Vec<Diagnostic>, interface: bool) ->
                         let cond = sys.args.remove(i);
                         sys.labels.remove(i);
                         let sp = cond.span;
-                        let call = Expr {
-                            kind: ExprKind::Call {
-                                callee: Box::new(cond),
-                                args: vec![],
-                            },
-                            span: sp,
+                        // `run_if: playing` names a `fn playing() -> bool`; `run_if: state::is(S::V)`
+                        // is the condition itself
+                        let call = if matches!(cond.kind, ExprKind::Call { .. }) {
+                            cond
+                        } else {
+                            Expr {
+                                kind: ExprKind::Call {
+                                    callee: Box::new(cond),
+                                    args: vec![],
+                                },
+                                span: sp,
+                            }
                         };
                         let guard = Expr {
                             kind: ExprKind::If {
@@ -298,8 +320,23 @@ fn merge_behaviour_impls(items: &mut Vec<Item>) {
         let Item::Behaviour(b) = &mut items[bi] else {
             unreachable!()
         };
+        // `@in_state(S::V)` on the struct: the per-frame hooks run only in that state
+        let whole = b
+            .attrs
+            .iter()
+            .position(|a| a.name.name == "in_state")
+            .and_then(|i| b.attrs.remove(i).args.into_iter().next());
         for mut f in im.methods {
+            if let Some(arg) = take_in_state(&mut f.attrs) {
+                f.body.stmts.insert(0, state_guard("is", arg));
+            }
             if let Some(on) = take_attr(&mut f.attrs, "on") {
+                if let Some(arg) = &whole
+                    && let Some(ExprKind::Path(k)) = on.args.first().map(|e| &e.kind)
+                    && matches!(k.as_str(), "update" | "fixed_update" | "late_update")
+                {
+                    f.body.stmts.insert(0, state_guard("is", arg.clone()));
+                }
                 let name = match on.args.first().map(|e| &e.kind) {
                     Some(ExprKind::Path(p)) => Ident {
                         name: p.clone(),
@@ -381,6 +418,70 @@ fn ident_nth(n: Node<'_>, k: usize) -> Ident {
 }
 
 /// Removes and returns the attribute called `name`.
+/// `if !state::kind(arg) { return }` as the first statement of a body: what `@in_state(S::V)`,
+/// `@on(enter(S::V))` and `@on(exit(S::V))` come to (the sugar pass resolves `state::..`).
+fn state_guard(kind: &str, arg: Expr) -> Stmt {
+    let sp = arg.span;
+    let call = Expr {
+        kind: ExprKind::Call {
+            callee: Box::new(Expr {
+                kind: ExprKind::Path(format!("state::{kind}")),
+                span: sp,
+            }),
+            args: vec![Arg {
+                var: false,
+                expr: arg,
+            }],
+        },
+        span: sp,
+    };
+    Stmt::Expr(Expr {
+        kind: ExprKind::If {
+            cond: Box::new(Expr {
+                kind: ExprKind::Unary(UnOp::Not, Box::new(call)),
+                span: sp,
+            }),
+            then: Block {
+                stmts: vec![Stmt::Expr(Expr {
+                    kind: ExprKind::Return(None),
+                    span: sp,
+                })],
+                tail: None,
+                span: sp,
+            },
+            els: None,
+        },
+        span: sp,
+    })
+}
+
+/// Take `@on(enter(S::V))` / `@on(exit(S::V))` off a function: `("entered" | "exited", S::V)`.
+fn take_state_hook(attrs: &mut Vec<Attr>) -> Option<(&'static str, Expr)> {
+    let i = attrs.iter().position(|a| {
+        a.name.name == "on"
+            && matches!(
+                a.args.first().map(|e| &e.kind),
+                Some(ExprKind::Call { callee, args })
+                    if args.len() == 1
+                        && matches!(&callee.kind, ExprKind::Path(p) if p == "enter" || p == "exit")
+            )
+    })?;
+    let a = attrs.remove(i);
+    let ExprKind::Call { callee, mut args } = a.args.into_iter().next()?.kind else {
+        return None;
+    };
+    let kind = match &callee.kind {
+        ExprKind::Path(p) if p == "enter" => "entered",
+        _ => "exited",
+    };
+    Some((kind, args.remove(0).expr))
+}
+
+/// `@in_state(S::V)`: the arguments of the attribute (the state the body runs in).
+fn take_in_state(attrs: &mut Vec<Attr>) -> Option<Expr> {
+    take_attr(attrs, "in_state")?.args.into_iter().next()
+}
+
 fn take_attr(attrs: &mut Vec<Attr>, name: &str) -> Option<Attr> {
     let i = attrs.iter().position(|a| a.name.name == name)?;
     Some(attrs.remove(i))
