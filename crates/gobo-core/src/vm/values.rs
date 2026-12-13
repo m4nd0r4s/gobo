@@ -21,13 +21,8 @@ fn bad(m: impl Into<String>) -> ScriptError {
     }
 }
 
-/// A stable non-zero id for an asset path (a placeholder for the host's asset registry).
 fn asset_id(path: &str) -> u64 {
-    let mut h = 0xcbf2_9ce4_8422_2325u64;
-    for b in path.bytes() {
-        h = (h ^ b as u64).wrapping_mul(0x100_0000_01b3);
-    }
-    h | 1
+    crate::assets::asset_id(path)
 }
 
 struct Cx<'a> {

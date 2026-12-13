@@ -20,6 +20,38 @@
 //! Three providers ship here: [`TestAssets`] (in memory, for tests), [`RonAssets`] (reads a small
 //! schema description in RON) and [`NoAssets`]. The real one, backed by Prism's asset database,
 //! belongs to `prism_gobo` (see `docs/language-l4b.md` §1 for the contract).
+use std::collections::HashMap;
+use std::sync::RwLock;
+
+/// The paths the VM has turned into `Asset<Kind>` words. An asset value is one word (a hash of the
+/// path, never 0), so a host function that receives one asks here which path it was: `Asset<Audio>`
+/// from `asset::audio("sfx/shoot.wav")`, or the string a scene wrote into an `export x: Asset<Prefab>`.
+static PATHS: RwLock<Option<HashMap<u64, String>>> = RwLock::new(None);
+
+/// The stable non-zero word of an asset path, remembered so that [`path_of`] can give the path back.
+pub fn asset_id(path: &str) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for b in path.bytes() {
+        h = (h ^ b as u64).wrapping_mul(0x100_0000_01b3);
+    }
+    let id = h | 1;
+    if let Ok(g) = PATHS.read()
+        && g.as_ref().is_some_and(|m| m.contains_key(&id))
+    {
+        return id;
+    }
+    if let Ok(mut g) = PATHS.write() {
+        g.get_or_insert_with(HashMap::new)
+            .insert(id, path.to_string());
+    }
+    id
+}
+
+/// The path an asset word came from (`None` for 0, the empty `Asset<Kind>?`, or a word the VM never saw).
+pub fn path_of(id: u64) -> Option<String> {
+    PATHS.read().ok()?.as_ref()?.get(&id).cloned()
+}
+
 use gobo_syntax::ast::{Item, Module};
 use gobo_syntax::{Diagnostic, Span};
 use std::collections::BTreeMap;

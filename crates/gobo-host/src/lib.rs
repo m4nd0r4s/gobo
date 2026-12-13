@@ -371,6 +371,9 @@ pub struct HostFnDesc {
     /// The `.goboi` declaration, without the `fn name`: `(a: float, b: string) -> bool`.
     pub signature: String,
     pub entry: HostEntry,
+    /// The doc comment of the Rust function: written as `///` lines before the declaration in the
+    /// interface, so the language server shows it on hover and in completion.
+    pub doc: String,
 }
 
 impl HostFnDesc {
@@ -380,6 +383,7 @@ impl HostFnDesc {
             name,
             signature,
             entry: HostEntry::Raw(func),
+            doc: String::new(),
         }
     }
     /// A value-mode function (strings, lists, structs, enums).
@@ -388,7 +392,27 @@ impl HostFnDesc {
             name,
             signature,
             entry: HostEntry::Values(func),
+            doc: String::new(),
         }
+    }
+    /// The same function with a doc comment for the interface (`///` lines).
+    pub fn with_doc(mut self, doc: impl Into<String>) -> HostFnDesc {
+        self.doc = doc.into();
+        self
+    }
+    /// The interface lines of this function: its doc comment, then `fn name(sig)`.
+    pub fn goboi_decl(&self) -> String {
+        let mut s = String::new();
+        for l in self.doc.lines() {
+            let l = l.trim();
+            if l.is_empty() {
+                s.push_str("///\n");
+            } else {
+                s.push_str(&format!("/// {l}\n"));
+            }
+        }
+        s.push_str(&format!("fn {}{}\n", self.name, self.signature));
+        s
     }
 }
 
@@ -412,7 +436,7 @@ impl<C> Module<C> {
     pub fn goboi(&self) -> String {
         let mut s = format!("module {}\n", self.name);
         for f in &self.fns {
-            s.push_str(&format!("fn {}{}\n", f.name, f.signature));
+            s.push_str(&f.goboi_decl());
         }
         s
     }
@@ -593,7 +617,7 @@ impl<C> Engine<C> {
                 s.push_str(&format!("module {m}\n"));
                 current = m;
             }
-            s.push_str(&format!("fn {}{}\n", f.name, f.signature));
+            s.push_str(&f.goboi_decl());
         }
         s
     }

@@ -1233,6 +1233,18 @@ impl Checker<'_> {
                 {
                     return self.tab.asset(kind);
                 }
+                // `Data<Wave>`: a data asset (`.data.ron`) whose values fill the type `Wave`. At run
+                // time it is the Studio's asset kind `Data` (`Asset<Data>`); the type argument is
+                // checked here and read by `asset::bind` from the file's `type:`.
+                if n == "Data"
+                    && args.len() == 1
+                    && let ast::TypeKind::Named(_) = &args[0].kind
+                {
+                    if self.resolve_type(&args[0]) == Ty::Error {
+                        return Ty::Error;
+                    }
+                    return self.tab.asset("Data");
+                }
                 if n == "Result" && args.len() == 2 {
                     let (a, b) = (self.resolve_type(&args[0]), self.resolve_type(&args[1]));
                     if a == Ty::Error || b == Ty::Error {
@@ -1271,7 +1283,7 @@ impl Checker<'_> {
                         format!("cannot find type `{n}` with these type arguments"),
                         t.span,
                     )
-                    .with_help("the generic types are `Asset<Kind>`, `Result<T, E>`, `Map<K, V>` and `Set<T>`"),
+                    .with_help("the generic types are `Asset<Kind>`, `Data<T>`, `Result<T, E>`, `Map<K, V>` and `Set<T>`"),
                 );
                 Ty::Error
             }

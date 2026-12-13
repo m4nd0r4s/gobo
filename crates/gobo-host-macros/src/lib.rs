@@ -145,6 +145,22 @@ pub fn module(attr: TokenStream, item: TokenStream) -> TokenStream {
         };
         let tramp = format_ident!("__gobo_tramp_{}", fname);
         let fname_str = fname.to_string();
+        // the `///` lines of the function: the interface carries them for hover and completion
+        let doc: String = f
+            .attrs
+            .iter()
+            .filter_map(|a| match &a.meta {
+                syn::Meta::NameValue(nv) if nv.path.is_ident("doc") => match &nv.value {
+                    syn::Expr::Lit(syn::ExprLit {
+                        lit: syn::Lit::Str(l),
+                        ..
+                    }) => Some(l.value().trim().to_string()),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
         let (sig_override, force_values) =
             overrides.get(&fname_str).cloned().unwrap_or((None, false));
         let raw = !force_values && arg_tys.iter().all(is_raw_ty) && is_raw_ty(&ret_ty);
@@ -201,7 +217,7 @@ pub fn module(attr: TokenStream, item: TokenStream) -> TokenStream {
                 }
             });
             descs.push(quote! {
-                ::gobo::HostFnDesc::raw(#fname_str, #signature, Self::#tramp)
+                ::gobo::HostFnDesc::raw(#fname_str, #signature, Self::#tramp).with_doc(#doc)
             });
         } else {
             let idx = 0..arg_names.len();
@@ -226,7 +242,7 @@ pub fn module(attr: TokenStream, item: TokenStream) -> TokenStream {
                 }
             });
             descs.push(quote! {
-                ::gobo::HostFnDesc::values(#fname_str, #signature, Self::#tramp)
+                ::gobo::HostFnDesc::values(#fname_str, #signature, Self::#tramp).with_doc(#doc)
             });
         }
     }
