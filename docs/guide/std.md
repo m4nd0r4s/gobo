@@ -164,3 +164,40 @@ Everything else is imported:
 
 A type is imported by the module that declares it; the check is per file and syntactic like the std modules' rule.
 `gobo migrate` adds the lines.
+
+## Iterators (G1)
+
+`xs.iter()` (and `s.iter()` on a string, `m.iter()` on a map, `set.iter()`, `(a..b)`, `(a..=b)`, a `query<..>()`) start an
+**`Iter<T>`**: a lazy chain in Rust's style. Nothing runs until a consumer asks, and there is **no list or object per
+element**: the checker fuses the source, the adapters and the consumer into one loop.
+
+```gobo
+let total = enemies.iter().filter(|e| e.alive).map(|e| e.hp).sum()
+let names = players.iter().enumerate().map(|(i, p)| "{i}: {p.name}").collect()   // [string]
+for (i, row) in rows.iter().enumerate().skip(1).step_by(2) { .. }                  // a `for` over a chain
+let hit = (0..n).find(|i| grid[i] == target)                                      // stops at the first
+let near = query<Transform>(with: Enemy).filter(|t| t.translation.y < 1.0).count()
+let weak = query<Entity, Hp>().filter(|(_, hp)| hp.v < 5).map(|(e, _)| e).collect()   // rows with several items are tuples
+```
+
+| | |
+|---|---|
+| sources | `xs.iter()`, `string.iter()`, `map.iter()` (`(K, V)` pairs), `set.iter()`, `(a..b)`, `(a..=b)`, and a `query<..>()` (one item per row, a tuple for several; a `for` loops over it directly) |
+| adapters | `map filter filter_map enumerate take skip take_while skip_while step_by inspect flat_map chain zip rev` |
+| consumers | `collect count sum min max min_by max_by fold any all find first last position for_each`; `collect()` makes a list (or a map/set when the expected type says so) |
+| closures | `\|x\|`, and `\|(a, b)\|` for a pair (`enumerate`, `zip`, a map) |
+
+Rules worth knowing:
+
+- A chain you `let`-bind is a **recipe**: its operands are evaluated at the `let`, and every use replays it from the start.
+  Bound twice and consumed twice, it runs twice.
+- Laziness ends at a function boundary: a chain passed as an argument, returned or stored becomes the list `[T]` (`Iter<T>` in a
+  type position *is* `[T]`). A first-class lazy value across calls needs VM support (bead `gobo-zps`).
+- `mut` queries are the iterable of a `for` and take only `filter`, `take_while`, `skip` and `take` (guards of the loop);
+  anything else after a `mut` query is E0271. `for_each` and `|var t|` on a `mut` query are not supported yet.
+- `break` inside a `for` over a `chain`/`flat_map` is E0275; `rev` works after the source or after stateless adapters.
+- The eager list methods (`xs.map(..)`, `filter`, `fold`, `any`, `all`, `first_where`, `sorted_by`) stay: list in, list out,
+  convenient for a short list. Prefer `.iter()` when you chain two or more, or stop early.
+- **Cost** (release, 5 M-element `0..n` filter+map+sum): a hand written `for` loop 9 ns an element, the fused chain 26 ns
+  (each closure is still one VM call), the eager list version 30 ns plus a list per step. The chain allocates nothing.
+  Inlining literal closures is bead `gobo-29b`.

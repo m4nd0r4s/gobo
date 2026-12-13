@@ -173,3 +173,5 @@ modules and types a file uses are added. Types of the host interface are importe
 `.goboi` gives them (`--interface`, or a `.goboi` next to the script). Running it again changes nothing. `--rust`
 does the same to the string literals of `.rs` files. The language server offers it as a quick fix on the first
 error of each kind in a file.
+
+See also [input and states](input-and-states.md) (the `input` and `state` modules of G1).
