@@ -725,7 +725,7 @@ impl SceneApi {
     /// As `instantiate`, with overrides like an instance in a scene has: `{"root:Enemy.col": "3"}` sets a field of a component of the prefab's root entity (the value is RON text).
     #[gobo(
         values,
-        sig = "(prefab: Asset<Prefab>, at: Vec3, overrides: Map<string, string>) -> Result<Entity, string>"
+        sig = "(prefab: Asset<Prefab>, at: Vec3, overrides: Map<string, string>) -> Entity"
     )]
     pub fn instantiate_with(
         ctx: &mut HostCtx,
