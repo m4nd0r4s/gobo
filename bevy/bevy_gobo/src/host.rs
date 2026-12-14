@@ -31,6 +31,12 @@ impl HostCtx {
         // world while the VM runs
         unsafe { &mut *self.world }
     }
+    /// Despawn `e` at the end of the current script stage, with the runtime back in the world: a host module that takes an
+    /// entity away (a UI document with its controller) must do it this way, because an entity despawned while the stage
+    /// runs would leave its behaviours' instances alive (the components' hooks cannot reach the runtime that is out of the world).
+    pub fn despawn_later(&self, e: Entity) {
+        self.q().despawns.push(e);
+    }
     #[allow(clippy::mut_from_ref)]
     pub(crate) fn q(&self) -> &mut QState {
         // SAFETY: as above, for the runtime's own state

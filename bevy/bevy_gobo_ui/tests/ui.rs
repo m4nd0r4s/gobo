@@ -54,6 +54,10 @@ fn run() {
             ui::button("Pause", "id: pause; on_click: pause"),
         ]))
     }
+    if op == 4 {
+        let root = ui::find("root")
+        if root.is_alive() { ui::despawn(root) }
+    }
     if op == 3 {
         let slot = ui::find("slot")
         if slot.is_alive() {
@@ -256,6 +260,31 @@ fn the_controller_is_attached_to_the_root_and_its_nodes_are_filled() {
     // the style class gave the button its colour
     let bg = app.world().get::<BackgroundColor>(play).expect("styled").0;
     assert_eq!(bg.to_srgba().red, 1.0);
+}
+
+#[test]
+fn despawning_a_document_takes_its_controller_with_it() {
+    // the controller's instance must go with the document, not keep running (it once did: the entity was despawned while
+    // the runtime was out of the world, so the instance was never dropped)
+    let d = fixture("despawn", HUD_UI);
+    let mut app = app_in(&d);
+    cmd(&mut app, 1);
+    assert_eq!(
+        app.world()
+            .resource::<GoboRuntime>()
+            .instance_count("hud::Hud"),
+        1
+    );
+    cmd(&mut app, 4);
+    app.update();
+    assert!(app.world().resource::<GoboUi>().roots().is_empty());
+    assert_eq!(
+        app.world()
+            .resource::<GoboRuntime>()
+            .instance_count("hud::Hud"),
+        0,
+        "the controller of a despawned document is gone"
+    );
 }
 
 #[test]

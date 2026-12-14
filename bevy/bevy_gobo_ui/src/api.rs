@@ -119,12 +119,11 @@ impl UiApi {
     /// Take a UI document away, with its controller behaviour.
     pub fn despawn(ctx: &mut HostCtx, root: EntityId) {
         let root = to_entity(root);
-        ctx.world().resource_scope(|w, mut ui: Mut<GoboUi>| {
+        ctx.world().resource_scope(|_, mut ui: Mut<GoboUi>| {
             ui.docs.retain(|d| d.root != root);
-            if let Ok(em) = w.get_entity_mut(root) {
-                em.despawn();
-            }
         });
+        // queued, not done here: the controller's instance goes with the entity only when the runtime is back in the world
+        ctx.despawn_later(root);
     }
 
     /// The widget with this id in any document that is up; an entity that is not alive (`e.is_alive()`) when there is none.
