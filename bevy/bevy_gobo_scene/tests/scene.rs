@@ -346,7 +346,11 @@ fn a_resource_is_fed_by_the_file_bound_last() {
         std::thread::sleep(Duration::from_millis(10));
         app.update();
     }
-    assert_eq!(speed(&app), Some(Value::Float(9.0)), "the old file no longer feeds it");
+    assert_eq!(
+        speed(&app),
+        Some(Value::Float(9.0)),
+        "the old file no longer feeds it"
+    );
 }
 
 #[test]
