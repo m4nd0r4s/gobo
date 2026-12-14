@@ -27,6 +27,7 @@ fn run() {
         let e = scene::instantiate_with(asset::prefab("prefabs/spinner.scene.ron"), Vec3::new(1.0, 1.0, 0.0), { "root:Transform.scale": "(2.0, 2.0, 2.0)" })
     }
     if op == 6 { asset::bind(asset::data_file("data/wave.data.ron")) }
+    if op == 12 { asset::bind(asset::data_file("data/wave_b.data.ron")) }
     if op == 7 { c.b = scene::current() == "levels/a.scene.ron" }
     if op == 8 { c.b = scene::just_loaded() }
     if op == 9 { c.b = asset::ready("levels/a.scene.ron") and asset::ready("data/wave.data.ron") }
@@ -302,6 +303,47 @@ fn bind_fills_the_resource_a_data_asset_names_and_reloads_when_the_file_changes(
         }
     }
     assert_eq!(wave(&app), (Value::Float(4.0), Value::Float(0.1)));
+}
+
+#[test]
+fn a_resource_is_fed_by_the_file_bound_last() {
+    // two files of one type (a difficulty, a wave): binding the second takes the resource over, and
+    // saving the first one later does not write it again
+    let d = fixture("bind_two");
+    write(
+        &d,
+        "assets/data/wave_b.data.ron",
+        "(version: 1, type: \"Wave\", values: (march_speed: 9.0))",
+    );
+    let mut app = app_in(&d);
+    run_op(&mut app, 6);
+    run_op(&mut app, 12);
+    let speed = |app: &App| {
+        let rt = app.world().resource::<GoboRuntime>();
+        let n = rt
+            .resource_names()
+            .into_iter()
+            .find(|n| n.ends_with("Wave"))
+            .unwrap();
+        rt.resource_value(&n).unwrap().field("march_speed").cloned()
+    };
+    assert_eq!(speed(&app), Some(Value::Float(9.0)));
+    write(
+        &d,
+        "assets/data/wave.data.ron",
+        "(version: 1, type: \"Wave\", values: (march_speed: 4.0))",
+    );
+    let f = std::fs::File::options()
+        .write(true)
+        .open(d.join("assets/data/wave.data.ron"))
+        .unwrap();
+    f.set_modified(std::time::SystemTime::now() + Duration::from_secs(5))
+        .unwrap();
+    for _ in 0..60 {
+        std::thread::sleep(Duration::from_millis(10));
+        app.update();
+    }
+    assert_eq!(speed(&app), Some(Value::Float(9.0)), "the old file no longer feeds it");
 }
 
 #[test]

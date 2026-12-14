@@ -158,6 +158,8 @@ struct Fade {
 
 struct Binding {
     path: String,
+    /// The script resource the asset's `type:` named (`game::Wave`): one file at a time feeds it.
+    resource: String,
     files: Vec<(String, Stamp)>,
 }
 
@@ -476,10 +478,15 @@ fn bind_data(world: &mut World, sc: &mut GoboScenes, path: &str) -> Result<(), S
             (f, s)
         })
         .collect();
+    // a resource is fed by one file at a time: binding `data/difficulty/hard.data.ron` after
+    // `normal.data.ron` (both `type: "Difficulty"`) hands the resource over, so saving the old file
+    // later does not overwrite the new one
+    sc.binds.retain(|b| b.resource != name || b.path == path);
     match sc.binds.iter_mut().find(|b| b.path == path) {
         Some(b) => b.files = files,
         None => sc.binds.push(Binding {
             path: path.to_string(),
+            resource: name,
             files,
         }),
     }
