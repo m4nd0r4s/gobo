@@ -1,0 +1,281 @@
+// The host interface of this game: every type and module the scripts can use.
+// Written by bevy_gobo (GoboScriptsPlugin::write_interface); do not edit by hand.
+// The language server reads it, so `Transform`, your components and host modules are known.
+@component @module("bevy") struct Transform {
+    translation: Vec3 = Vec3::new(0.0, 0.0, 0.0),
+    rotation: Quat = Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 },
+    scale: Vec3 = Vec3::new(1.0, 1.0, 1.0),
+}
+@component @module("volley") struct Player {
+}
+@component @module("volley") struct Enemy {
+    row: int,
+    col: int,
+    hx: float,
+    hy: float,
+}
+@component @module("volley") struct Bullet {
+    vy: float,
+    hostile: bool,
+}
+@module("audio") enum Bus {
+    Master,
+    Sfx,
+    Music,
+}
+@message @module("scene") struct SceneLoaded {
+    entities: int,
+}
+
+@module("ui") struct Widget { h: int }
+@event @module("ui") struct Clicked { node: Entity }
+@event @module("ui") struct Changed { node: Entity, value: float }
+
+@module("input") enum Action {
+    Move,
+    Fire,
+    Restart,
+    Pause,
+}
+
+@message @module("volley") struct Burst {
+    x: float,
+    y: float,
+    hue: int,
+    size: float,
+}
+
+@module("ui") enum hud__Hud__nodes {
+    banner,
+    hud,
+    lives,
+    score,
+}
+@module("ui") enum menu__Menu__nodes {
+    extras,
+    menu,
+    menu_title,
+    play,
+    play_label,
+    quit,
+    quit_label,
+}
+@module("ui") enum hud__Pause__nodes {
+    pause_overlay,
+    pause_title,
+    quit,
+    quit_label,
+    resume,
+    resume_label,
+}
+
+module entity
+/// Despawn `e` at the end of the current hook batch.
+fn despawn(e: Entity)
+fn is_alive(e: Entity) -> bool
+/// The entity with Bevy's `Name` `name` (the REPL's `entity::named("door_hall")`); traps
+/// when there is none.
+fn named(name: string) -> Entity
+module time
+/// Seconds of the current frame (or of the fixed step inside `fixed_update`).
+fn dt() -> float
+fn elapsed() -> float
+/// Stop game time (Bevy's `Time<Virtual>`): `dt` is 0 and `wait` does not advance until
+/// `time::resume()`. A pause menu is `@on(enter(Paused)) fn freeze() { time::pause() }`.
+fn pause()
+/// Start game time again after `time::pause()`.
+fn resume()
+module state
+/// `S::set(v)`: ask for variant number `tag` of the program's state `slot`.
+fn __set(slot: int, tag: int)
+/// The variant number the program's state `slot` is in.
+fn __current(slot: int) -> int
+/// Was variant `tag` entered since the last frame?
+fn __entered(slot: int, tag: int) -> bool
+/// Was variant `tag` left since the last frame?
+fn __exited(slot: int, tag: int) -> bool
+module audio
+/// Play a sound effect once on the `Sfx` bus. `volume` is 0 to 1 (more is louder), `pitch` 1.0 is the recorded speed.
+fn play(sound: Asset<Audio>, volume: float, pitch: float)
+/// Play a music track on the `Music` bus, looping. The track that is playing fades out over `fade` seconds while this one fades in; the same track again does nothing.
+fn play_music(track: Asset<Audio>, fade: float)
+/// Fade the music out over `fade` seconds.
+fn stop_music(fade: float)
+/// Set the volume of a bus, 0 to 1 (up to 2). Saved with the preferences when the game uses `save`.
+fn set_volume(bus: Bus, volume: float)
+/// The volume of a bus.
+fn volume(bus: Bus) -> float
+/// Mute or unmute a bus (muting `Master` silences everything).
+fn set_muted(bus: Bus, muted: bool)
+/// Is the bus muted?
+fn is_muted(bus: Bus) -> bool
+module camera
+/// Shake the screen: `strength` 0 to 1, fading to nothing over `duration` seconds. Kicks add up (at most 1).
+fn shake(strength: float, duration: float)
+/// Is the screen shaking?
+fn is_shaking() -> bool
+/// Make the camera glide after `target`, keeping its framing (the offset it has now). `smoothing` is the time in seconds it takes to close most of the gap (0 follows at once).
+fn follow(target: Entity, smoothing: float)
+/// Stop following; the camera stays where it is.
+fn stop_follow()
+/// The point of the play plane (`z = 0`) under a window pixel (origin top left, like `input::mouse_position()`). `(0, 0, 0)` when there is no camera or window.
+fn screen_to_world(pixel: Vec2) -> Vec3
+/// The point of the plane `z = plane_z` under a window pixel.
+fn screen_to_plane(pixel: Vec2, plane_z: float) -> Vec3
+/// The window pixel (origin top left) where a world point is drawn. `(0, 0)` when there is no camera or window.
+fn world_to_screen(point: Vec3) -> Vec2
+module save
+/// Save an `int` under `key`. A key that starts with `prefs.` is a preference shared by every profile; any other key is progress of the current profile.
+fn set_int(key: string, value: int)
+/// Save a `float` under `key`.
+fn set_float(key: string, value: float)
+/// Save a `bool` under `key`.
+fn set_bool(key: string, value: bool)
+/// Save a `string` under `key`.
+fn set_string(key: string, value: string)
+/// The `int` saved under `key`, or `default` when there is none (or it is not a number).
+fn get_int(key: string, default: int) -> int
+/// The `float` saved under `key`, or `default`.
+fn get_float(key: string, default: float) -> float
+/// The `bool` saved under `key`, or `default`.
+fn get_bool(key: string, default: bool) -> bool
+/// The `string` saved under `key`, or `default`.
+fn get_string(key: string, default: string) -> string
+/// Is there a value under `key`?
+fn has(key: string) -> bool
+/// Forget the value under `key`.
+fn forget(key: string)
+/// Switch to another player's progress (a new profile starts empty). Preferences stay.
+fn use_profile(name: string)
+/// The profile in use (`"default"` until `use_profile`).
+fn profile() -> string
+/// Every profile that has progress.
+fn profiles() -> [string]
+/// Forget a profile's progress.
+fn delete_profile(name: string)
+/// Write the file now instead of at the next coalesced write.
+fn flush()
+module app
+/// The environment variable `name`, or `default` when it is not set or empty (`app::env("VOLLEY_LEVEL", "levels/arena.scene.ron")`).
+fn env(name: string, default: string) -> string
+/// Ask the app to exit (it finishes the frame first).
+fn quit()
+module scene
+/// Unload the current scene and load this one (a `.scene.ron` the Studio wrote). It happens at the end of the frame; `SceneLoaded` and `scene::just_loaded()` tell the next frame it is there.
+fn change(path: string)
+/// As `change`, behind a fade to black and back: `seconds` out, the change, `seconds` in.
+fn fade_to(path: string, seconds: float)
+/// Load a scene on top of the current one, which stays (an overlay, a sub-level). Returns its root; `scene::unload(root)` takes it away.
+fn load(path: string) -> Entity
+/// Unload a scene loaded with `scene::load` (its root and everything in it).
+fn unload(root: Entity)
+/// The path of the current scene, `""` before the first `change`.
+fn current() -> string
+/// Is this the first frame after a scene was loaded?
+fn just_loaded() -> bool
+/// Spawn a prefab (a `.scene.ron` with role `Prefab`) at a position, now, and give back its root entity. Its behaviours attach at the end of the frame. A prefab that cannot be read faults the calling system.
+fn instantiate(prefab: Asset<Prefab>, at: Vec3) -> Entity
+/// As `instantiate`, with overrides like an instance in a scene has: `{"root:Enemy.col": "3"}` sets a field of a component of the prefab's root entity (the value is RON text).
+fn instantiate_with(prefab: Asset<Prefab>, at: Vec3, overrides: Map<string, string>) -> Entity
+module asset
+/// A sound asset (`.wav`, `.ogg`, ..) by its path under the asset root.
+fn audio(path: string) -> Asset<Audio>
+/// A prefab (`.scene.ron` with role `Prefab` or `Variant`) by its path.
+fn prefab(path: string) -> Asset<Prefab>
+/// A material (`.mat.ron`) by its path.
+fn material(path: string) -> Asset<Material>
+/// A data asset (`.data.ron`) by its path.
+fn data_file(path: string) -> Asset<Data>
+/// Fill the script `@resource struct` that the data asset's `type:` names with its values (the `parent:` chain applied; a field the asset does not set keeps the struct's default), and keep it up to date while the game runs: save the file and the resource changes. It takes effect at the end of the frame.
+fn bind(file: Asset<Data>)
+/// Start loading an asset by its path (a sound, a material, a scene, a data asset), so that `asset::ready` turns true when it is there.
+fn load(path: string)
+/// Has the asset been loaded? A scene or data asset is ready when its files read; anything else when the asset server has it (without an asset server, when the file exists). `asset::load` it first.
+fn ready(path: string) -> bool
+module ui
+/// Spawn a `.ui.ron` as screen-space UI on the game camera. The entity is the document's root: its controller behaviour (the `"hud::Hud": ()` entry of the root) lives on it, and a reload of the file or of the script keeps that behaviour's state. A document that cannot be read faults the calling system.
+fn spawn(path: string) -> Entity
+/// Spawn a tree built with `ui::column(..)`, `ui::text(..)` and friends. It goes through the same spawner as a file: the entities are the ones a `.ui.ron` of the same tree makes.
+fn spawn_node(w: Widget) -> Entity
+/// Spawn a `.ui.ron` inside a widget of another UI (a slot), as a child of it. A UI prefab used as a widget.
+fn spawn_under(slot: Entity, path: string) -> Entity
+/// Build a widget tree inside a slot of an authored UI: what the slot held is removed first. Returns the root of the new part.
+fn fill(slot: Entity, w: Widget) -> Entity
+/// Take a UI document away, with its controller behaviour.
+fn despawn(root: Entity)
+/// The widget with this id in any document that is up; an entity that is not alive (`e.is_alive()`) when there is none.
+fn find(id: string) -> Entity
+/// The widget with this id in the document under `root`; a dead entity when there is none.
+fn find_in(root: Entity, id: string) -> Entity
+/// The document a widget is in; a dead entity when it is in none.
+fn root_of(node: Entity) -> Entity
+/// The text of a Text widget, or the label of a Button.
+fn set_text(node: Entity, text: string)
+/// The text of a Text or TextInput widget (the label of a Button).
+fn text_of(node: Entity) -> string
+/// Show or hide a widget with everything in it. A hidden widget takes no room in the layout.
+fn set_visible(node: Entity, visible: bool)
+/// A disabled widget does not react to the pointer and shows its `disabled` style.
+fn set_enabled(node: Entity, enabled: bool)
+/// The value of a Slider or a Progress.
+fn set_value(node: Entity, v: float)
+/// The value of a Slider or a Progress.
+fn value_of(node: Entity) -> float
+/// A Toggle's state.
+fn set_on(node: Entity, on: bool)
+/// A Toggle's state.
+fn is_on(node: Entity) -> bool
+/// The rows of a List.
+fn set_items(node: Entity, items: [string])
+/// A box. `props` is a list of `key: value` pairs separated by `;`: the layout and colours of the widget (`gap: 8; padding: 12; background: $panel`) and `id`, `class`, `on_click`, `on_change`.
+fn panel(props: string, kids: [Widget]) -> Widget
+/// A box that stacks its children top to bottom (`direction: column`).
+fn column(props: string, kids: [Widget]) -> Widget
+/// A box that lines its children up left to right (`direction: row`).
+fn row(props: string, kids: [Widget]) -> Widget
+/// A box whose children lie over each other (`display: stack`).
+fn stack(props: string, kids: [Widget]) -> Widget
+/// A box that lays its children out in a grid: `columns: 3`.
+fn grid(props: string, kids: [Widget]) -> Widget
+/// A box that scrolls its children with the wheel.
+fn scroll(props: string, kids: [Widget]) -> Widget
+/// Text. `{name}` or `{name:0.0}` in it is bound to the field `name` of the document's controller: the text is rewritten only when the field's value changed (write a literal brace as `\{`).
+fn text(content: string, props: string) -> Widget
+/// A picture, by its path under the asset root.
+fn image(path: string, props: string) -> Widget
+/// A button. `on_click: pause` names a method of the controller (`fn pause(var self)`); every click is also the event `ui::Clicked`.
+fn button(label: string, props: string) -> Widget
+/// A slider: `min`, `max`, `value`, `step`, `on_change`.
+fn slider(props: string) -> Widget
+/// An on/off switch: `on: true`, `on_change`.
+fn toggle(label: string, props: string) -> Widget
+/// A bar that shows `value` (0 to 1) of its width.
+fn progress(props: string) -> Widget
+/// Rows of text.
+fn list(items: [string], props: string) -> Widget
+/// A line of editable text: `placeholder`, `on_change`.
+fn text_input(props: string) -> Widget
+module input
+/// Is the action held (a button down, an axis or vec2 pushed past half way)?
+fn pressed(action: Action) -> bool
+/// Did it start this frame?
+fn just_pressed(action: Action) -> bool
+/// Did it end this frame?
+fn just_released(action: Action) -> bool
+/// The value of an axis action, -1 to 1 (a button is 0 or 1; a vec2's x).
+fn axis(action: Action) -> float
+/// The value of a vec2 action, at most length 1 (an axis is `(x, 0)`).
+fn vec2(action: Action) -> Vec2
+/// The cursor in window pixels (origin top left); where it was last seen when it left.
+fn mouse_position() -> Vec2
+/// How far the mouse moved this frame, in pixels.
+fn mouse_delta() -> Vec2
+/// Is a gamepad connected?
+fn gamepad_connected() -> bool
+/// Replace the bindings of an action by one: `"key:KeyF"`, `"mouse:Left"`, `"pad:South"`,
+/// `"padaxis:LeftStickX"`, `"stick:Left"`. False (and nothing changes) when the text is not a binding.
+fn rebind(action: Action, binding: string) -> bool
+/// Put an action's bindings back as the action map has them.
+fn reset_bindings(action: Action)
+/// The bindings of an action, in the spelling `rebind` takes (for a controls screen).
+fn bindings(action: Action) -> [string]

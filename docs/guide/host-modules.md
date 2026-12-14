@@ -31,6 +31,7 @@ fn move_bullets(dt: float) {
 |---|---|---|
 | `ecs` | functions `query removed res has_res remove_res insert_res spawn send despawn_all`; attributes `@component @resource @message @event @system(..) @behaviour(..) @on(..)` (and `@editor`, the companion of `@on`); the type `Entity` with the methods `despawn is_alive insert remove trigger get has` | `use ecs::{..}` or `use ecs::*`; attributes with their `@`: `use ecs::@system` |
 | `time` | functions `wait wait_frames next_frame tween tween_from animate` (`wait_until { .. }`, `race { .. }` and `all { .. }` are keyword blocks); the type `Timer` | `use time::{wait, Timer}` |
+| `ui` | functions `spawn spawn_node spawn_under fill despawn find find_in root_of set_text text_of set_visible set_enabled set_value value_of set_on is_on set_items`, the builder `panel column row stack grid scroll text image button slider toggle progress list text_input`; the attribute `@node("id")`; the types `Widget Clicked Changed` ([UI documents and controllers](ui.md), G3) | `use ui`, `use ui::{@node, Clicked}` |
 | `editor` | attributes `@data @validate(T) @test @tool @menu @shortcut @reload @range @unit @group @visible_if @was`; the types `Curve CurveKey Gradient GradientStop Problem` | `use editor::{@range, Problem}` |
 | `math` | the std module (functions `sin min max clamp ..`, `math::range(n)`) and the types `Vec2 Vec3 Vec4 Quat Color Ease` | `use math` for `math::sin(x)`, `use math::{Vec3, Quat}` for the types |
 | `rand log` | the std modules | `use rand` ... |
@@ -176,4 +177,4 @@ error of each kind in a file.
 
 See also [input and states](input-and-states.md) (the `input` and `state` modules of G1) and
 [scenes, assets, audio, camera and save](scenes-assets-audio-camera-save.md) (G2; the `///` doc of a host function reaches
-the generated `.goboi` and so hover and completion).
+the generated `.goboi` and so hover and completion) and [UI documents, widgets and controllers](ui.md) (G3: the `ui` module and `@node`).
