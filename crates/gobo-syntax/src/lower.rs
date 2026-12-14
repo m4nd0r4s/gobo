@@ -21,7 +21,12 @@ pub fn lower(tree: &SyntaxTree, diags: &mut Vec<Diagnostic>, interface: bool) ->
                     f.body.stmts.insert(0, state_guard("is", arg));
                 }
                 if let Some((kind, arg)) = state_hook {
+                    // `enter(GameState::Level(n))` binds `n` for the body
+                    let binds = state_binds(kind, &arg);
                     f.body.stmts.insert(0, state_guard(kind, arg));
+                    for (i, b) in binds.into_iter().enumerate() {
+                        f.body.stmts.insert(1 + i, b);
+                    }
                     if !f.attrs.iter().any(|a| a.name.name == "system") {
                         items.push(Item::System(f));
                         continue;
@@ -453,6 +458,74 @@ fn state_guard(kind: &str, arg: Expr) -> Stmt {
         },
         span: sp,
     })
+}
+
+/// The `let n = match S::entered_state() { Some(S::V(n)) => n, _ => return }` of each name a hook's
+/// pattern binds (`@on(enter(S::V(n)))`): the guard has already made sure the match holds.
+fn state_binds(kind: &str, arg: &Expr) -> Vec<Stmt> {
+    let mut names = Vec::new();
+    let Ok(pat) = crate::statepat::expr_to_pat(arg, &mut names) else {
+        return Vec::new();
+    };
+    let Some(owner) = crate::statepat::owner(&pat) else {
+        return Vec::new();
+    };
+    let sp = arg.span;
+    let path = |p: String| Expr {
+        kind: ExprKind::Path(p),
+        span: sp,
+    };
+    names
+        .into_iter()
+        .map(|b| {
+            let scrut = Expr {
+                kind: ExprKind::Call {
+                    callee: Box::new(path(format!("{owner}::{kind}_state"))),
+                    args: vec![],
+                },
+                span: sp,
+            };
+            let arms = vec![
+                MatchArm {
+                    pat: Pat {
+                        kind: PatKind::Variant("Some".into(), vec![pat.clone()]),
+                        span: sp,
+                    },
+                    guard: None,
+                    body: path(b.clone()),
+                    span: sp,
+                },
+                MatchArm {
+                    pat: Pat {
+                        kind: PatKind::Wild,
+                        span: sp,
+                    },
+                    guard: None,
+                    body: Expr {
+                        kind: ExprKind::MustDiverge(Box::new(Expr {
+                            kind: ExprKind::Return(None),
+                            span: sp,
+                        })),
+                        span: sp,
+                    },
+                    span: sp,
+                },
+            ];
+            Stmt::Let(LetStmt {
+                mutable: false,
+                name: Ident { name: b, span: sp },
+                ty: None,
+                init: Expr {
+                    kind: ExprKind::Match {
+                        scrut: Box::new(scrut),
+                        arms,
+                    },
+                    span: sp,
+                },
+                span: sp,
+            })
+        })
+        .collect()
 }
 
 /// Take `@on(enter(S::V))` / `@on(exit(S::V))` off a function: `("entered" | "exited", S::V)`.

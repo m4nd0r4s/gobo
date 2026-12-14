@@ -1307,10 +1307,14 @@ impl GoboRuntime {
         }
         q.behaviour_names = ecs.behaviours.iter().map(|b| b.name.clone()).collect();
         // `@state enum`s take the slot of their name (and keep it across reloads)
+        let mut rules_changed = false;
         if !ecs.states.is_empty() {
             match world.get_resource_mut::<crate::state::GoboStates>() {
                 Some(mut st) => match st.assign(&ecs.states) {
-                    Ok(maps) => q.states = maps,
+                    Ok((maps, changed)) => {
+                        q.states = maps.into_iter().map(Arc::new).collect();
+                        rules_changed = changed;
+                    }
                     Err(why) => return self.reject(rep, why, t0),
                 },
                 None => {
@@ -1516,6 +1520,11 @@ impl GoboRuntime {
             q,
             tests,
         });
+        // substates and computed states look at their sources again under the new rules
+        if rules_changed && let Some(st) = world.remove_resource::<crate::state::GoboStates>() {
+            st.refresh(world);
+            world.insert_resource(st);
+        }
         // `on reload`: the state is already migrated
         let todo: Vec<usize> = self
             .loaded

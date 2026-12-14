@@ -160,7 +160,7 @@ fn a_hot_reload_keeps_the_current_state_even_when_the_variants_move() {
 fn more_than_the_slots_is_a_reload_error() {
     let mut app = app();
     let mut src = String::from("use state::@state\n");
-    for n in 0..5 {
+    for n in 0..=MAX_ROOTS {
         src.push_str(&format!("@state enum S{n} {{ A, B }}\n"));
     }
     let r = app.world_mut().gobo_load(&src);

@@ -589,6 +589,8 @@ impl Checker<'_> {
                                 },
                             ],
                         ) => was = Some(s.clone()),
+                        // a computed state's condition (read by the `state` pass)
+                        ("when", [_]) => {}
                         _ => self.err(
                             Diagnostic::error(
                                 "E0165",
@@ -610,11 +612,12 @@ impl Checker<'_> {
                 });
             }
             self.tab.enums[id as usize].variants = variants;
-            for a in e
-                .attrs
-                .iter()
-                .filter(|a| !matches!(a.name.name.as_str(), "state" | "module"))
-            {
+            for a in e.attrs.iter().filter(|a| {
+                !matches!(
+                    a.name.name.as_str(),
+                    "state" | "substate" | "computed" | "module"
+                )
+            }) {
                 self.err(Diagnostic::error(
                     "E0165",
                     "attributes on enums are not supported yet",

@@ -467,8 +467,8 @@ pub const STATE: HostModule = HostModule {
         ),
         f(
             "is",
-            "state::is(GameState::Playing) -> bool",
-            "Is the game in this state? The condition of `@system(Update, run_if: state::is(..))` and of `@in_state(..)`.",
+            "state::is(GameState::Level(_)) -> bool",
+            "Is the game in a state that matches the pattern (`GameState::Menu`, `GameState::Level(_)`, `GameState::Level(2)`, `A or B`)? The condition of `@system(Update, run_if: state::is(..))` and of `@in_state(..)`.",
             false,
         ),
     ],
@@ -478,6 +478,27 @@ pub const STATE: HostModule = HostModule {
             Target::Enum,
             "@state enum GameState { Menu, Playing, Paused }",
             "A game state: the first variant is the initial one. The host keeps it as a Bevy `States` value (Rust systems can read `State<..>`); a hot reload keeps the current state.",
+            None,
+        ),
+        a(
+            "substate",
+            Target::Enum,
+            "@substate(GameState::Level(_)) enum Play { Running, Paused }",
+            "A state that exists only while its parent matches the pattern (a Bevy `SubStates`): it starts at its first variant each time the parent is entered, `state::set(Play::Paused)` moves it, and it is gone when the parent leaves.",
+            None,
+        ),
+        a(
+            "computed",
+            Target::Enum,
+            "@computed(from: GameState::Level(_) or Play::Paused) enum InGame { Yes }",
+            "A state derived from others (a Bevy `ComputedStates`), never set. `from:` is `or` of `and` of patterns of root states and substates and names the condition of the first variant; with several variants, give each a `@when(cond)` (the first that holds is the state, none means it does not exist).",
+            None,
+        ),
+        a(
+            "when",
+            Target::Field,
+            "@when(GameState::Menu or GameState::Victory) Idle",
+            "The condition under which a variant of a `@computed` enum is the state.",
             None,
         ),
         a(

@@ -43,7 +43,10 @@ pub use runtime::*;
 pub use runtime::State;
 pub use save::{GoboSave, GoboSavePlugin, SaveValue, data_dir};
 pub use scripts::GoboScriptsPlugin;
-pub use state::{GoboState, GoboStates, MAX_STATES};
+pub use state::{
+    GoboComputed, GoboState, GoboStates, GoboSub, MAX_COMPUTED, MAX_ROOTS, MAX_STATES, MAX_SUBS,
+    StateVal,
+};
 
 use bevy::ecs::component::Mutable;
 use bevy::prelude::*;

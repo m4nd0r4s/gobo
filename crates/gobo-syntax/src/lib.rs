@@ -18,6 +18,7 @@ pub mod parser;
 pub mod source;
 pub mod span;
 pub mod stack;
+pub mod statepat;
 pub mod typed;
 
 pub use diag::{Diagnostic, Fix, Label, Severity};

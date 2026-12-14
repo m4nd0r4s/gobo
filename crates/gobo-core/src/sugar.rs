@@ -87,7 +87,16 @@ impl Sugar {
     fn block(&mut self, b: &mut Block) {
         for s in &mut b.stmts {
             match s {
-                Stmt::Let(l) => self.expr(&mut l.init),
+                Stmt::Let(l) => {
+                    if let Some(TypeExpr {
+                        kind: TypeKind::Named(t),
+                        ..
+                    }) = &l.ty
+                    {
+                        self.pin_current(&mut l.init, t);
+                    }
+                    self.expr(&mut l.init)
+                }
                 Stmt::Expr(e) => self.expr(e),
             }
         }
@@ -96,7 +105,44 @@ impl Sugar {
         }
     }
 
+    /// `state::current()` where the context names the enum: `E::current()`.
+    fn pin_current(&self, e: &mut Expr, owner: &str) {
+        if let ExprKind::Call { callee, args } = &mut e.kind
+            && args.is_empty()
+            && matches!(&callee.kind, ExprKind::Path(p) if p == "state::current")
+            && let Some(i) = crate::state::resolve(&self.states, owner)
+        {
+            callee.kind = ExprKind::Path(format!("{}::current", self.states[i].name));
+        }
+    }
+
+    /// The enum an expected type (`GameState`) or a comparison names, pinning `state::current()`.
+    fn pin_contexts(&self, e: &mut Expr) {
+        match &mut e.kind {
+            ExprKind::Binary(BinOp::Eq | BinOp::Ne, a, b) => {
+                if let Some(o) = gobo_syntax::statepat::expr_owner(b) {
+                    self.pin_current(a, &o);
+                }
+                if let Some(o) = gobo_syntax::statepat::expr_owner(a) {
+                    self.pin_current(b, &o);
+                }
+            }
+            ExprKind::Match { scrut, arms } => {
+                let owner = arms
+                    .iter()
+                    .find_map(|a| gobo_syntax::statepat::owner(&a.pat));
+                if let Some(o) = owner {
+                    self.pin_current(scrut, &o);
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn expr(&mut self, e: &mut Expr) {
+        if !self.states.is_empty() {
+            self.pin_contexts(e);
+        }
         // children first, so a `tween` inside a branch of a `race` is rewritten too
         self.children(e);
         let span = e.span;
@@ -108,10 +154,18 @@ impl Sugar {
                     return;
                 };
                 if name.starts_with("state::")
-                    && let Some(r) = crate::state::rewrite_call(&self.states, name, args)
+                    && let Some(r) = crate::state::rewrite_call(
+                        &self.states,
+                        name,
+                        args,
+                        span,
+                        None,
+                        &mut self.diags,
+                    )
                 {
                     match r {
-                        Ok(p) => callee.kind = ExprKind::Path(p),
+                        Ok(crate::state::Rewrite::Callee(p)) => callee.kind = ExprKind::Path(p),
+                        Ok(crate::state::Rewrite::Expr(x)) => *e = x,
                         Err(m) => {
                             self.diags
                                 .push(gobo_syntax::Diagnostic::error("E0290", m, callee.span))
@@ -362,6 +416,15 @@ impl Sugar {
     }
 
     fn fn_decl(&mut self, f: &mut FnDecl) {
+        // a function that returns a state enum: `fn now() -> GameState { state::current() }`
+        if let Some(TypeExpr {
+            kind: TypeKind::Named(t),
+            ..
+        }) = &f.ret
+            && let Some(tail) = &mut f.body.tail
+        {
+            self.pin_current(tail, &t.clone());
+        }
         self.block(&mut f.body);
     }
 }
@@ -372,11 +435,11 @@ pub fn apply(
     skip: usize,
     generated_from: u32,
 ) -> Vec<gobo_syntax::Diagnostic> {
-    let states = crate::state::collect(module, skip);
+    let (states, diags) = crate::state::collect_checked(module, skip);
     let mut s = Sugar {
         n: 0,
         states,
-        diags: Vec::new(),
+        diags,
     };
     for it in module.items.iter_mut().skip(skip) {
         match it {

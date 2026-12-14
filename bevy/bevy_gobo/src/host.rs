@@ -182,7 +182,7 @@ pub(crate) struct QState {
     /// The third part is the payload of a literal (`Ship { speed: 12.0 }`): the words of its plain exports.
     pub attach: Vec<(Entity, usize, Vec<u64>)>,
     /// The program's `@state enum`s: how each maps to its slot (see `state.rs`).
-    pub states: Vec<crate::state::StateMap>,
+    pub states: Vec<Arc<crate::state::StateMap>>,
     pub dt: f64,
     pub elapsed: f64,
     pub last_run: Tick,

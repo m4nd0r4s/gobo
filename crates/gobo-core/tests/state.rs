@@ -2,7 +2,7 @@
 //! `run_if: state::is(..)` lower to plain Gobo over the four host functions of the `state` module.
 use gobo_core::check_source_with;
 
-const IFACE: &str = "module state\nfn __set(slot: int, tag: int)\nfn __current(slot: int) -> int\nfn __entered(slot: int, tag: int) -> bool\nfn __exited(slot: int, tag: int) -> bool\n";
+const IFACE: &str = "module state\nfn __set(slot: int, tag: int, ints: [int], strs: [string])\nfn __tag(slot: int, which: int) -> int\nfn __int(slot: int, which: int, k: int) -> int\nfn __str(slot: int, which: int, k: int) -> string\n";
 
 fn compile(src: &str) -> Result<gobo_core::hir::Hir, Vec<(String, String)>> {
     check_source_with(src, Some(IFACE), &[], true).map_err(|d| {
@@ -66,4 +66,102 @@ fn several_states_resolve_by_the_variant() {
     );
     let hir = compile(&src).unwrap_or_else(|e| panic!("{e:?}"));
     assert_eq!(hir.ecs.states.len(), 2);
+}
+
+const DATA: &str = "use state::{@state, @substate, @computed, @in_state}\nuse ecs::{@system, @on, @behaviour}\n@state enum GameState { Menu, Level(n: int), Victory, GameOver }\n@state enum MenuScreen { Main, Options }\n@substate(GameState::Level(_)) enum Play { Running, Paused }\n@computed(from: GameState::Level(_) or Play::Paused) enum Busy { Yes }\n";
+
+#[test]
+fn data_variants_substates_and_computed_states_compile() {
+    let src = format!(
+        "{DATA}fn go() {{ state::set(GameState::Level(2)); state::set(Play::Paused); state::set(MenuScreen::Options) }}\n\
+         fn lv() -> int {{ match GameState::current() {{ GameState::Level(n) => n, _ => 0 }} }}\n\
+         fn now() -> GameState {{ state::current() }}\n\
+         fn typed() -> bool {{ let s: MenuScreen = state::current(); s == MenuScreen::Main }}\n\
+         fn cmp() -> bool {{ state::current() == Play::Running }}\n\
+         fn busy() -> bool {{ state::is(Busy::Yes) and state::is(GameState::Level(_)) and state::is(GameState::Level(1) or GameState::Victory) }}\n\
+         @on(enter(GameState::Level(n))) fn begin() {{ let m = n + 1 }}\n\
+         @on(exit(GameState::Level(_))) fn leave() {{ }}\n\
+         @on(enter(Play::Paused)) fn paused() {{ }}\n\
+         @in_state(GameState::Level(_)) @system(Update) fn tick(dt: float) {{ }}\n"
+    );
+    let hir = compile(&src).unwrap_or_else(|e| panic!("{e:?}"));
+    let st = &hir.ecs.states;
+    assert_eq!(st.len(), 4);
+    assert_eq!(st[0].fields[1], [gobo_core::state::FieldKind::Int]);
+    assert!(
+        matches!(st[2].kind, gobo_core::state::StateKind::Sub { ref parent, .. } if parent == "GameState")
+    );
+    assert_eq!(st[3].kind, gobo_core::state::StateKind::Computed);
+    assert_eq!(st[3].conds[0].len(), 2);
+}
+
+#[test]
+fn bare_current_with_several_roots_needs_a_type() {
+    let src = format!("{DATA}fn now() {{ let s = state::current() }}\n");
+    let e = compile(&src).unwrap_err();
+    assert!(e.iter().any(|(_, m)| m.contains("which state")), "{e:?}");
+}
+
+#[test]
+fn state_errors_are_clear() {
+    let cases = [
+        ("@state enum S { A, B(x: float) }", "E0291", "cannot hold"),
+        ("@state enum S { A, B { x: int } }", "E0291", "positional"),
+        (
+            "@substate(Nope::A) enum P { X }",
+            "E0292",
+            "not a state enum",
+        ),
+        (
+            "@state enum S { A, B(n: int) }\n@substate(S::B) enum P { X }",
+            "E0293",
+            "carries 1 value",
+        ),
+        (
+            "@state enum S { A, B(n: int) }\n@substate(S::C(_)) enum P { X }",
+            "E0293",
+            "no variant",
+        ),
+        (
+            "@state enum S { A, B(n: int) }\n@computed(from: S::A) enum C { Y }\n@computed(from: C::Y) enum D { Y }",
+            "E0292",
+            "cannot be used",
+        ),
+        (
+            "@state enum S { A }\n@computed enum C { Y }",
+            "E0294",
+            "no rule",
+        ),
+        (
+            "@state enum S { A, B(n: int) }\nfn f() { state::set(S::B(1, 2)) }",
+            "",
+            "",
+        ),
+        (
+            "@state enum S { A, B(n: int) }\nfn f() -> bool { state::is(S::B) }",
+            "E0293",
+            "carries 1 value",
+        ),
+        (
+            "@state enum S { A, B(n: int) }\n@on(enter(S::B(a, b))) fn f() {}",
+            "E0293",
+            "carries 1 value",
+        ),
+        (
+            "@state enum S { A }\n@computed(from: S::A) enum C { Y }\nfn f() { state::set(C::Y) }",
+            "E0290",
+            "computed state",
+        ),
+    ];
+    for (body, code, msg) in cases {
+        let src = format!(
+            "use state::{{@state, @substate, @computed}}\nuse ecs::{{@system, @on}}\n{body}\n"
+        );
+        let e = compile(&src).unwrap_err();
+        assert!(
+            e.iter()
+                .any(|(c, m)| (code.is_empty() || c == code) && m.contains(msg)),
+            "{body}: {e:?}"
+        );
+    }
 }
