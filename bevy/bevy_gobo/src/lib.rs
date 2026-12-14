@@ -35,7 +35,7 @@ pub use debug::{GoboDebugPlugin, GoboDebugServer};
 pub use host::HostCtx;
 pub use input::{
     ActionDef, ActionKind, ActionState, Binding, GoboInput, GoboInputPlugin, InputActionSet,
-    InputFromText,
+    InputFromText, InputLive, LiveAction,
 };
 pub use log::LogRouter;
 pub use runtime::*;

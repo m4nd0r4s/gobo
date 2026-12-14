@@ -235,3 +235,128 @@ fn a_misspelt_action_is_a_compile_error_and_a_bad_map_is_reported() {
         "two actions with one variant name"
     );
 }
+
+#[test]
+fn invert_and_a_per_action_dead_zone() {
+    let mut app = app();
+    let map = r#"(actions: [
+        (name: "move", kind: Vec2, bindings: [Keys(up: ["W"], down: ["S"], left: ["A"], right: ["D"])], invert: true),
+        (name: "fire", kind: Button, bindings: [Key("Space")]),
+        (name: "zoom", kind: Axis, bindings: [KeyAxis(neg: ["Q"], pos: ["E"])], invert: true, deadzone: Some(0.5)),
+        (name: "pause_game", kind: Button, bindings: [Key("Escape")]),
+    ])"#;
+    let n = app
+        .world_mut()
+        .resource_mut::<GoboInput>()
+        .reload(map)
+        .expect("same actions: taken");
+    assert!(n >= 2, "{n} changed");
+    press(&mut app, KeyCode::KeyE);
+    press(&mut app, KeyCode::KeyW);
+    app.update();
+    app.update();
+    let s = seen(&app);
+    assert_eq!(f(&s, "zoom"), -1.0, "an inverted axis");
+    assert_eq!(f(&s, "my"), -1.0, "an inverted vec2 flips y");
+    assert_eq!(f(&s, "mx"), 0.0);
+}
+
+#[test]
+fn a_changed_map_is_taken_into_the_running_game_but_new_names_need_a_restart() {
+    let mut app = app();
+    press(&mut app, KeyCode::KeyF);
+    app.update();
+    assert!(!b(&seen(&app), "fire"));
+    let map = MAP.replace(
+        r#"Key("Space"), Mouse("Left")"#,
+        r#"Key("F"), Mouse("Left")"#,
+    );
+    let n = app
+        .world_mut()
+        .resource_mut::<GoboInput>()
+        .reload(&map)
+        .unwrap();
+    assert_eq!(n, 1);
+    app.update();
+    assert!(b(&seen(&app), "fire"), "the new binding drives the action");
+    // an added action is refused, and says why
+    let more = MAP.replace(
+        r#"(name: "pause_game""#,
+        r#"(name: "dash", kind: Button, bindings: []), (name: "pause_game""#,
+    );
+    let e = app
+        .world_mut()
+        .resource_mut::<GoboInput>()
+        .reload(&more)
+        .unwrap_err();
+    assert!(e.contains("restart"), "{e}");
+    // a bad map changes nothing
+    assert!(
+        app.world_mut()
+            .resource_mut::<GoboInput>()
+            .reload("(actions: [(")
+            .is_err()
+    );
+    // a rebound action keeps the player's binding through a reload
+    app.world_mut()
+        .resource_mut::<GoboInput>()
+        .rebind("fire", "key:KeyG")
+        .unwrap();
+    app.world_mut()
+        .resource_mut::<GoboInput>()
+        .reload(MAP)
+        .unwrap();
+    assert_eq!(
+        app.world().resource::<GoboInput>().bindings("fire"),
+        vec!["key:KeyG"]
+    );
+}
+
+#[test]
+fn the_live_resource_mirrors_the_actions() {
+    let mut app = app();
+    press(&mut app, KeyCode::Space);
+    app.update();
+    let live = app.world().resource::<InputLive>();
+    let fire = live.actions.iter().find(|a| a.name == "fire").unwrap();
+    assert!(fire.pressed && fire.x == 1.0 && fire.kind == "Button");
+    assert_eq!(live.actions.len(), 4);
+}
+
+#[test]
+fn the_file_is_watched_and_reloaded() {
+    let dir = std::env::temp_dir().join(format!("gobo_input_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("g.input.ron");
+    std::fs::write(&path, MAP).unwrap();
+    let mut app = App::new();
+    app.add_plugins(GoboPlugin);
+    app.add_plugins(GoboInputPlugin::new(&path));
+    app.insert_resource(ButtonInput::<KeyCode>::default());
+    app.insert_resource(ButtonInput::<MouseButton>::default());
+    app.world_mut().resource_mut::<GoboRuntime>().dt_override = Some(1.0 / 60.0);
+    app.update();
+    // a later modification time
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    std::fs::write(
+        &path,
+        MAP.replace(r#"Key("Space"), Mouse"#, r#"Key("F"), Mouse"#),
+    )
+    .unwrap();
+    // the watcher looks four times a second of real time
+    for _ in 0..40 {
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        app.update();
+        if app.world().resource::<InputLive>().reloads > 0 {
+            break;
+        }
+    }
+    assert_eq!(app.world().resource::<InputLive>().reloads, 1);
+    assert!(
+        app.world()
+            .resource::<GoboInput>()
+            .bindings("fire")
+            .contains(&"key:F".to_string())
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

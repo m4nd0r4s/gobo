@@ -83,6 +83,13 @@ pub struct ActionDef {
     pub kind: ActionKind,
     #[serde(default)]
     pub bindings: Vec<Binding>,
+    /// Sticks and axes of this action under this are zero (`deadzone: Some(0.2)`); the game's
+    /// [`GoboInput::deadzone`] when absent.
+    #[serde(default)]
+    pub deadzone: Option<f32>,
+    /// Negates an axis (the y of a vec2): `invert: true`.
+    #[serde(default)]
+    pub invert: bool,
 }
 
 #[derive(Deserialize, Debug)]
@@ -417,6 +424,48 @@ impl GoboInput {
         })
     }
 
+    /// Take a changed action map into a running game (hot reload): the bindings, kind, dead zone
+    /// and invert of the actions that were there are replaced (an action the player rebound keeps
+    /// its binding, and a held or injected action stays so). The actions of a game are numbered
+    /// and named in the interface its scripts compiled against, so a map that adds, removes or
+    /// renames an action is **not** taken: the answer is an error that says to restart.
+    pub fn reload(&mut self, text: &str) -> Result<usize, String> {
+        let new = GoboInput::from_ron(text)?;
+        let same = new.actions.len() == self.actions.len()
+            && new
+                .actions
+                .iter()
+                .zip(&self.actions)
+                .all(|(a, b)| a.def.name == b.def.name);
+        if !same {
+            return Err("the actions were added, removed or renamed: restart the game to apply (the scripts compile against the action names)".into());
+        }
+        let mut changed = 0;
+        for (cur, new) in self.actions.iter_mut().zip(new.actions) {
+            let rebound = cur.def.bindings != cur.original;
+            let bindings = if rebound {
+                cur.def.bindings.clone()
+            } else {
+                new.def.bindings.clone()
+            };
+            let def = ActionDef {
+                bindings,
+                ..new.def.clone()
+            };
+            if def.kind != cur.def.kind
+                || def.bindings != cur.def.bindings
+                || def.deadzone != cur.def.deadzone
+                || def.invert != cur.def.invert
+                || new.original != cur.original
+            {
+                changed += 1;
+            }
+            cur.def = def;
+            cur.original = new.original;
+        }
+        Ok(changed)
+    }
+
     /// The `.goboi` text scripts compile against: the `Action` enum.
     pub fn goboi(&self) -> String {
         let mut s = String::from("@module(\"input\") enum Action {\n");
@@ -628,6 +677,18 @@ impl Devices<'_> {
 }
 
 fn evaluate(def: &ActionDef, dev: &Devices) -> Vec2 {
+    let v = evaluate_raw(def, dev);
+    if !def.invert {
+        return v;
+    }
+    match def.kind {
+        ActionKind::Button => v,
+        ActionKind::Axis => Vec2::new(-v.x, v.y),
+        ActionKind::Vec2 => Vec2::new(v.x, -v.y),
+    }
+}
+
+fn evaluate_raw(def: &ActionDef, dev: &Devices) -> Vec2 {
     let mut best = Vec2::ZERO;
     for b in &def.bindings {
         let v = match def.kind {
@@ -654,18 +715,23 @@ fn update_actions(
     pads: Query<&Gamepad>,
     window: Query<&Window, With<PrimaryWindow>>,
     motion: Option<Res<AccumulatedMouseMotion>>,
+    live: Option<ResMut<InputLive>>,
 ) {
-    let dev = Devices {
+    let global = input.deadzone;
+    let mut dev = Devices {
         keys: keys.as_deref(),
         mouse: mouse.as_deref(),
         pads: pads.iter().collect(),
-        deadzone: input.deadzone,
+        deadzone: global,
     };
     let connected = !dev.pads.is_empty();
     let next: Vec<Vec2> = input
         .actions
         .iter()
-        .map(|a| a.injected.unwrap_or_else(|| evaluate(&a.def, &dev)))
+        .map(|a| {
+            dev.deadzone = a.def.deadzone.unwrap_or(global);
+            a.injected.unwrap_or_else(|| evaluate(&a.def, &dev))
+        })
         .collect();
     input.gamepad_connected = connected;
     if let Some(p) = window.iter().next().and_then(|w| w.cursor_position()) {
@@ -683,6 +749,91 @@ fn update_actions(
             just_pressed: pressed && !a.state.pressed,
             just_released: !pressed && a.state.pressed,
         };
+    }
+    // what a Studio over the link reads (a reflected copy of the numbers)
+    if let Some(mut live) = live {
+        live.actions.clear();
+        for a in &input.actions {
+            live.actions.push(LiveAction {
+                name: a.def.name.clone(),
+                kind: format!("{:?}", a.def.kind),
+                x: a.state.value.x,
+                y: a.state.value.y,
+                pressed: a.state.pressed,
+            });
+        }
+        live.version = input.version;
+    }
+}
+
+/// What each action says now, as a reflected resource: the Studio's input editor reads it over the
+/// link (`world.get_resources`, `bevy_gobo::input::InputLive`) to show live values in Play.
+#[derive(Resource, Reflect, Default, Clone, Debug)]
+#[reflect(Resource, Default)]
+pub struct InputLive {
+    pub actions: Vec<LiveAction>,
+    /// [`GoboInput::version`]: how many rebinds there were.
+    pub version: u64,
+    /// How many times the map was hot-reloaded (changes counted).
+    pub reloads: u64,
+}
+
+/// One action of [`InputLive`].
+#[derive(Reflect, Default, Clone, Debug)]
+pub struct LiveAction {
+    pub name: String,
+    pub kind: String,
+    pub x: f32,
+    pub y: f32,
+    pub pressed: bool,
+}
+
+/// The file an action map was read from, and when: a change of it is hot-reloaded.
+#[derive(Resource)]
+struct InputFile {
+    path: PathBuf,
+    stamp: Option<std::time::SystemTime>,
+    checked: std::time::Instant,
+}
+
+fn stamp_of(p: &std::path::Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(p).and_then(|m| m.modified()).ok()
+}
+
+/// Looks at the map file four times a second; when it changed, takes it into the game
+/// ([`GoboInput::reload`]). A map that does not read is logged and the game keeps its own.
+fn reload_map(
+    mut file: ResMut<InputFile>,
+    mut input: ResMut<GoboInput>,
+    live: Option<ResMut<InputLive>>,
+) {
+    if file.checked.elapsed() < std::time::Duration::from_millis(250) {
+        return;
+    }
+    file.checked = std::time::Instant::now();
+    let now = stamp_of(&file.path);
+    if now == file.stamp {
+        return;
+    }
+    file.stamp = now;
+    let text = match std::fs::read_to_string(&file.path) {
+        Ok(t) => t,
+        Err(e) => {
+            warn!("cannot read the action map {}: {e}", file.path.display());
+            return;
+        }
+    };
+    match input.reload(&text) {
+        Ok(n) => {
+            info!(
+                "the action map {} was reloaded ({n} changed)",
+                file.path.display()
+            );
+            if let Some(mut l) = live {
+                l.reloads += 1;
+            }
+        }
+        Err(e) => error!("{}: {e}", file.path.display()),
     }
 }
 
@@ -705,7 +856,7 @@ impl GoboInputPlugin {
 /// [`GoboInputPlugin::from_text`].
 pub struct InputFromText(String);
 
-fn install(app: &mut App, text: &str, from: &str) {
+fn install(app: &mut App, text: &str, from: &str, file: Option<&std::path::Path>) {
     let input = match GoboInput::from_ron(text) {
         Ok(i) => i,
         Err(e) => {
@@ -720,14 +871,25 @@ fn install(app: &mut App, text: &str, from: &str) {
     rt.add_interface(&input.goboi());
     rt.add_module(InputApi::module());
     app.insert_resource(input);
+    app.init_resource::<InputLive>()
+        .register_type::<InputLive>()
+        .register_type::<LiveAction>();
     app.configure_sets(PreUpdate, InputActionSet.after(bevy::input::InputSystems));
     app.add_systems(PreUpdate, update_actions.in_set(InputActionSet));
+    if let Some(path) = file {
+        app.insert_resource(InputFile {
+            path: path.to_path_buf(),
+            stamp: stamp_of(path),
+            checked: std::time::Instant::now(),
+        });
+        app.add_systems(PreUpdate, reload_map.before(InputActionSet));
+    }
 }
 
 impl Plugin for GoboInputPlugin {
     fn build(&self, app: &mut App) {
         match std::fs::read_to_string(&self.path) {
-            Ok(t) => install(app, &t, &self.path.display().to_string()),
+            Ok(t) => install(app, &t, &self.path.display().to_string(), Some(&self.path)),
             Err(e) => error!("cannot read the action map {}: {e}", self.path.display()),
         }
     }
@@ -735,7 +897,7 @@ impl Plugin for GoboInputPlugin {
 
 impl Plugin for InputFromText {
     fn build(&self, app: &mut App) {
-        install(app, &self.0, "the action map");
+        install(app, &self.0, "the action map", None);
     }
 }
 

@@ -27,6 +27,14 @@ A game declares its **actions** in an action map, `assets/input/<name>.input.ron
 | `Axis` | -1 to 1 | `KeyAxis(neg: [..], pos: [..])`, `PadAxis("LeftStickX")`, or any button binding (0 or 1) |
 | `Vec2` | length at most 1 | `Keys(up: [..], down: [..], left: [..], right: [..])` (the composite WASD), `Stick("Left" or "Right")` |
 
+An action may also say `deadzone: Some(0.2)` (sticks and axes under it are zero; the default is 0.15) and `invert: true`
+(an axis is negated; a vec2's y is). Both mean something for `Axis` and `Vec2` only.
+
+**Hot reload.** A running game watches its map file (four times a second) and takes a change of the bindings, kinds, dead
+zones and `invert` at once, keeping what a player rebound and any injected action. Adding, removing or renaming an action
+needs a restart (the scripts compiled against the action names): the game logs why and keeps the old map. `bevy_gobo::InputLive`
+(a reflected resource, `world.get_resources`) mirrors every action's value, which is what the Studio's input editor shows in Play.
+
 Key names are Bevy's `KeyCode` variants (`Space`, `ArrowUp`, `Enter`, `Escape`, `F5`, `ShiftLeft`, `Digit1`, `KeyW`); a bare letter
 or digit is a key (`"W"`, `"1"`). Gamepad buttons are `South East North West LeftTrigger LeftTrigger2 RightTrigger
 RightTrigger2 Select Start Mode LeftThumb RightThumb DPadUp DPadDown DPadLeft DPadRight`; axes `LeftStickX LeftStickY
