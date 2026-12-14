@@ -91,8 +91,9 @@ pub struct ActionDef {
     #[serde(default)]
     pub invert: bool,
     /// The group the action belongs to (`context: "menu"`). The Studio's input editor counts a
-    /// shared key as a conflict only inside one context; the game reads it and keeps every
-    /// action live (a script that wants a context to be silent checks its own state).
+    /// shared key as a conflict only inside one context; in the game every context is on until a
+    /// script switches it off (`input::disable_context("menu")`, usually from an `@on(enter(..))`
+    /// state hook): the actions of a context that is off read as released.
     #[serde(default)]
     pub context: String,
 }
@@ -395,6 +396,8 @@ pub struct GoboInput {
     pub deadzone: f32,
     /// Bumped by every rebind and reset: the `save` module persists the bindings when it changes.
     version: u64,
+    /// The contexts that are switched off (see [`ActionDef::context`]).
+    off: std::collections::BTreeSet<String>,
 }
 
 impl GoboInput {
@@ -430,7 +433,38 @@ impl GoboInput {
             last_pressed: String::new(),
             deadzone: 0.15,
             version: 0,
+            off: Default::default(),
         })
+    }
+
+    /// The contexts the action map names, in order of first appearance.
+    pub fn contexts(&self) -> Vec<String> {
+        let mut v: Vec<String> = Vec::new();
+        for a in &self.actions {
+            if !a.def.context.is_empty() && !v.contains(&a.def.context) {
+                v.push(a.def.context.clone());
+            }
+        }
+        v
+    }
+
+    /// Switch a context on or off (its actions read as released while it is off); false when the
+    /// map has no such context.
+    pub fn set_context(&mut self, name: &str, on: bool) -> bool {
+        if !self.contexts().iter().any(|c| c == name) {
+            return false;
+        }
+        if on {
+            self.off.remove(name);
+        } else {
+            self.off.insert(name.to_string());
+        }
+        true
+    }
+
+    /// Is the context on (a name the map does not know is on).
+    pub fn context_enabled(&self, name: &str) -> bool {
+        !self.off.contains(name)
     }
 
     /// Take a changed action map into a running game (hot reload): the bindings, kind, dead zone
@@ -739,6 +773,9 @@ fn update_actions(
         .iter()
         .map(|a| {
             dev.deadzone = a.def.deadzone.unwrap_or(global);
+            if !a.def.context.is_empty() && input.off.contains(&a.def.context) {
+                return Vec2::ZERO;
+            }
             a.injected.unwrap_or_else(|| evaluate(&a.def, &dev))
         })
         .collect();
@@ -1001,6 +1038,20 @@ impl InputApi {
         let v = input(ctx).mouse_delta;
         Value::Vec(vec![f64::from(v.x), f64::from(v.y)])
     }
+    /// Switch an input context on (the `context` an action of the map names): its actions read
+    /// again. Every context starts on.
+    pub fn enable_context(ctx: &mut HostCtx, name: String) -> Result<(), String> {
+        Self::context(ctx, &name, true)
+    }
+    /// Switch an input context off: its actions read as released until it is enabled again. The
+    /// usual pairing is a state hook: `@on(enter(GameState::Menu)) fn f() { input::disable_context("game"); input::enable_context("menu") }`.
+    pub fn disable_context(ctx: &mut HostCtx, name: String) -> Result<(), String> {
+        Self::context(ctx, &name, false)
+    }
+    /// Is the input context on?
+    pub fn context_enabled(ctx: &mut HostCtx, name: String) -> bool {
+        input(ctx).context_enabled(&name)
+    }
     /// Is a gamepad connected?
     pub fn gamepad_connected(ctx: &mut HostCtx) -> bool {
         input(ctx).gamepad_connected
@@ -1040,6 +1091,25 @@ impl InputApi {
 
 /// The number of the action an `Action` value names (the value trampolines get an enum as
 /// `Value::Enum`).
+impl InputApi {
+    fn context(ctx: &mut HostCtx, name: &str, on: bool) -> Result<(), String> {
+        let world = ctx.world();
+        let mut inp = world.resource_mut::<GoboInput>();
+        if inp.set_context(name, on) {
+            return Ok(());
+        }
+        let known = inp.contexts();
+        Err(if known.is_empty() {
+            format!("no input context `{name}`: the action map's actions name no `context`")
+        } else {
+            format!(
+                "no input context `{name}`: the action map has {}",
+                known.join(", ")
+            )
+        })
+    }
+}
+
 fn action_ix(ctx: &HostCtx, a: &Value) -> Option<usize> {
     match a {
         Value::Enum { variant, .. } => input(ctx).index(variant),

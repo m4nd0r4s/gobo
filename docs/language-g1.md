@@ -42,13 +42,13 @@ own messages (keyboard, mouse buttons, cursor, motion), so `input` works unchang
 
 ## 3. `state` (bevy_gobo + core)
 
-`@state enum Round { .. }` is an ordinary enum plus a slot of the host: a Bevy state `GoboState<N>` (const generic, four slots).
+`@state enum Round { .. }` is an ordinary enum plus a slot of the host: a Bevy state `GoboState<N>` (const generic, four slots; G4 raised that and added data, substates and computed states: [language-g4.md](language-g4.md)).
 `state::set / is / current`, `@on(enter(S::V))`, `@on(exit(S::V))`, `@in_state(S::V)` (on a system, or a behaviour) and
 `run_if: state::is(S::V)` are lowered in the core (`sugar.rs`, `state.rs`, `gobo-syntax/lower.rs`) to plain Gobo over four host
 functions; enter and exit hooks are systems guarded by what a Rust system, `sync_states`, recorded that frame. **Hot reload keeps the
 state:** the slot is found by the enum's name and holds a variant id (stable by name). `time::pause()` / `time::resume()` were
 added for the pause screen. `state::current()` without a type works with one state enum; otherwise `E::current()`. Limits (four
-states, one transition per frame): bead `gobo-du5`.
+states, one transition per frame): bead `gobo-du5`, addressed in G4.
 
 ## 4. Volley
 

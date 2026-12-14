@@ -688,7 +688,16 @@ impl Resolver<'_> {
     fn declare_enum(&mut self, e: &EnumDecl, origin: Origin) {
         let mut d = Self::base_def(&e.name.name, DefKind::Enum, origin, e.name.span, e.span);
         d.doc = e.doc.clone();
-        d.detail = format!("enum {}", e.name.name);
+        d.attrs = e.attrs.iter().map(|a| a.text.clone()).collect();
+        // `@state`, `@substate(..)` and `@computed(..)` are what the hover shows of an enum
+        let state_attr = e
+            .attrs
+            .iter()
+            .find(|a| matches!(a.name.name.as_str(), "state" | "substate" | "computed"));
+        d.detail = match state_attr {
+            Some(a) => format!("{} enum {}", a.text, e.name.name),
+            None => format!("enum {}", e.name.name),
+        };
         let eid = self.add_def(d);
         self.global(&e.name.name, eid, origin);
         for v in &e.variants {
@@ -716,7 +725,14 @@ impl Resolver<'_> {
                     v.name.name,
                     v.fields
                         .iter()
-                        .map(|(_, t)| ty_text(t))
+                        .map(|(n, t)| {
+                            // `Level(n: int)`: the label is part of what the editor shows
+                            if n.name.starts_with(|c: char| c.is_ascii_digit()) {
+                                ty_text(t)
+                            } else {
+                                format!("{}: {}", n.name, ty_text(t))
+                            }
+                        })
                         .collect::<Vec<_>>()
                         .join(", ")
                 )

@@ -683,6 +683,54 @@ fn paths(cx: &Cx<'_>, it: &mut Items, head: &str) {
             it.add(v, kind::ENUM_MEMBER, &d.detail, &d.doc, "0");
         }
     }
+    // a state enum (`@state`, `@substate`, `@computed`) is given these by the `state` pass
+    if let Some(d) = ix
+        .defs
+        .iter()
+        .find(|d| d.kind == DefKind::Enum && d.name == head && d.parent.is_none())
+    {
+        let attr = |n: &str| d.attrs.iter().any(|a| a.starts_with(n));
+        if attr("@state") || attr("@substate") || attr("@computed") {
+            let computed = attr("@computed");
+            let items: [(&str, &str, &str, bool); 5] = [
+                (
+                    "current",
+                    "fn current() -> Self",
+                    "The state now (while a substate or computed state does not exist: its first variant).",
+                    true,
+                ),
+                (
+                    "active",
+                    "fn active() -> Self?",
+                    "The state now, `none` while a substate or computed state does not exist.",
+                    true,
+                ),
+                (
+                    "exists",
+                    "fn exists() -> bool",
+                    "Does the state exist (a substate only while its parent matches, a computed state while its rule gives a variant).",
+                    true,
+                ),
+                (
+                    "set",
+                    "fn set(next: Self)",
+                    "Ask for the next state; it takes effect at the start of the next frame.",
+                    !computed,
+                ),
+                (
+                    "entered_state",
+                    "fn entered_state() -> Self?",
+                    "The state entered this frame (what `@on(enter(..))` matches).",
+                    true,
+                ),
+            ];
+            for (name, detail, doc, on) in items {
+                if on {
+                    it.add(name, kind::FUNCTION, detail, doc, "1");
+                }
+            }
+        }
+    }
     for ((ty, m), id) in &ix.methods {
         if ty == head {
             let d = &ix.defs[*id];
@@ -720,9 +768,19 @@ fn paths(cx: &Cx<'_>, it: &mut Items, head: &str) {
         }
     }
     for (q, id) in &ix.host_qualified {
-        if let Some(n) = q.strip_prefix(&prefix) {
+        // `state::__set` and its kin are the host's half of the module, not its vocabulary
+        if let Some(n) = q.strip_prefix(&prefix)
+            && !n.starts_with("__")
+        {
             let d = &ix.defs[*id];
             it.add(n, kind::FUNCTION, &d.detail, &d.doc, "0");
+        }
+    }
+    // the functions a module's registry entry documents (`state::set`, `state::is`, ..): the
+    // lowering gives them their meaning, so the host's interface does not list them
+    if let Some(m) = gobo_core::hostmod::module(head) {
+        for f in m.fns.iter().filter(|f| !f.generic) {
+            it.add(f.name, kind::FUNCTION, f.signature, f.doc, "0");
         }
     }
 }

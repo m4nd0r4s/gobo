@@ -402,6 +402,70 @@ fn the_file_is_watched_and_reloaded() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+const CTX_MAP: &str = "(actions: [\
+    (name: \"fire\", kind: Button, bindings: [Key(\"Space\")], context: \"game\"), \
+    (name: \"accept\", kind: Button, bindings: [Key(\"Space\")], context: \"menu\"), \
+    (name: \"quit\", kind: Button, bindings: [Key(\"Escape\")])])";
+
+const CTX_SRC: &str = r#"
+use ecs::{@system, @on, @resource, res}
+use state::@state
+use input::Action
+
+@resource struct Seen { fire: bool = false, accept: bool = false, quit: bool = false, frame: int = 0, bad: int = 0 }
+
+@state enum GameState { Menu, Level(n: int) }
+
+@on(enter(GameState::Menu)) fn menu_in() { input::enable_context("menu"); input::disable_context("game") }
+@on(enter(GameState::Level(_))) fn level_in() { input::disable_context("menu"); input::enable_context("game") }
+
+@system(Update)
+fn read(dt: float) {
+    var s = res<mut Seen>()
+    s.frame += 1
+    s.fire = input::pressed(Action::Fire)
+    s.accept = input::pressed(Action::Accept)
+    s.quit = input::pressed(Action::Quit)
+    if s.frame == 3 { state::set(GameState::Level(1)) }
+}
+"#;
+
+#[test]
+fn state_hooks_switch_input_contexts() {
+    let mut app = App::new();
+    app.add_plugins(GoboPlugin);
+    app.add_plugins(GoboInputPlugin::from_text(CTX_MAP));
+    app.insert_resource(ButtonInput::<KeyCode>::default());
+    app.insert_resource(ButtonInput::<MouseButton>::default());
+    app.world_mut().resource_mut::<GoboRuntime>().dt_override = Some(1.0 / 60.0);
+    let r = app.world_mut().gobo_load(CTX_SRC);
+    assert!(r.rejected.is_none(), "{}", r.rejected.unwrap_or_default());
+    press(&mut app, KeyCode::Space);
+    press(&mut app, KeyCode::Escape);
+    // the menu is the first state: `accept` reads the key, `fire` is silent, an action with no context always reads
+    app.update();
+    app.update();
+    let s = seen(&app);
+    assert!(b(&s, "accept") && !b(&s, "fire") && b(&s, "quit"), "{s:?}");
+    // frame 3 asks for Level(1); the hook switches the contexts the frame it is entered
+    app.update();
+    app.update();
+    app.update();
+    let s = seen(&app);
+    assert!(b(&s, "fire") && !b(&s, "accept") && b(&s, "quit"), "{s:?}");
+    // Rust sees the same switch
+    let inp = app.world().resource::<GoboInput>();
+    assert!(inp.context_enabled("game") && !inp.context_enabled("menu"));
+    assert_eq!(inp.contexts(), ["game", "menu"]);
+}
+
+#[test]
+fn an_unknown_input_context_faults_with_the_known_names() {
+    let mut inp = GoboInput::from_ron(CTX_MAP).unwrap();
+    assert!(inp.set_context("menu", false) && !inp.context_enabled("menu"));
+    assert!(!inp.set_context("nope", true));
+}
+
 #[test]
 fn an_action_may_name_a_context_and_every_action_stays_live() {
     let input = GoboInput::from_ron(

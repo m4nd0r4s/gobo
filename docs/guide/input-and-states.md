@@ -73,6 +73,7 @@ fn steer(dt: float) {
 | `last_pressed() -> string` | what was pressed this frame (the first key, mouse button or gamepad button) as the text `rebind` takes (`"key:KeyF"`), `""` when nothing was: a controls screen waits for it and rebinds |
 | `rebind(a, "key:KeyF") -> bool` | replace the bindings of `a` by one (`key:`, `mouse:`, `pad:`, `padaxis:`, `stick:`); false if the text is not a binding |
 | `bindings(a) -> [string]`, `reset_bindings(a)` | what is bound now (for a controls screen); back to the map's |
+| `enable_context(name)`, `disable_context(name)`, `context_enabled(name) -> bool` | switch the actions that name a `context` on and off (see below) |
 
 **Where it reads from.** Once a frame, after Bevy's own input systems (`InputActionSet`, in `PreUpdate`): `ButtonInput<KeyCode>`,
 `ButtonInput<MouseButton>`, the `Gamepad` entities, the primary window's cursor and `AccumulatedMouseMotion`. The Studio's
@@ -84,36 +85,100 @@ only; bead `prism-studio-cik`).
 `release`; order the system `.before(InputActionSet)`. `GoboInput::all_bindings()` is what a game saves to keep a player's
 rebinding (writing it is the `save` module's job, G2).
 
+## `input` contexts
+
+An action may name a **context** in the map (`context: "menu"`, `context: "game"`; the Studio's input editor counts a
+shared key as a conflict only inside one). Every context starts on. A script switches them, usually from a state hook:
+
+```gobo
+@on(enter(GameState::Menu))     fn menu_in()  { input::enable_context("menu"); input::disable_context("game") }
+@on(enter(GameState::Level(_))) fn level_in() { input::enable_context("game"); input::disable_context("menu") }
+```
+
+While a context is off its actions read as released (also an injected one), so `Space` can be `accept` in the menu and
+`fire` in the game. Actions with no `context` are always on. `input::context_enabled(name)` asks. A name the map does not
+use is a runtime fault that lists the names it does. From Rust: `GoboInput::set_context`, `context_enabled`, `contexts`.
+
 ## `state`: game states are Bevy `States`
 
 ```gobo
-use state::{@state, @in_state}
+use state::{@state, @substate, @computed, @in_state}
 use ecs::{@system, @on, @behaviour}
 
-@state enum GameState { Menu, Playing, Paused, GameOver }       // the first variant is the initial state
+@state enum GameState { Menu, Level(n: int), Victory, GameOver }  // the first variant is the initial state
+@state enum MenuScreen { Main, Options, Controls }                // another state, independent of the first
+@substate(GameState::Level(_)) enum Play { Running, Paused }      // exists only inside a level
+@computed(from: GameState::Level(_) or MenuScreen::Options) enum Busy { Yes }   // derived: never set
 
-@on(enter(GameState::Playing)) fn begin_round() { new_game() }   // the frame the state is entered
-@on(exit(GameState::Playing))  fn end_round()   { }
+@on(enter(GameState::Level(n))) fn begin_level() { start(n) }     // the frame the state is entered; `n` is its data
+@on(enter(GameState::Level(1))) fn tutorial()    { }              // or match the data: a number, `_`, `true`, a string
+@on(exit(GameState::Level(_)))  fn end_level()   { }
 
-@system(Update, run_if: state::is(GameState::Playing)) fn tick(dt: float) { .. }
-@in_state(GameState::Playing) @system(Update) fn tick2(dt: float) { .. }       // the same, as an attribute
-
-@in_state(GameState::Playing)                                    // a behaviour's update, fixed_update and late_update hooks
+@in_state(GameState::Level(_)) @system(Update) fn tick(dt: float) { .. }
+@system(Update, run_if: state::is(Play::Paused)) fn frozen(dt: float) { .. }
+@in_state(GameState::Level(_))                                    // a behaviour's update, fixed_update and late_update hooks
 @behaviour struct Ship { .. }
 
-fn pause() { state::set(GameState::Paused) }                     // applies at the start of the next frame
-fn now() -> GameState { state::current() }                       // with one state enum; else GameState::current()
+fn next()  { state::set(GameState::Level(2)) }                    // applies at the start of the next frame
+fn pause() { state::set(Play::Paused) }
+fn level() -> int { match GameState::current() { GameState::Level(n) => n, _ => 0 } }
 ```
 
-- Each `@state enum` takes a **slot** in the host: a real Bevy state `GoboState<N>` (`N` below 4, so a program declares at most four).
-  Rust systems can read `State<GoboState<0>>`, use `in_state(..)` and `OnEnter(..)`, and `GoboStates::set(world, "GameState", "Paused")`
-  drives one from Rust. The value held is the variant's *id*, the order the host first saw its name, so reordering variants
-  in a reload does not move the game to another state.
-- **Hot reload keeps the current state** (by variant name) and does not re-enter it.
+### Several states, data, patterns
+
+- **Any number of `@state` enums** (at most eight roots, six substates, six computed states: a Bevy state is a Rust type, so
+  the host compiles a fixed set of them; a ninth is a clear error at load). Each is its own Bevy state and moves on its own.
+- **Data.** A variant may carry `int`, `bool` and `string` fields (`Level(n: int)`, `Save(slot: int, name: string)`),
+  written positionally. A state is hashed and compared by Bevy, so a float (or a struct, a list) is an error (E0291).
+  `state::set(GameState::Level(2))` sets one. Setting the state it is already in does not enter it again.
+- **Patterns.** `@on(enter(P))`, `@on(exit(P))`, `@in_state(P)`, `run_if: state::is(P)` and `state::is(P)` take a pattern:
+  `GameState::Menu`, `GameState::Level(_)`, `GameState::Level(2)`, a name that binds (`GameState::Level(n)`, in `enter` and
+  `exit` hooks only: `n` is the data of the state entered or left), and `A or B` for either. `state::entered(P)` and
+  `state::exited(P)` are the same asked inside a system. A pattern of the wrong arity is E0293 with the fix
+  (`` `GameState::Level` carries 1 value, but the pattern gives 2 ``).
+- **`state::current()`** needs to know the enum. It does when the context says so: `let g: GameState = state::current()`,
+  a function that returns a state enum, a comparison with a variant (`state::current() == Play::Paused`), a `match` whose arms
+  are variants of one enum, or when the program has only one root `@state`. Otherwise write `GameState::current()`. Every state
+  enum gets `E::current()`, `E::active() -> E?`, `E::exists()` and (not a computed one) `E::set(v)`.
+
+### Substates and computed states
+
+- `@substate(P) enum Play { Running, Paused }` is a Bevy `SubStates`. It exists only while its parent (a root `@state`) matches
+  `P` (`@substate(GameState::Level(_))`, or `A or B` of one enum). It starts at its first variant each time the parent is
+  entered, also from `Level(1)` to `Level(2)`, which counts as entering the parent anew (the reset applies the frame after);
+  `state::set(Play::Paused)` moves it; when the parent leaves it is gone (`@on(exit(Play::Paused))` fires, `Play::exists()` is
+  false, `Play::current()` says its first variant). Setting a substate that does not exist is ignored.
+  A substate of a substate is not supported (the parent is a root).
+- `@computed(from: cond) enum Busy { Yes }` is a Bevy `ComputedStates`: it follows the states it is computed from and cannot be
+  set. **Decision:** Bevy gives `compute` no world and no VM, so a function written in Gobo cannot be the compute function;
+  the rule is declarative instead. `cond` is `or` of `and` of patterns of root states and substates
+  (`A::X(_) and B::Y or C::Z`); `from:` names the condition of the first variant. An enum with several variants gives each a
+  `@when(cond)` and the first whose condition holds is the state; when none holds the state does not exist:
+
+  ```gobo
+  @computed enum Layer {
+      @when(GameState::Menu or GameState::GameOver) Menus,
+      @when(GameState::Level(_) and Play::Paused)  PausedGame,
+      @when(GameState::Level(_))                   Game,
+  }
+  ```
+  A computed state is not set; a rule that names a computed state, an unknown enum or variant is an error (E0292, E0293, E0294).
+  `@on(enter(Busy::Yes))`, `@in_state(Busy::Yes)` work as for any state; they fire when the *value* changes.
+- **Rust.** Each is a real Bevy state: roots `State<GoboState<N>>`, substates `State<GoboSub<N>>`, computed
+  `State<GoboComputed<N>>` (`N` is the order the host first saw the enum's name; `OnEnter(..)` of a root works too). The value is
+  `StateVal { id, ints, strs }` (`id` is the variant's id: the order the host first saw its name, so reordering variants in a
+  reload moves nothing). `GoboStates::current(world, "GameState")`, `ints(..)`, `exists(..)`, `set(..)` and `set_with(.., "Level", vec![2], vec![])`
+  drive them from Rust.
+
+### Timing, reload
+
 - `state::set` is Bevy's `NextState`: `state::current()` and `state::is(..)` still say the old state for the rest of the frame.
-  Hooks run in `Update`, the frame after the transition applied, before the script systems. A state set twice in a frame is
-  entered once, with the last value. The initial state is entered on the first frame.
-- With several state enums, `state::set(X::V)` and `state::is(X::V)` find the enum from the variant; `state::current()` needs
-  `X::current()`.
+  Hooks run in `Update`, the frame after the transition applied, before the script systems; substates and computed states
+  transition in the same pass as their parents, so their hooks run in the same frame. A state set twice in a frame is entered once,
+  with the last value. The initial state is entered on the first frame.
+- **Hot reload keeps the current state, its data included** (a root by variant name, so new variants in front do not move it),
+  does not re-enter it, and applies a changed `@substate` or `@computed` rule at once.
 - `time::pause()` and `time::resume()` stop and start game time (Bevy's `Time<Virtual>`: `dt` is 0 and `wait` does not
-  advance): the usual `@on(enter(Paused))` and `@on(exit(Paused))` pair.
+  advance): the usual `@on(enter(Play::Paused))` and `@on(exit(Play::Paused))` pair.
+- Limits left: eight roots, six substates, six computed states; a computed state is declarative; a substate's parent is a root;
+  data is `int`, `bool` and `string`; one transition per state per frame (a second `set` the same frame replaces the first).
