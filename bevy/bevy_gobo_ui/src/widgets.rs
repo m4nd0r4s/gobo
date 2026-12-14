@@ -1,0 +1,425 @@
+//! What makes the widgets work: the pointer, dragging, typing, scrolling, the parts a widget draws
+//! (a slider's fill, a toggle's mark, a list's rows), style states, and bindings.
+use super::*;
+use bevy::input::keyboard::{Key, KeyboardInput};
+use bevy::input::mouse::MouseWheel;
+use bevy::ui::ScrollPosition;
+use prism_scene::ui::{Shown, Template};
+use prism_scene::ui_components::{UiList, UiProgress, UiSlider, UiStates, UiTextInput, UiToggle};
+
+/// A widget that ignores the pointer and shows its `disabled` style.
+#[derive(Component, Clone, Copy, Debug, Default)]
+pub struct UiDisabled;
+
+/// The background a widget has when nothing is hovering or pressing it.
+#[derive(Component, Clone, Copy, Debug)]
+pub struct UiBase(pub Color);
+
+/// A press that began on this widget (a click is a press and a release over it).
+#[derive(Component, Clone, Copy, Debug)]
+struct UiPress;
+
+/// A text with `{name}` in it: shown from the controller, rewritten only when a value changed.
+#[derive(Component, Clone, Debug)]
+pub struct UiBinding {
+    pub template: Template,
+    /// What the text was last rendered with.
+    pub last: Vec<Shown>,
+}
+
+/// What a part of a widget is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PartKind {
+    /// The filled part of a slider or progress bar.
+    Fill,
+    /// The mark of a toggle that is on.
+    Mark,
+    /// The text of a text input.
+    Input,
+    /// One row of a list.
+    Row(usize),
+}
+
+/// An entity a widget made for itself.
+#[derive(Component, Clone, Copy, Debug)]
+pub struct UiPart {
+    pub owner: Entity,
+    pub kind: PartKind,
+}
+
+/// The text input that has the keyboard, and the changes typing made since the last frame.
+#[derive(Resource, Default)]
+pub struct UiFocus {
+    pub focused: Option<Entity>,
+    changed: Vec<Entity>,
+}
+
+enum Fire {
+    Click(Entity),
+    Change(Entity, f32),
+}
+
+fn send(world: &mut World, node: Entity, fire: Fire) {
+    let Some(root) = crate::root_of(world, node) else {
+        return;
+    };
+    let ty = {
+        let ui = world.resource::<GoboUi>();
+        crate::spawn::controller_of(ui, root)
+    };
+    let Some(w) = world.get::<UiWidget>(node) else {
+        return;
+    };
+    let method = match fire {
+        Fire::Click(_) => w.on_click.clone(),
+        Fire::Change(..) => w.on_change.clone(),
+    };
+    let Some(ty) = ty else {
+        return;
+    };
+    if !method.is_empty()
+        && let Err(e) = world.call_behaviour_method(root, &ty, &method)
+    {
+        warn!("ui: {method}: {e}");
+    }
+    let (name, value) = match fire {
+        Fire::Click(n) => (
+            "Clicked",
+            GValue::Struct(vec![("node".to_string(), entity_value(n))]),
+        ),
+        Fire::Change(n, v) => (
+            "Changed",
+            GValue::Struct(vec![
+                ("node".to_string(), entity_value(n)),
+                ("value".to_string(), GValue::Float(f64::from(v))),
+            ]),
+        ),
+    };
+    // no handler declared anywhere is not an error
+    let _ = world
+        .resource_mut::<GoboRuntime>()
+        .send_event(name, root, &value);
+}
+
+fn quantize(min: f32, max: f32, step: f32, t: f32) -> f32 {
+    let v = min + t.clamp(0.0, 1.0) * (max - min);
+    if step > 0.0 {
+        let n = ((v - min) / step).round();
+        (min + n * step).clamp(min.min(max), max.max(min))
+    } else {
+        v
+    }
+}
+
+/// Presses, releases, dragging, and the changes typing made: methods and events go to the controller.
+pub fn interact(world: &mut World) {
+    struct Row {
+        e: Entity,
+        pressed: bool,
+        was: bool,
+        over: bool,
+        kind: UiKind,
+        x: Option<f32>,
+    }
+    let rows: Vec<Row> = world
+        .query_filtered::<(
+            Entity,
+            &Interaction,
+            &UiWidget,
+            Option<&RelativeCursorPosition>,
+            Has<UiPress>,
+        ), Without<UiDisabled>>()
+        .iter(world)
+        .map(|(e, i, w, rel, was)| Row {
+            e,
+            pressed: *i == Interaction::Pressed,
+            was,
+            over: *i != Interaction::None,
+            kind: w.kind,
+            x: rel.and_then(|r| r.normalized).map(|n| n.x + 0.5),
+        })
+        .collect();
+    let mut fires = Vec::new();
+    for r in rows {
+        if r.pressed && !r.was {
+            world.entity_mut(r.e).insert(UiPress);
+            if r.kind == UiKind::TextInput {
+                world.resource_mut::<UiFocus>().focused = Some(r.e);
+            }
+        }
+        if r.kind == UiKind::Slider
+            && r.pressed
+            && let Some(x) = r.x
+            && let Some(mut s) = world.get_mut::<UiSlider>(r.e)
+        {
+            let v = quantize(s.min, s.max, s.step, x);
+            if v != s.value {
+                s.value = v;
+                fires.push(Fire::Change(r.e, v));
+            }
+        }
+        if !r.pressed && r.was {
+            world.entity_mut(r.e).remove::<UiPress>();
+            if r.over {
+                match r.kind {
+                    UiKind::Button => fires.push(Fire::Click(r.e)),
+                    UiKind::Toggle => {
+                        if let Some(mut t) = world.get_mut::<UiToggle>(r.e) {
+                            t.on = !t.on;
+                            let v = if t.on { 1.0 } else { 0.0 };
+                            fires.push(Fire::Click(r.e));
+                            fires.push(Fire::Change(r.e, v));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    for e in std::mem::take(&mut world.resource_mut::<UiFocus>().changed) {
+        fires.push(Fire::Change(e, 0.0));
+    }
+    for f in fires {
+        let node = match f {
+            Fire::Click(n) | Fire::Change(n, _) => n,
+        };
+        send(world, node, f);
+    }
+}
+
+/// Typing into the focused text input.
+pub fn keyboard(
+    mut keys: MessageReader<KeyboardInput>,
+    mut focus: ResMut<UiFocus>,
+    mut inputs: Query<&mut UiTextInput>,
+) {
+    let Some(e) = focus.focused else {
+        keys.clear();
+        return;
+    };
+    let Ok(mut input) = inputs.get_mut(e) else {
+        keys.clear();
+        focus.focused = None;
+        return;
+    };
+    let mut changed = false;
+    for k in keys.read() {
+        if !k.state.is_pressed() {
+            continue;
+        }
+        match &k.logical_key {
+            Key::Backspace => changed |= input.text.pop().is_some(),
+            Key::Escape | Key::Enter => {
+                focus.focused = None;
+                break;
+            }
+            _ => {
+                if let Some(t) = &k.text {
+                    let t: String = t.chars().filter(|c| !c.is_control()).collect();
+                    if !t.is_empty() {
+                        input.text.push_str(&t);
+                        changed = true;
+                    }
+                }
+            }
+        }
+    }
+    if changed {
+        focus.changed.push(e);
+    }
+}
+
+/// The wheel over a scroll box moves its content.
+pub fn scroll(
+    mut wheel: MessageReader<MouseWheel>,
+    mut boxes: Query<(&UiWidget, &RelativeCursorPosition, &mut ScrollPosition)>,
+) {
+    let dy: f32 = wheel
+        .read()
+        .map(|w| match w.unit {
+            bevy::input::mouse::MouseScrollUnit::Line => w.y * 24.0,
+            bevy::input::mouse::MouseScrollUnit::Pixel => w.y,
+        })
+        .sum();
+    if dy == 0.0 {
+        return;
+    }
+    for (w, rel, mut pos) in &mut boxes {
+        if w.kind == UiKind::Scroll && rel.cursor_over {
+            pos.y = (pos.y - dy).max(0.0);
+        }
+    }
+}
+
+fn shown_of(v: &GValue) -> Option<Shown> {
+    match v {
+        GValue::Int(i) => Some(Shown::Int(*i)),
+        GValue::Float(f) => Some(Shown::Float(*f)),
+        GValue::Bool(b) => Some(Shown::Bool(*b)),
+        GValue::Str(s) => Some(Shown::Str(s.clone())),
+        GValue::Some(v) => shown_of(v),
+        GValue::Enum { variant, .. } => Some(Shown::Str(variant.clone())),
+        _ => None,
+    }
+}
+
+fn lookup(v: &GValue, path: &str) -> Option<Shown> {
+    let mut cur = v;
+    for seg in path.split('.') {
+        match cur {
+            GValue::Struct(fs) => cur = &fs.iter().find(|(k, _)| k == seg)?.1,
+            _ => return None,
+        }
+    }
+    shown_of(cur)
+}
+
+/// Bindings: read each controller once, compare the values a text shows with the ones it showed, and
+/// rewrite the text only when one changed.
+pub fn bind(world: &mut World) {
+    let list: Vec<Entity> = world
+        .query_filtered::<Entity, With<UiBinding>>()
+        .iter(world)
+        .collect();
+    if list.is_empty() {
+        return;
+    }
+    let mut controllers: HashMap<Entity, Option<GValue>> = HashMap::new();
+    for e in list {
+        let Some(root) = crate::root_of(world, e) else {
+            continue;
+        };
+        controllers.entry(root).or_insert_with(|| {
+            let ty = crate::spawn::controller_of(world.resource::<GoboUi>(), root);
+            ty.and_then(|t| world.behaviour_value(root, &t))
+        });
+        let Some(Some(ctl)) = controllers.get(&root) else {
+            continue;
+        };
+        let Some(b) = world.get::<UiBinding>(e) else {
+            continue;
+        };
+        let now: Vec<Shown> = b
+            .template
+            .vars()
+            .map(|v| lookup(ctl, v).unwrap_or(Shown::Str(format!("?{v}"))))
+            .collect();
+        if now == b.last {
+            continue;
+        }
+        let mut it = now.iter();
+        let text = b.template.render(|_| it.next().cloned());
+        if let Some(mut t) = world.get_mut::<Text>(e)
+            && t.0 != text
+        {
+            t.0 = text;
+        }
+        if let Some(mut b) = world.get_mut::<UiBinding>(e) {
+            b.last = now;
+        }
+    }
+}
+
+/// The hover, pressed and disabled colours.
+pub fn paint_states(
+    mut q: Query<(
+        &Interaction,
+        Has<UiDisabled>,
+        &UiStates,
+        &UiBase,
+        &mut BackgroundColor,
+    )>,
+) {
+    for (i, disabled, st, base, mut bg) in &mut q {
+        let want = if disabled {
+            st.disabled_bg
+        } else {
+            match i {
+                Interaction::Pressed => st.pressed_bg.or(st.hover_bg),
+                Interaction::Hovered => st.hover_bg,
+                Interaction::None => None,
+            }
+        }
+        .unwrap_or(base.0);
+        if bg.0 != want {
+            bg.0 = want;
+        }
+    }
+}
+
+/// What the parts show: fills, marks, input text, and the rows of lists whose items changed.
+#[allow(clippy::type_complexity)]
+pub fn sync_parts(
+    mut commands: Commands,
+    mut parts: Query<(Entity, &UiPart, Option<&mut Node>, Option<&mut Text>)>,
+    sliders: Query<&UiSlider>,
+    progress: Query<&UiProgress>,
+    toggles: Query<&UiToggle>,
+    inputs: Query<&UiTextInput>,
+    lists: Query<(Entity, &UiList), Changed<UiList>>,
+) {
+    for (_, p, node, text) in &mut parts {
+        match p.kind {
+            PartKind::Fill => {
+                let frac = if let Ok(s) = sliders.get(p.owner) {
+                    let span = s.max - s.min;
+                    if span.abs() < f32::EPSILON {
+                        0.0
+                    } else {
+                        (s.value - s.min) / span
+                    }
+                } else if let Ok(g) = progress.get(p.owner) {
+                    g.value
+                } else {
+                    continue;
+                };
+                if let Some(mut n) = node {
+                    let w = Val::Percent(frac.clamp(0.0, 1.0) * 100.0);
+                    if n.width != w {
+                        n.width = w;
+                    }
+                }
+            }
+            PartKind::Mark => {
+                if let (Ok(t), Some(mut n)) = (toggles.get(p.owner), node) {
+                    let d = if t.on { Display::Flex } else { Display::None };
+                    if n.display != d {
+                        n.display = d;
+                    }
+                }
+            }
+            PartKind::Input => {
+                if let (Ok(i), Some(mut t)) = (inputs.get(p.owner), text) {
+                    let shown = if i.text.is_empty() {
+                        &i.placeholder
+                    } else {
+                        &i.text
+                    };
+                    if &t.0 != shown {
+                        t.0 = shown.clone();
+                    }
+                }
+            }
+            PartKind::Row(_) => {}
+        }
+    }
+    for (owner, l) in &lists {
+        for (e, p, ..) in &parts {
+            if p.owner == owner && matches!(p.kind, PartKind::Row(_)) {
+                commands.entity(e).despawn();
+            }
+        }
+        for (i, t) in l.items.iter().enumerate() {
+            commands.spawn((
+                Name::new("part"),
+                UiPart {
+                    owner,
+                    kind: PartKind::Row(i),
+                },
+                Text::new(t.clone()),
+                TextColor(Color::WHITE),
+                ChildOf(owner),
+            ));
+        }
+    }
+}

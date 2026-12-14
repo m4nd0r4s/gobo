@@ -348,6 +348,9 @@ pub trait GoboWorld {
     fn insert_script_component(&mut self, e: Entity, name: &str, ron: &str) -> Result<(), String>;
     fn script_component_value(&self, e: Entity, name: &str) -> Option<Value>;
     fn gobo_problems(&self) -> Vec<Problem>;
+    /// Call a plain method of a behaviour instance now (`fn pause(var self)`): what a UI button's
+    /// `on_click` does. See [`GoboRuntime::call_method`].
+    fn call_behaviour_method(&mut self, e: Entity, name: &str, method: &str) -> Result<(), String>;
 }
 
 /// The in-memory form of a scene value: `Ref("path")` becomes the entity it names.
@@ -493,6 +496,13 @@ impl GoboWorld for World {
 
     fn gobo_problems(&self) -> Vec<Problem> {
         self.resource::<GoboRuntime>().problems.clone()
+    }
+
+    fn call_behaviour_method(&mut self, e: Entity, name: &str, method: &str) -> Result<(), String> {
+        self.resource_scope(|world, mut rt: Mut<GoboRuntime>| {
+            rt.bypass_change_detection()
+                .call_method(world, e, name, method)
+        })
     }
 }
 

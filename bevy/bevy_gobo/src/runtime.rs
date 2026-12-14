@@ -459,6 +459,9 @@ pub struct GoboRuntime {
     /// Names of the codecs the host registered (their `.goboi` is part of the interface).
     host_codecs: Vec<String>,
     extra_interface: String,
+    /// Named parts of the interface a host regenerates while the game runs (the widget ids of the UI
+    /// documents): see [`GoboRuntime::set_interface_part`].
+    interface_parts: std::collections::BTreeMap<String, String>,
     extra_modules: Vec<(&'static str, Vec<gobo::HostFnDesc>)>,
     behaviour_cids: HashMap<String, ComponentId>,
     by_component: HashMap<ComponentId, String>,
@@ -556,6 +559,7 @@ impl GoboRuntime {
             codec_ix: HashMap::new(),
             host_codecs: Vec::new(),
             extra_interface: String::new(),
+            interface_parts: std::collections::BTreeMap::new(),
             extra_modules: Vec::new(),
             behaviour_cids: HashMap::new(),
             by_component: HashMap::new(),
@@ -605,6 +609,33 @@ impl GoboRuntime {
     pub fn add_interface(&mut self, text: &str) {
         self.extra_interface.push_str(text);
         self.extra_interface.push('\n');
+    }
+
+    /// Set the named part of the interface scripts compile against (the host regenerates it while the
+    /// game runs). Returns whether the text changed; if it did, [`GoboRuntime::requeue_sources`]
+    /// checks the loaded scripts against the new interface.
+    pub fn set_interface_part(&mut self, key: &str, text: &str) -> bool {
+        if self.interface_parts.get(key).is_some_and(|t| t == text) {
+            return false;
+        }
+        self.interface_parts
+            .insert(key.to_string(), text.to_string());
+        true
+    }
+
+    /// Reload the scripts that are loaded now, as they are (their state is kept): after the interface
+    /// changed, the new one is what they are checked against, and a script that no longer fits is
+    /// rejected with the old one still running.
+    pub fn requeue_sources(&mut self) {
+        if let Some(l) = &self.loaded {
+            let sources = l.sources.clone();
+            self.queue_reload_project(sources);
+        }
+    }
+
+    /// How many script versions have been loaded so far (a hot reload makes it grow).
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 
     /// A host module of the game's own (written with `#[gobo::module(ctx = HostCtx)]`), for
@@ -761,7 +792,7 @@ impl GoboRuntime {
         self.engine().goboi()
     }
 
-    fn interface(&self) -> String {
+    pub fn interface(&self) -> String {
         let mut s = String::new();
         for n in &self.host_codecs {
             if let Some(&i) = self.codec_ix.get(n) {
@@ -770,6 +801,10 @@ impl GoboRuntime {
         }
         s.push_str(crate::audio::interface());
         s.push_str(&self.extra_interface);
+        for part in self.interface_parts.values() {
+            s.push_str(part);
+            s.push('\n');
+        }
         s
     }
 
@@ -2988,6 +3023,71 @@ impl GoboRuntime {
             .ok_or_else(|| format!("no event named `{name}`"))?;
         let words = ld.prog.encode_flat(ty, v)?;
         self.ext_events.push((name.to_string(), target, words));
+        Ok(())
+    }
+
+    /// Does the behaviour `name` have a plain method `method` (`fn pause(var self)`, no other
+    /// parameter, not a `coro`) that [`GoboRuntime::call_method`] can call?
+    pub fn has_method(&self, name: &str, method: &str) -> bool {
+        self.loaded
+            .as_ref()
+            .and_then(|ld| ld.prog.func_index(&format!("{name}::{method}")))
+            .is_some()
+    }
+
+    /// Call the method `method` of the behaviour `name` on the instance of `e`, now, in one VM entry
+    /// (a UI button's `on_click: "pause"`). The method takes only `self`; what it asks for (`spawn`,
+    /// `e.despawn()`, `send`, `scene::change`) is carried out by the next script stage, like a hook's.
+    pub fn call_method(
+        &mut self,
+        world: &mut World,
+        e: Entity,
+        name: &str,
+        method: &str,
+    ) -> Result<(), String> {
+        let GoboRuntime {
+            loaded,
+            arenas,
+            problems,
+            ..
+        } = self;
+        let ld = loaded
+            .as_mut()
+            .ok_or_else(|| "no script is loaded".to_string())?;
+        let Loaded {
+            rt,
+            q,
+            btypes,
+            src,
+            prog,
+            ..
+        } = ld;
+        let bt = btypes
+            .iter()
+            .find(|b| b.name == name)
+            .ok_or_else(|| format!("no behaviour named `{name}` is loaded"))?;
+        let func = prog
+            .func_index(&format!("{name}::{method}"))
+            .ok_or_else(|| format!("`{name}` has no method `{method}`"))?;
+        let arena = arenas
+            .get_mut(name)
+            .ok_or_else(|| format!("no behaviour named `{name}`"))?;
+        let d = arena
+            .dense_of_entity(e)
+            .ok_or_else(|| format!("{e} has no `{name}`"))?;
+        exec_subset(
+            rt,
+            q,
+            world,
+            bt,
+            arena,
+            func,
+            &[d],
+            &[],
+            problems,
+            src,
+            method,
+        );
         Ok(())
     }
 

@@ -1070,6 +1070,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "bevy_gobo_ui"
+version = "0.0.0"
+dependencies = [
+ "bevy",
+ "bevy_gobo",
+ "bevy_gobo_scene",
+ "gobo",
+ "gobo-core",
+ "prism_scene",
+]
+
+[[package]]
 name = "bevy_image"
 version = "0.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

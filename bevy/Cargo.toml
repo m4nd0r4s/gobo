@@ -2,7 +2,7 @@
 # enters the core crates' dependency closure (scripts/check-core-deps.sh enforces it).
 [workspace]
 resolver = "3"
-members = ["bevy_gobo", "bevy_gobo_scene", "gate"]
+members = ["bevy_gobo", "bevy_gobo_scene", "bevy_gobo_ui", "gate"]
 
 [workspace.package]
 version = "0.0.0"
