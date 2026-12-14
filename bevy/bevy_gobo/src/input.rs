@@ -906,6 +906,7 @@ fn evaluate_raw(def: &ActionDef, dev: &Devices) -> Vec2 {
 #[derive(SystemSet, Clone, Debug, Hash, PartialEq, Eq)]
 pub struct InputActionSet;
 
+#[allow(clippy::too_many_arguments)]
 fn update_actions(
     mut input: ResMut<GoboInput>,
     keys: Option<Res<ButtonInput<KeyCode>>>,
