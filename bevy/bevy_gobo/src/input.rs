@@ -383,6 +383,9 @@ pub struct GoboInput {
     pub mouse_position: Vec2,
     pub mouse_delta: Vec2,
     pub gamepad_connected: bool,
+    /// What was pressed this frame, in the spelling `rebind` takes (`key:KeyF`, `mouse:Left`, `pad:South`),
+    /// or empty: the key to capture in a controls screen.
+    pub last_pressed: String,
     /// Sticks and axes under this are zero.
     pub deadzone: f32,
     /// Bumped by every rebind and reset: the `save` module persists the bindings when it changes.
@@ -419,6 +422,7 @@ impl GoboInput {
             mouse_position: Vec2::ZERO,
             mouse_delta: Vec2::ZERO,
             gamepad_connected: false,
+            last_pressed: String::new(),
             deadzone: 0.15,
             version: 0,
         })
@@ -734,6 +738,7 @@ fn update_actions(
         })
         .collect();
     input.gamepad_connected = connected;
+    input.last_pressed = just_pressed_spec(keys.as_deref(), mouse.as_deref(), &dev.pads);
     if let Some(p) = window.iter().next().and_then(|w| w.cursor_position()) {
         input.mouse_position = p;
     }
@@ -764,6 +769,34 @@ fn update_actions(
         }
         live.version = input.version;
     }
+}
+
+/// The first thing pressed this frame as a binding spec: a key, a mouse button or a gamepad button
+/// (empty when nothing was).
+fn just_pressed_spec(
+    keys: Option<&ButtonInput<KeyCode>>,
+    mouse: Option<&ButtonInput<MouseButton>>,
+    pads: &[&Gamepad],
+) -> String {
+    let specs = keys
+        .into_iter()
+        .flat_map(|k| k.get_just_pressed().map(|k| format!("key:{k:?}")))
+        .chain(
+            mouse
+                .into_iter()
+                .flat_map(|m| m.get_just_pressed().map(|b| format!("mouse:{b:?}"))),
+        )
+        .chain(
+            pads.iter()
+                .flat_map(|p| p.get_just_pressed().map(|b| format!("pad:{b:?}"))),
+        );
+    // a button the spelling has no name for (`Other(3)`) is skipped
+    for spec in specs {
+        if Binding::parse(&spec).is_ok() {
+            return spec;
+        }
+    }
+    String::new()
 }
 
 /// What each action says now, as a reflected resource: the Studio's input editor reads it over the
@@ -966,6 +999,11 @@ impl InputApi {
     /// Is a gamepad connected?
     pub fn gamepad_connected(ctx: &mut HostCtx) -> bool {
         input(ctx).gamepad_connected
+    }
+    /// What was pressed this frame (the first key, mouse button or gamepad button), as the text `rebind` takes
+    /// (`"key:KeyF"`, `"mouse:Left"`, `"pad:South"`); `""` when nothing was. A controls screen waits for it.
+    pub fn last_pressed(ctx: &mut HostCtx) -> String {
+        input(ctx).last_pressed.clone()
     }
     /// Replace the bindings of an action by one: `"key:KeyF"`, `"mouse:Left"`, `"pad:South"`,
     /// `"padaxis:LeftStickX"`, `"stick:Left"`. False (and nothing changes) when the text is not a binding.

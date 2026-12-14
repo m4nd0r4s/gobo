@@ -70,6 +70,7 @@ fn steer(dt: float) {
 | `axis(a) -> float`, `vec2(a) -> Vec2` | the value (a button is 0 or 1; `vec2` of an axis is `(x, 0)`) |
 | `mouse_position() -> Vec2`, `mouse_delta() -> Vec2` | the cursor in window pixels; how far it moved this frame |
 | `gamepad_connected() -> bool` | is a gamepad there |
+| `last_pressed() -> string` | what was pressed this frame (the first key, mouse button or gamepad button) as the text `rebind` takes (`"key:KeyF"`), `""` when nothing was: a controls screen waits for it and rebinds |
 | `rebind(a, "key:KeyF") -> bool` | replace the bindings of `a` by one (`key:`, `mouse:`, `pad:`, `padaxis:`, `stick:`); false if the text is not a binding |
 | `bindings(a) -> [string]`, `reset_bindings(a)` | what is bound now (for a controls screen); back to the map's |
 

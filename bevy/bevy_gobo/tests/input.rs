@@ -35,6 +35,9 @@ use input::Action
     pause: bool = false,
     pad: bool = false,
     dx: float = 0.0,
+    last_f: bool = false,
+    last_right: bool = false,
+    last_none: bool = false,
 }
 
 @resource struct Cmd { rebind: bool = false, ok: bool = false, listed: int = 0 }
@@ -52,6 +55,12 @@ fn read(dt: float) {
     s.pause = input::pressed(Action::PauseGame)
     s.pad = input::gamepad_connected()
     s.dx = input::mouse_delta().x
+    let last = input::last_pressed()
+    s.last_f = last == "key:KeyF"
+    s.last_right = last == "mouse:Right"
+    s.last_none = last == ""
+    // a controls screen: the key pressed while it listens becomes the binding of `fire`
+    if last == "key:KeyG" { input::rebind(Action::Fire, last); }
 }
 
 @system(Update)
@@ -233,6 +242,38 @@ fn a_misspelt_action_is_a_compile_error_and_a_bad_map_is_reported() {
         GoboInput::from_ron("(actions: [(name: \"a\", kind: Button), (name: \"A\", kind: Axis)])")
             .is_err(),
         "two actions with one variant name"
+    );
+}
+
+#[test]
+fn last_pressed_names_the_key_just_pressed_in_the_spelling_rebind_takes() {
+    let mut app = app();
+    app.update();
+    assert!(b(&seen(&app), "last_none"), "nothing pressed");
+    press(&mut app, KeyCode::KeyF);
+    app.update();
+    let s = seen(&app);
+    assert!(b(&s, "last_f") && !b(&s, "last_none"), "{s:?}");
+    // only the frame it was pressed
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .clear();
+    app.update();
+    assert!(b(&seen(&app), "last_none"));
+    app.world_mut()
+        .resource_mut::<ButtonInput<MouseButton>>()
+        .press(MouseButton::Right);
+    app.update();
+    assert!(b(&seen(&app), "last_right"));
+    // the text is what `rebind` takes: a script rebinds `fire` to the key it captured
+    app.world_mut()
+        .resource_mut::<ButtonInput<MouseButton>>()
+        .clear();
+    press(&mut app, KeyCode::KeyG);
+    app.update();
+    assert_eq!(
+        app.world().resource::<GoboInput>().bindings("fire"),
+        vec!["key:KeyG"]
     );
 }
 
