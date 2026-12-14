@@ -205,3 +205,49 @@ fn rust_can_set_a_state_with_data() {
     assert_eq!(i(&app, "last_n"), 7);
     assert_eq!(i(&app, "level"), 7);
 }
+
+const SCREENS: &str = r#"
+use state::{@state, @substate}
+use ecs::{@system, @resource, res}
+
+@resource struct F { n: int = 0 }
+@state enum G { Menu, Play }
+@substate(G::Menu) enum Screen { Main, Options }
+
+@system(Update)
+fn drive(dt: float) {
+    var f = res<mut F>()
+    f.n += 1
+    if f.n == 3 { state::set(G::Play) }
+    // the parent and the substate in one frame: the screen it starts at
+    if f.n == 5 { state::set(G::Menu); state::set(Screen::Options) }
+    if f.n == 8 { state::set(G::Play) }
+    // no parent about to match: nothing is kept for later
+    if f.n == 10 { state::set(Screen::Options) }
+    if f.n == 12 { state::set(G::Menu) }
+}
+"#;
+
+#[test]
+fn a_substate_can_be_set_in_the_frame_its_parent_is_entered_and_not_otherwise() {
+    let mut app = app();
+    let r = app.world_mut().gobo_load(SCREENS);
+    assert!(r.rejected.is_none(), "{}", r.rejected.unwrap_or_default());
+    frames(&mut app, 2);
+    assert_eq!(cur(&app, "Screen").as_deref(), Some("Main"));
+    frames(&mut app, 2); // frame 3 asked for Play, applied at 4
+    assert_eq!(cur(&app, "G").as_deref(), Some("Play"));
+    assert_eq!(cur(&app, "Screen"), None);
+    frames(&mut app, 2); // frame 5 asked for Menu and Options
+    assert_eq!(cur(&app, "G").as_deref(), Some("Menu"));
+    assert_eq!(cur(&app, "Screen").as_deref(), Some("Options"));
+    frames(&mut app, 4); // frame 8: Play again
+    assert_eq!(cur(&app, "Screen"), None);
+    frames(&mut app, 5); // frame 10 set Screen while it was absent; frame 12 brings it back
+    assert_eq!(cur(&app, "G").as_deref(), Some("Menu"));
+    assert_eq!(
+        cur(&app, "Screen").as_deref(),
+        Some("Main"),
+        "the early request was dropped"
+    );
+}

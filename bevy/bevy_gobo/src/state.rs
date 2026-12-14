@@ -301,23 +301,57 @@ fn read(world: &World, bank: Bank, slot: usize) -> Option<StateVal> {
     }
 }
 
+/// A transition of a root state that is pending, if any (read through `NextState`).
+fn pending_root(world: &World, slot: usize) -> Option<StateVal> {
+    by_slot!(slot, [0, 1, 2, 3, 4, 5, 6, 7], N => {
+        match world.get_resource::<NextState<GoboState<N>>>()? {
+            NextState::Pending(s) | NextState::PendingIfDifferent(s) => Some(s.0.clone()),
+            NextState::Unchanged => None,
+        }
+    })
+}
+
+/// May substate `sub` be set to `v` while it does not exist? Only in the frame its parent is about
+/// to be entered (`state::set(GameState::Menu); state::set(MenuScreen::Difficulty)`): the request
+/// is then the value it starts with. At any other time it would be kept by Bevy and applied the
+/// next time the parent comes, which nobody wants.
+fn parent_about_to_match(world: &World, sub: usize) -> bool {
+    let Some(st) = world.get_resource::<GoboStates>() else {
+        return false;
+    };
+    let Ok(table) = st.rules.0.read() else {
+        return false;
+    };
+    let Some(r) = table.subs.get(sub).and_then(Option::as_ref) else {
+        return false;
+    };
+    let Some(next) = pending_root(world, r.parent) else {
+        return false;
+    };
+    cond_holds(&r.cond, |s| match s {
+        Src::Root(i) if i == r.parent => Some(&next),
+        _ => None,
+    })
+}
+
 /// Ask for a value of a root state or substate (applies next frame). A substate that does not
-/// exist is left alone: Bevy would keep the request and apply it when the parent comes back.
+/// exist is left alone unless its parent is about to match (see [`parent_about_to_match`]).
 fn write(world: &mut World, bank: Bank, slot: usize, v: StateVal) -> bool {
     match bank {
         Bank::Root => by_slot!(slot, [0, 1, 2, 3, 4, 5, 6, 7], N => world
             .get_resource_mut::<NextState<GoboState<N>>>()
-            .map(|mut n| { n.set(GoboState::<N>(v)); true }))
+            .map(|mut n| { *n = NextState::PendingIfDifferent(GoboState::<N>(v)); true }))
         .unwrap_or(false),
-        Bank::Sub => by_slot!(slot, [0, 1, 2, 3, 4, 5], N => {
-            if world.get_resource::<State<GoboSub<N>>>().is_none() {
+        Bank::Sub => {
+            let exists = read(world, Bank::Sub, slot).is_some();
+            if !exists && !parent_about_to_match(world, slot) {
                 return false;
             }
-            world
+            by_slot!(slot, [0, 1, 2, 3, 4, 5], N => world
                 .get_resource_mut::<NextState<GoboSub<N>>>()
-                .map(|mut n| { n.set(GoboSub::<N>(v)); true })
-        })
-        .unwrap_or(false),
+                .map(|mut n| { *n = NextState::PendingIfDifferent(GoboSub::<N>(v)); true }))
+            .unwrap_or(false)
+        }
         Bank::Computed => false,
     }
 }

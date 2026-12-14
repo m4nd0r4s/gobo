@@ -147,7 +147,7 @@ fn level() -> int { match GameState::current() { GameState::Level(n) => n, _ => 
   `P` (`@substate(GameState::Level(_))`, or `A or B` of one enum). It starts at its first variant each time the parent is
   entered, also from `Level(1)` to `Level(2)`, which counts as entering the parent anew (the reset applies the frame after);
   `state::set(Play::Paused)` moves it; when the parent leaves it is gone (`@on(exit(Play::Paused))` fires, `Play::exists()` is
-  false, `Play::current()` says its first variant). Setting a substate that does not exist is ignored.
+  false, `Play::current()` says its first variant). Setting a substate that does not exist is ignored, except in the frame its parent is set to a state that matches: `state::set(GameState::Menu); state::set(MenuScreen::Difficulty)` enters the menu on the difficulty screen.
   A substate of a substate is not supported (the parent is a root).
 - `@computed(from: cond) enum Busy { Yes }` is a Bevy `ComputedStates`: it follows the states it is computed from and cannot be
   set. **Decision:** Bevy gives `compute` no world and no VM, so a function written in Gobo cannot be the compute function;
