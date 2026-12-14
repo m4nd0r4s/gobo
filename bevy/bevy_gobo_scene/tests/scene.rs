@@ -12,6 +12,7 @@ use ecs::{@system, @resource, res}
 use math::Vec3
 
 @resource struct Wave { march_speed: float = 1.0, fire_gap: float = 0.5 }
+@resource struct Camp { first: Asset<Prefab> }
 @resource struct Cmd { op: int = 0, b: bool = false, n: int = 0 }
 
 @system(Update)
@@ -32,6 +33,8 @@ fn run() {
     if op == 8 { c.b = scene::just_loaded() }
     if op == 9 { c.b = asset::ready("levels/a.scene.ron") and asset::ready("data/wave.data.ron") }
     if op == 10 { c.b = asset::ready("levels/nope.scene.ron") }
+    if op == 13 { asset::bind(asset::data_file("data/camp.data.ron")) }
+    if op == 14 { c.b = asset::path(res<Camp>().first) == "levels/b.scene.ron" and asset::path(asset::prefab("prefabs/spinner.scene.ron")) == "prefabs/spinner.scene.ron" }
     if op == 11 { scene::change("levels/missing.scene.ron") }
 }
 "#;
@@ -344,6 +347,22 @@ fn a_resource_is_fed_by_the_file_bound_last() {
         app.update();
     }
     assert_eq!(speed(&app), Some(Value::Float(9.0)), "the old file no longer feeds it");
+}
+
+#[test]
+fn an_asset_field_of_a_data_asset_is_a_reference_whose_path_a_script_can_read() {
+    // a resource cannot hold a string, but it can hold an `Asset<Prefab>`: a campaign names its levels so,
+    // and `asset::path` gives `scene::change` the text
+    let d = fixture("path");
+    write(
+        &d,
+        "assets/data/camp.data.ron",
+        "(version: 1, type: \"Camp\", values: (first: \"levels/b.scene.ron\"))",
+    );
+    let mut app = app_in(&d);
+    run_op(&mut app, 13);
+    run_op(&mut app, 14);
+    assert!(cmd_b(&app));
 }
 
 #[test]

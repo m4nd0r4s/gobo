@@ -796,6 +796,12 @@ impl AssetApi {
         let _ = ctx;
         GValue::Str(path)
     }
+    /// The path an asset reference names (`""` for none): what `scene::change` and `scene::fade_to` take, for a level an `Asset<Prefab>` field (a data asset's, a behaviour's export) points at.
+    #[gobo(values, sig = "(a: Asset<Prefab>) -> string")]
+    pub fn path(ctx: &mut HostCtx, a: GValue) -> String {
+        let _ = ctx;
+        path_of(&a).unwrap_or_default()
+    }
     /// Fill the script `@resource struct` that the data asset's `type:` names with its values (the `parent:` chain applied; a field the asset does not set keeps the struct's default), and keep it up to date while the game runs: save the file and the resource changes. It takes effect at the end of the frame.
     #[gobo(values, sig = "(file: Asset<Data>)")]
     pub fn bind(ctx: &mut HostCtx, file: GValue) {

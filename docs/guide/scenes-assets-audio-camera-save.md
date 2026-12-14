@@ -73,6 +73,12 @@ that name, or with two, is an error in the log (`no script @resource struct ...`
 host functions generic over a type, which Gobo does not have yet (bead `gobo-lb8`); binding into a resource is the same
 value, read the same way.
 
+**A resource cannot hold a `string` or a list** (plain data only), but it can hold an `Asset<Prefab>`: a data asset such as a campaign
+names its levels as `level_1: "levels/arena.scene.ron"` in a `@resource struct Campaign { level_1: Asset<Prefab> }`, and
+`asset::path(a)` gives the text `scene::change` and `scene::fade_to` take (`""` for none). **One file feeds a resource at a time:** binding
+`data/difficulty/hard.data.ron` after `normal.data.ron` (both `type: "Difficulty"`) hands the resource over, and saving `normal` later does
+not write it again.
+
 `asset::load(path)` starts loading (a sound, a material; a scene or data file is read), and `asset::ready(path)` says whether
 it is there (a scene or data file: its files read; anything else: the asset server has it, or with no asset server, the file
 exists).
