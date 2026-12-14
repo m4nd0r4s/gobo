@@ -22,7 +22,7 @@
 //! systems, from `ButtonInput<KeyCode>`, `ButtonInput<MouseButton>`, the `Gamepad` entities and
 //! the primary window's cursor. The embedded Play of the Studio feeds those same resources (its
 //! virtual window turns forwarded events into Bevy's input messages), so scripts see no
-//! difference; forwarding a gamepad to the embedded Play is not done.
+//! difference.
 //!
 //! ```gobo
 //! use input::Action
@@ -75,6 +75,41 @@ pub enum Binding {
         left: Vec<String>,
         right: Vec<String>,
     },
+    /// A key with modifiers held: `Chord(mods: ["Shift"], key: "W")`. The modifiers are `Shift`,
+    /// `Ctrl`, `Alt` and `Cmd` (either side of the keyboard) and must be exactly the ones held;
+    /// while a chord is down, a plain binding of the same key does not fire (Shift+W is not W).
+    Chord {
+        mods: Vec<String>,
+        key: String,
+    },
+}
+
+/// The modifier a name stands for (0 Shift, 1 Ctrl, 2 Alt, 3 Cmd).
+pub fn modifier_id(name: &str) -> Option<usize> {
+    match name {
+        "Shift" => Some(0),
+        "Ctrl" | "Control" => Some(1),
+        "Alt" | "Option" => Some(2),
+        "Cmd" | "Super" | "Meta" => Some(3),
+        _ => None,
+    }
+}
+
+/// The two keys of a modifier (by its id).
+fn modifier_keys(id: usize) -> [KeyCode; 2] {
+    match id {
+        0 => [KeyCode::ShiftLeft, KeyCode::ShiftRight],
+        1 => [KeyCode::ControlLeft, KeyCode::ControlRight],
+        2 => [KeyCode::AltLeft, KeyCode::AltRight],
+        _ => [KeyCode::SuperLeft, KeyCode::SuperRight],
+    }
+}
+
+const MODIFIER_NAMES: [&str; 4] = ["Shift", "Ctrl", "Alt", "Cmd"];
+
+/// The modifier a key is (`ShiftLeft` -> 0), if it is one.
+fn modifier_of_key(k: KeyCode) -> Option<usize> {
+    (0..4).find(|&i| modifier_keys(i).contains(&k))
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -316,21 +351,72 @@ impl Binding {
                 .chain(left)
                 .chain(right)
                 .try_for_each(key),
+            Binding::Chord { mods, key: k } => {
+                if mods.is_empty() {
+                    return Err("a chord needs a modifier (Shift, Ctrl, Alt or Cmd)".into());
+                }
+                for m in mods {
+                    if modifier_id(m).is_none() {
+                        return Err(format!("`{m}` is not a modifier (Shift, Ctrl, Alt, Cmd)"));
+                    }
+                }
+                key(k)
+            }
         }
     }
 
-    /// `key:Space`, `mouse:Left`, `pad:South`, `padaxis:LeftStickX`, `stick:Left`: the one-binding
-    /// spelling of `input::rebind` and `input::bindings`. Composites have no short spelling.
+    /// `key:Space`, `mouse:Left`, `pad:South`, `padaxis:LeftStickX`, `stick:Left`,
+    /// `chord:Shift+KeyW`, and the composites `keys:W,ArrowUp/S/A/D` (up/down/left/right, each a
+    /// comma list) and `keyaxis:Q/E` (neg/pos): the one-binding spelling of `input::rebind` and
+    /// `input::bindings`.
     pub fn parse(spec: &str) -> Result<Binding, String> {
         let (kind, name) = spec.split_once(':').ok_or_else(|| {
-            format!("a binding is written `key:Space`, `mouse:Left`, `pad:South`, `padaxis:LeftStickX` or `stick:Left`, not `{spec}`")
+            format!("a binding is written `key:Space`, `mouse:Left`, `pad:South`, `padaxis:LeftStickX`, `stick:Left` or `chord:Shift+KeyW`, not `{spec}`")
         })?;
+        let list = |s: &str| -> Vec<String> {
+            s.split(',')
+                .filter(|p| !p.is_empty())
+                .map(String::from)
+                .collect()
+        };
         let b = match kind {
             "key" => Binding::Key(name.into()),
             "mouse" => Binding::Mouse(name.into()),
             "pad" => Binding::Pad(name.into()),
             "padaxis" => Binding::PadAxis(name.into()),
             "stick" => Binding::Stick(name.into()),
+            "chord" => {
+                let mut parts: Vec<&str> = name.split('+').collect();
+                let key = parts.pop().unwrap_or_default();
+                Binding::Chord {
+                    mods: parts.into_iter().map(String::from).collect(),
+                    key: key.into(),
+                }
+            }
+            "keyaxis" => {
+                let p: Vec<&str> = name.split('/').collect();
+                if p.len() != 2 {
+                    return Err(format!("`keyaxis:neg/pos` has two lists, not `{spec}`"));
+                }
+                Binding::KeyAxis {
+                    neg: list(p[0]),
+                    pos: list(p[1]),
+                }
+            }
+            "keys" => {
+                let p: Vec<&str> = name.split('/').collect();
+                if p.len() != 4 {
+                    return Err(format!(
+                        "`keys:up/down/left/right` has four lists, not `{spec}`"
+                    ));
+                }
+                Binding::Keys {
+                    up: list(p[0]),
+                    down: list(p[1]),
+                    left: list(p[2]),
+                    right: list(p[3]),
+                }
+            }
             _ => return Err(format!("unknown binding kind `{kind}` in `{spec}`")),
         };
         b.check()?;
@@ -359,6 +445,21 @@ impl Binding {
                 left.join(","),
                 right.join(",")
             ),
+            Binding::Chord { mods, key } => format!("chord:{}+{key}", mods.join("+")),
+        }
+    }
+
+    /// The keys of one direction of a composite (`up`, `down`, `left`, `right` of [`Binding::Keys`];
+    /// `neg`, `pos` of [`Binding::KeyAxis`]).
+    fn slot_mut(&mut self, slot: &str) -> Option<&mut Vec<String>> {
+        match (self, slot) {
+            (Binding::Keys { up, .. }, "up") => Some(up),
+            (Binding::Keys { down, .. }, "down") => Some(down),
+            (Binding::Keys { left, .. }, "left") => Some(left),
+            (Binding::Keys { right, .. }, "right") => Some(right),
+            (Binding::KeyAxis { neg, .. }, "neg") => Some(neg),
+            (Binding::KeyAxis { pos, .. }, "pos") => Some(pos),
+            _ => None,
         }
     }
 }
@@ -557,7 +658,14 @@ impl GoboInput {
     }
 
     /// Replace the bindings of an action by one (`key:KeyF`). Persisting it is up to the game.
+    ///
+    /// `up=key:KeyI` (a slot, then a key) rebinds one direction of the first composite binding of
+    /// the action instead (`up`, `down`, `left`, `right` of a `Keys`; `neg`, `pos` of a `KeyAxis`)
+    /// and leaves the rest as it was: a controls screen rebinds WASD one key at a time.
     pub fn rebind(&mut self, action: &str, spec: &str) -> Result<(), String> {
+        if let Some((slot, key)) = spec.split_once('=') {
+            return self.rebind_slot(action, slot, key);
+        }
         let b = Binding::parse(spec)?;
         let i = self
             .index(action)
@@ -567,14 +675,46 @@ impl GoboInput {
         Ok(())
     }
 
+    fn rebind_slot(&mut self, action: &str, slot: &str, spec: &str) -> Result<(), String> {
+        let name = match Binding::parse(spec)? {
+            Binding::Key(n) => n,
+            _ => {
+                return Err(format!(
+                    "a direction takes a key (`key:KeyI`), not `{spec}`"
+                ));
+            }
+        };
+        let i = self
+            .index(action)
+            .ok_or_else(|| format!("no action `{action}`"))?;
+        let list = self.actions[i]
+            .def
+            .bindings
+            .iter_mut()
+            .find_map(|b| b.slot_mut(slot))
+            .ok_or_else(|| format!("action `{action}` has no composite binding with a `{slot}`"))?;
+        *list = vec![name];
+        self.version += 1;
+        Ok(())
+    }
+
+    /// The keys of one direction of the first composite binding of an action that has it
+    /// (`up` .. `right`, `neg`, `pos`), by name (`["KeyW", "ArrowUp"]`).
+    pub fn slot(&self, action: &str, slot: &str) -> Option<Vec<String>> {
+        let i = self.index(action)?;
+        self.actions[i].def.bindings.iter().find_map(|b| {
+            let mut b = b.clone();
+            b.slot_mut(slot).map(|l| l.clone())
+        })
+    }
+
     /// How many times a binding was changed (a rebind or a reset).
     pub fn version(&self) -> u64 {
         self.version
     }
 
     /// The actions whose bindings are not the file's, with their bindings in the spelling
-    /// `rebind` takes: what a game saves to keep a player's rebinding. An action with a binding
-    /// that has no short spelling (a composite) is left out.
+    /// `rebind` takes: what a game saves to keep a player's rebinding.
     pub fn rebound(&self) -> Vec<(String, Vec<String>)> {
         self.actions
             .iter()
@@ -648,11 +788,25 @@ struct Devices<'a> {
     mouse: Option<&'a ButtonInput<MouseButton>>,
     pads: Vec<&'a Gamepad>,
     deadzone: f32,
+    /// Keys a chord is using right now: a plain binding of them does not fire.
+    taken: Vec<KeyCode>,
 }
 
 impl Devices<'_> {
     fn key(&self, n: &str) -> bool {
-        parse_key(n).is_some_and(|k| self.keys.is_some_and(|b| b.pressed(k)))
+        parse_key(n).is_some_and(|k| !self.taken.contains(&k) && self.raw(k))
+    }
+    fn raw(&self, k: KeyCode) -> bool {
+        self.keys.is_some_and(|b| b.pressed(k))
+    }
+    fn modifier(&self, id: usize) -> bool {
+        modifier_keys(id).iter().any(|&k| self.raw(k))
+    }
+    /// Is the chord down: its key, and exactly its modifiers.
+    fn chord(&self, mods: &[String], key: &str) -> bool {
+        let want: Vec<usize> = mods.iter().filter_map(|m| modifier_id(m)).collect();
+        parse_key(key).is_some_and(|k| self.raw(k))
+            && (0..4).all(|i| self.modifier(i) == want.contains(&i))
     }
     fn any_key(&self, ns: &[String]) -> bool {
         ns.iter().any(|n| self.key(n))
@@ -694,6 +848,7 @@ impl Devices<'_> {
                 f32::from(self.any_key(pos)) - f32::from(self.any_key(neg))
             }
             Binding::Stick(n) => self.stick(n).x,
+            Binding::Chord { mods, key } => f32::from(self.chord(mods, key)),
             Binding::Keys { left, right, .. } => {
                 f32::from(self.any_key(right)) - f32::from(self.any_key(left))
             }
@@ -759,6 +914,7 @@ fn update_actions(
     window: Query<&Window, With<PrimaryWindow>>,
     motion: Option<Res<AccumulatedMouseMotion>>,
     live: Option<ResMut<InputLive>>,
+    mut chord_used: Local<bool>,
 ) {
     let global = input.deadzone;
     let mut dev = Devices {
@@ -766,7 +922,19 @@ fn update_actions(
         mouse: mouse.as_deref(),
         pads: pads.iter().collect(),
         deadzone: global,
+        taken: Vec::new(),
     };
+    // the keys a chord holds this frame: plain bindings of them stay quiet
+    let taken: Vec<KeyCode> = input
+        .actions
+        .iter()
+        .flat_map(|a| &a.def.bindings)
+        .filter_map(|b| match b {
+            Binding::Chord { mods, key } if dev.chord(mods, key) => parse_key(key),
+            _ => None,
+        })
+        .collect();
+    dev.taken = taken;
     let connected = !dev.pads.is_empty();
     let next: Vec<Vec2> = input
         .actions
@@ -780,7 +948,12 @@ fn update_actions(
         })
         .collect();
     input.gamepad_connected = connected;
-    input.last_pressed = just_pressed_spec(keys.as_deref(), mouse.as_deref(), &dev.pads);
+    input.last_pressed = just_pressed_spec(
+        keys.as_deref(),
+        mouse.as_deref(),
+        &dev.pads,
+        &mut chord_used,
+    );
     if let Some(p) = window.iter().next().and_then(|w| w.cursor_position()) {
         input.mouse_position = p;
     }
@@ -813,21 +986,48 @@ fn update_actions(
     }
 }
 
-/// The first thing pressed this frame as a binding spec: a key, a mouse button or a gamepad button
-/// (empty when nothing was).
+/// The first thing pressed this frame as a binding spec: a key, a chord (`chord:Shift+KeyW`: a
+/// key pressed while modifiers are held), a mouse button or a gamepad button (empty when nothing
+/// was). A modifier alone is a key when it is let go without anything pressed in between
+/// (`chord_used` remembers that something was).
 fn just_pressed_spec(
     keys: Option<&ButtonInput<KeyCode>>,
     mouse: Option<&ButtonInput<MouseButton>>,
     pads: &[&Gamepad],
+    chord_used: &mut bool,
 ) -> String {
-    let specs = keys
+    if let Some(k) = keys {
+        let held: Vec<&str> = (0..4)
+            .filter(|&i| modifier_keys(i).iter().any(|&m| k.pressed(m)))
+            .map(|i| MODIFIER_NAMES[i])
+            .collect();
+        for key in k.get_just_pressed() {
+            if modifier_of_key(*key).is_some() {
+                continue;
+            }
+            let spec = if held.is_empty() {
+                format!("key:{key:?}")
+            } else {
+                *chord_used = true;
+                format!("chord:{}+{key:?}", held.join("+"))
+            };
+            if Binding::parse(&spec).is_ok() {
+                return spec;
+            }
+        }
+        for key in k.get_just_released() {
+            if modifier_of_key(*key).is_some() && !*chord_used {
+                *chord_used = false;
+                return format!("key:{key:?}");
+            }
+        }
+        if held.is_empty() {
+            *chord_used = false;
+        }
+    }
+    let specs = mouse
         .into_iter()
-        .flat_map(|k| k.get_just_pressed().map(|k| format!("key:{k:?}")))
-        .chain(
-            mouse
-                .into_iter()
-                .flat_map(|m| m.get_just_pressed().map(|b| format!("mouse:{b:?}"))),
-        )
+        .flat_map(|m| m.get_just_pressed().map(|b| format!("mouse:{b:?}")))
         .chain(
             pads.iter()
                 .flat_map(|p| p.get_just_pressed().map(|b| format!("pad:{b:?}"))),
@@ -1062,7 +1262,10 @@ impl InputApi {
         input(ctx).last_pressed.clone()
     }
     /// Replace the bindings of an action by one: `"key:KeyF"`, `"mouse:Left"`, `"pad:South"`,
-    /// `"padaxis:LeftStickX"`, `"stick:Left"`. False (and nothing changes) when the text is not a binding.
+    /// `"padaxis:LeftStickX"`, `"stick:Left"`, `"chord:Shift+KeyW"`. `"up=key:KeyI"` (a direction, then
+    /// a key) rebinds one direction of the action's WASD-style binding and keeps the rest (`up`,
+    /// `down`, `left`, `right`; `neg`, `pos` of a two-key axis). False (and nothing changes) when the
+    /// text is not a binding.
     #[gobo(values, sig = "(action: Action, binding: string) -> bool")]
     pub fn rebind(ctx: &mut HostCtx, a: Value, binding: String) -> bool {
         let Some(name) = action_name(ctx, &a) else {
@@ -1079,6 +1282,15 @@ impl InputApi {
         if let Some(name) = action_name(ctx, &a) {
             ctx.world().resource_mut::<GoboInput>().reset(&name);
         }
+    }
+    /// The keys of one direction of an action's WASD-style binding, as text (`"KeyW,ArrowUp"`;
+    /// `""` when the action has no such direction): `input::slot(Action::Move, "up")`.
+    #[gobo(values, sig = "(action: Action, slot: string) -> string")]
+    pub fn slot(ctx: &mut HostCtx, a: Value, slot: String) -> String {
+        action_name(ctx, &a)
+            .and_then(|n| input(ctx).slot(&n, &slot))
+            .map(|v| v.join(","))
+            .unwrap_or_default()
     }
     /// The bindings of an action, in the spelling `rebind` takes (for a controls screen).
     #[gobo(values, sig = "(action: Action) -> [string]")]

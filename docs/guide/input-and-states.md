@@ -27,6 +27,8 @@ A game declares its **actions** in an action map, `assets/input/<name>.input.ron
 | `Axis` | -1 to 1 | `KeyAxis(neg: [..], pos: [..])`, `PadAxis("LeftStickX")`, or any button binding (0 or 1) |
 | `Vec2` | length at most 1 | `Keys(up: [..], down: [..], left: [..], right: [..])` (the composite WASD), `Stick("Left" or "Right")` |
 
+A `Button` can also be a chord: `Chord(mods: ["Shift"], key: "W")` (`Shift`, `Ctrl`, `Alt`, `Cmd`; either side of the keyboard; exactly the modifiers named must be held). While a chord is down, a plain binding of the same key stays quiet (Shift+W does not also walk forward).
+
 An action may also say `deadzone: Some(0.2)` (sticks and axes under it are zero; the default is 0.15) and `invert: true`
 (an axis is negated; a vec2's y is). Both mean something for `Axis` and `Vec2` only.
 
@@ -70,8 +72,10 @@ fn steer(dt: float) {
 | `axis(a) -> float`, `vec2(a) -> Vec2` | the value (a button is 0 or 1; `vec2` of an axis is `(x, 0)`) |
 | `mouse_position() -> Vec2`, `mouse_delta() -> Vec2` | the cursor in window pixels; how far it moved this frame |
 | `gamepad_connected() -> bool` | is a gamepad there |
-| `last_pressed() -> string` | what was pressed this frame (the first key, mouse button or gamepad button) as the text `rebind` takes (`"key:KeyF"`), `""` when nothing was: a controls screen waits for it and rebinds |
-| `rebind(a, "key:KeyF") -> bool` | replace the bindings of `a` by one (`key:`, `mouse:`, `pad:`, `padaxis:`, `stick:`); false if the text is not a binding |
+| `last_pressed() -> string` | what was pressed this frame (the first key, mouse button or gamepad button) as the text `rebind` takes (`"key:KeyF"`; a key pressed with modifiers held is `"chord:Shift+KeyF"`, and a modifier let go on its own is `"key:ShiftLeft"`), `""` when nothing was: a controls screen waits for it and rebinds |
+| `rebind(a, "key:KeyF") -> bool` | replace the bindings of `a` by one (`key:`, `mouse:`, `pad:`, `padaxis:`, `stick:`, `chord:Shift+KeyW`); false if the text is not a binding |
+| `rebind(a, "up=key:KeyI") -> bool` | rebind one direction of the WASD-style binding of `a` and keep the rest (`up`, `down`, `left`, `right`; `neg`, `pos` of a `KeyAxis`); persisted by the `save` module like any rebind |
+| `slot(a, "up") -> string` | the keys of one direction (`"KeyW,ArrowUp"`), for a controls screen |
 | `bindings(a) -> [string]`, `reset_bindings(a)` | what is bound now (for a controls screen); back to the map's |
 | `enable_context(name)`, `disable_context(name)`, `context_enabled(name) -> bool` | switch the actions that name a `context` on and off (see below) |
 

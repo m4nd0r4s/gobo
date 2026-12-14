@@ -475,3 +475,166 @@ fn an_action_may_name_a_context_and_every_action_stays_live() {
     .unwrap();
     assert!(input.index("fire").is_some() && input.index("accept").is_some());
 }
+
+// ---- chords and one-direction rebinding (I9) ------------------------------------------------
+
+const CHORD_MAP: &str = r#"(actions: [
+    (name: "move", kind: Vec2, bindings: [Keys(up: ["W"], down: ["S"], left: ["A"], right: ["D"])]),
+    (name: "dash", kind: Button, bindings: [Chord(mods: ["Shift"], key: "W")]),
+    (name: "save", kind: Button, bindings: [Chord(mods: ["Ctrl", "Shift"], key: "S")]),
+    (name: "zoom", kind: Axis, bindings: [KeyAxis(neg: ["Q"], pos: ["E"])]),
+])"#;
+
+fn chord_app() -> App {
+    let mut app = App::new();
+    app.add_plugins(GoboPlugin);
+    app.add_plugins(GoboInputPlugin::from_text(CHORD_MAP));
+    app.insert_resource(ButtonInput::<KeyCode>::default());
+    app.insert_resource(ButtonInput::<MouseButton>::default());
+    app
+}
+fn clear_keys(app: &mut App) {
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .clear();
+}
+fn st(app: &App, action: &str) -> ActionState {
+    app.world().resource::<GoboInput>().state(action).unwrap()
+}
+fn last(app: &App) -> String {
+    app.world().resource::<GoboInput>().last_pressed.clone()
+}
+
+#[test]
+fn a_chord_needs_exactly_its_modifiers_and_takes_the_plain_key_from_the_other_bindings() {
+    let mut app = chord_app();
+    press(&mut app, KeyCode::KeyW);
+    app.update();
+    assert!(!st(&app, "dash").pressed, "W alone is not Shift+W");
+    assert_eq!(st(&app, "move").value, Vec2::new(0.0, 1.0), "W walks");
+    press(&mut app, KeyCode::ShiftRight);
+    app.update();
+    assert!(st(&app, "dash").pressed, "Shift (either side) + W");
+    assert_eq!(
+        st(&app, "move").value,
+        Vec2::ZERO,
+        "while the chord holds W, the plain W does not walk"
+    );
+    release(&mut app, KeyCode::KeyW);
+    app.update();
+    assert!(!st(&app, "dash").pressed);
+    // Ctrl+Shift+S needs both, and no extra
+    press(&mut app, KeyCode::KeyS);
+    app.update();
+    assert!(!st(&app, "save").pressed, "Shift alone is not Ctrl+Shift");
+    press(&mut app, KeyCode::ControlLeft);
+    app.update();
+    assert!(st(&app, "save").pressed);
+    press(&mut app, KeyCode::AltLeft);
+    app.update();
+    assert!(
+        !st(&app, "save").pressed,
+        "an extra modifier breaks the chord"
+    );
+}
+
+#[test]
+fn last_pressed_reports_a_chord_and_a_lone_modifier_on_release() {
+    let mut app = chord_app();
+    app.update();
+    press(&mut app, KeyCode::ShiftLeft);
+    app.update();
+    assert_eq!(last(&app), "", "a modifier alone says nothing yet");
+    clear_keys(&mut app);
+    press(&mut app, KeyCode::KeyW);
+    app.update();
+    assert_eq!(last(&app), "chord:Shift+KeyW");
+    clear_keys(&mut app);
+    release(&mut app, KeyCode::KeyW);
+    release(&mut app, KeyCode::ShiftLeft);
+    app.update();
+    assert_eq!(
+        last(&app),
+        "",
+        "the modifier was part of a chord: no key on release"
+    );
+    clear_keys(&mut app);
+    // a modifier pressed and let go on its own is the key
+    press(&mut app, KeyCode::ControlLeft);
+    app.update();
+    clear_keys(&mut app);
+    release(&mut app, KeyCode::ControlLeft);
+    app.update();
+    assert_eq!(last(&app), "key:ControlLeft");
+    // the spelling round-trips through rebind
+    let mut inp = app.world_mut().resource_mut::<GoboInput>();
+    inp.rebind("dash", "chord:Ctrl+Alt+KeyF").unwrap();
+    assert_eq!(inp.bindings("dash"), vec!["chord:Ctrl+Alt+KeyF"]);
+    assert!(inp.rebind("dash", "chord:KeyF").is_err(), "no modifier");
+    assert!(inp.rebind("dash", "chord:Hyper+KeyF").is_err());
+}
+
+#[test]
+fn rebinding_one_direction_keeps_the_others_and_survives_save_and_restore() {
+    let mut app = chord_app();
+    let mut inp = app.world_mut().resource_mut::<GoboInput>();
+    assert_eq!(inp.slot("move", "up").unwrap(), vec!["W"]);
+    inp.rebind("move", "up=key:KeyI").unwrap();
+    assert_eq!(inp.slot("move", "up").unwrap(), vec!["KeyI"]);
+    assert_eq!(
+        inp.slot("move", "left").unwrap(),
+        vec!["A"],
+        "the rest stays"
+    );
+    inp.rebind("zoom", "pos=key:KeyR").unwrap();
+    assert_eq!(inp.slot("zoom", "neg").unwrap(), vec!["Q"]);
+    assert!(
+        inp.rebind("move", "neg=key:KeyI").is_err(),
+        "no `neg` on WASD"
+    );
+    assert!(
+        inp.rebind("dash", "up=key:KeyI").is_err(),
+        "no composite on `dash`"
+    );
+    assert!(
+        inp.rebind("move", "up=mouse:Left").is_err(),
+        "a direction takes a key"
+    );
+    assert!(inp.rebind("move", "up=key:Nope").is_err());
+    // a composite is persisted too
+    let saved = inp.rebound();
+    let (name, specs) = saved
+        .iter()
+        .find(|(n, _)| n == "move")
+        .expect("move is rebound");
+    assert_eq!(specs, &vec!["keys:KeyI/S/A/D".to_string()]);
+    let (specs, name) = (specs.clone(), name.clone());
+    inp.reset("move");
+    assert_eq!(inp.slot("move", "up").unwrap(), vec!["W"]);
+    inp.restore(&name, &specs).unwrap();
+    assert_eq!(inp.slot("move", "up").unwrap(), vec!["KeyI"]);
+    // and the rebound key walks
+    press(&mut app, KeyCode::KeyI);
+    app.update();
+    assert_eq!(st(&app, "move").value, Vec2::new(0.0, 1.0));
+    release(&mut app, KeyCode::KeyI);
+    press(&mut app, KeyCode::KeyW);
+    app.update();
+    assert_eq!(
+        st(&app, "move").value,
+        Vec2::ZERO,
+        "the old key no longer walks"
+    );
+}
+
+#[test]
+fn a_chord_binding_reads_from_the_action_map_file() {
+    let g = GoboInput::from_ron(CHORD_MAP).expect("reads");
+    assert_eq!(g.bindings("save"), vec!["chord:Ctrl+Shift+S"]);
+    assert!(
+        GoboInput::from_ron(
+            r#"(actions: [(name: "a", kind: Button, bindings: [Chord(mods: [], key: "W")])])"#
+        )
+        .is_err()
+    );
+}
