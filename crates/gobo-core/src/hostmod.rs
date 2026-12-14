@@ -492,7 +492,210 @@ pub const STATE: HostModule = HostModule {
     types: &[],
 };
 
-static MODULES: [&HostModule; 4] = [&ECS, &TIME, &EDITOR, &STATE];
+/// `use ui`: UI documents and widgets, and `@node` for a controller's widget ids (see `bevy_gobo_ui`).
+pub const UI: HostModule = HostModule {
+    name: "ui",
+    doc: "UI documents and widgets: `ui::spawn(\"ui/hud.ui.ron\")`, a tree built in code with `ui::column(..)`, and the controller behaviour on a document's root with `@node(\"id\")` fields for its widgets.",
+    fns: &[
+        f(
+            "spawn",
+            "ui::spawn(path: string) -> Entity",
+            "Spawn a `.ui.ron` as screen-space UI on the game camera; the entity is the document's root, where its controller behaviour lives.",
+            false,
+        ),
+        f(
+            "spawn_node",
+            "ui::spawn_node(w: Widget) -> Entity",
+            "Spawn a tree built with `ui::column(..)` and friends. The same entities a `.ui.ron` of that tree makes.",
+            false,
+        ),
+        f(
+            "spawn_under",
+            "ui::spawn_under(slot: Entity, path: string) -> Entity",
+            "Spawn a `.ui.ron` inside a widget (a slot) of another UI, as a child of it.",
+            false,
+        ),
+        f(
+            "fill",
+            "ui::fill(slot: Entity, w: Widget) -> Entity",
+            "Build a widget tree inside a slot of an authored UI; what the slot held before is removed.",
+            false,
+        ),
+        f(
+            "despawn",
+            "ui::despawn(root: Entity)",
+            "Take a UI document away, with its controller.",
+            false,
+        ),
+        f(
+            "find",
+            "ui::find(id: string) -> Entity",
+            "The widget with this id in any document (a dead entity, `e.is_alive()` false, when there is none).",
+            false,
+        ),
+        f(
+            "find_in",
+            "ui::find_in(root: Entity, id: string) -> Entity",
+            "The widget with this id in the document under `root`.",
+            false,
+        ),
+        f(
+            "root_of",
+            "ui::root_of(node: Entity) -> Entity",
+            "The document a widget is in.",
+            false,
+        ),
+        f(
+            "set_text",
+            "ui::set_text(node: Entity, text: string)",
+            "The text of a Text widget (or the label of a Button).",
+            false,
+        ),
+        f(
+            "text_of",
+            "ui::text_of(node: Entity) -> string",
+            "The text of a Text or TextInput widget.",
+            false,
+        ),
+        f(
+            "set_visible",
+            "ui::set_visible(node: Entity, visible: bool)",
+            "Show or hide a widget and what is in it (a hidden widget takes no room).",
+            false,
+        ),
+        f(
+            "set_enabled",
+            "ui::set_enabled(node: Entity, enabled: bool)",
+            "A disabled button does not react and shows its `disabled` style.",
+            false,
+        ),
+        f(
+            "set_value",
+            "ui::set_value(node: Entity, v: float)",
+            "The value of a Slider or Progress.",
+            false,
+        ),
+        f(
+            "value_of",
+            "ui::value_of(node: Entity) -> float",
+            "The value of a Slider or Progress.",
+            false,
+        ),
+        f(
+            "set_on",
+            "ui::set_on(node: Entity, on: bool)",
+            "A Toggle's state.",
+            false,
+        ),
+        f(
+            "is_on",
+            "ui::is_on(node: Entity) -> bool",
+            "A Toggle's state.",
+            false,
+        ),
+        f(
+            "set_items",
+            "ui::set_items(node: Entity, items: [string])",
+            "The rows of a List.",
+            false,
+        ),
+        f(
+            "panel",
+            "ui::panel(props: string, kids: [Widget]) -> Widget",
+            "A box. `props` is `\"gap: 8; padding: 12; class: card\"`.",
+            false,
+        ),
+        f(
+            "column",
+            "ui::column(props: string, kids: [Widget]) -> Widget",
+            "A box that stacks its children top to bottom.",
+            false,
+        ),
+        f(
+            "row",
+            "ui::row(props: string, kids: [Widget]) -> Widget",
+            "A box that lines its children up left to right.",
+            false,
+        ),
+        f(
+            "stack",
+            "ui::stack(props: string, kids: [Widget]) -> Widget",
+            "A box whose children are laid over each other.",
+            false,
+        ),
+        f(
+            "grid",
+            "ui::grid(props: string, kids: [Widget]) -> Widget",
+            "A box that lays its children out in `columns: n`.",
+            false,
+        ),
+        f(
+            "scroll",
+            "ui::scroll(props: string, kids: [Widget]) -> Widget",
+            "A box that scrolls its children with the wheel.",
+            false,
+        ),
+        f(
+            "text",
+            "ui::text(content: string, props: string) -> Widget",
+            "Text; `{name}` in it is bound to the controller's field `name`.",
+            false,
+        ),
+        f(
+            "image",
+            "ui::image(path: string, props: string) -> Widget",
+            "A picture.",
+            false,
+        ),
+        f(
+            "button",
+            "ui::button(label: string, props: string) -> Widget",
+            "A button; `on_click: method` names a controller method.",
+            false,
+        ),
+        f(
+            "slider",
+            "ui::slider(props: string) -> Widget",
+            "A slider: `min`, `max`, `value`, `step`, `on_change`.",
+            false,
+        ),
+        f(
+            "toggle",
+            "ui::toggle(label: string, props: string) -> Widget",
+            "An on/off switch: `on: true`, `on_change`.",
+            false,
+        ),
+        f(
+            "progress",
+            "ui::progress(props: string) -> Widget",
+            "A bar that shows `value` (0 to 1).",
+            false,
+        ),
+        f(
+            "list",
+            "ui::list(items: [string], props: string) -> Widget",
+            "Rows of text.",
+            false,
+        ),
+        f(
+            "text_input",
+            "ui::text_input(props: string) -> Widget",
+            "A line of editable text: `placeholder`, `on_change`.",
+            false,
+        ),
+    ],
+    attrs: &[HostAttr {
+        name: "node",
+        target: Target::Field,
+        usage: "@node(\"play\") var play: Entity",
+        doc: "The widget of the controller's document with this id: filled in when the document is spawned and again after a reload. An id the document does not have is an error, in the editor too.",
+        companion_of: None,
+    }],
+    methods: &[],
+    types: &["Widget", "Clicked", "Changed"],
+};
+
+static MODULES: [&HostModule; 5] = [&ECS, &TIME, &EDITOR, &STATE, &UI];
 
 /// The modules a host added with [`register`] (`bevy_gobo` registers the ones it provides).
 static EXTRA: std::sync::RwLock<Vec<&'static HostModule>> = std::sync::RwLock::new(Vec::new());

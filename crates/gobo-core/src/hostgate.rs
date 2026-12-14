@@ -89,6 +89,8 @@ fn walk(n: Node<'_>, declared: &HashSet<&str>, out: &mut Vec<Use>) {
                         && let Some(m) = hostmod::modules_with_fn(t.text()).next()
                         && let Some(fun) = m.function(t.text())
                         && !fun.generic
+                        // a bare `despawn(e)` is the ecs lowering's (`e.despawn()`), not `ui::despawn`
+                        && !(m.name == "ui" && t.text() == "despawn")
                     {
                         out.push(Use {
                             module: m,

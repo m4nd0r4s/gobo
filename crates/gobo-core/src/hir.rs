@@ -95,6 +95,9 @@ pub struct FieldAttrs {
     pub on_edit: Option<String>,
     /// `@enum_names("Low", "Medium", "High")`: labels for an `int` (by value) or a `string`.
     pub enum_names: Option<Vec<String>>,
+    /// `@node("play")` (G3): the field is the entity of the widget `play` of the UI document this
+    /// behaviour controls. The host fills it each time the UI is spawned.
+    pub node: Option<String>,
 }
 
 #[derive(Clone, Debug)]

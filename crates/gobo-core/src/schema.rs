@@ -1031,6 +1031,9 @@ fn attrs_ron(a: &FieldAttrs) -> String {
     if let Some(v) = &a.was {
         p.push(format!("was: {}", q(v)));
     }
+    if let Some(v) = &a.node {
+        p.push(format!("node: {}", q(v)));
+    }
     for (flag, name) in [
         (a.spacer, "spacer"),
         (a.readonly, "readonly"),
@@ -1070,6 +1073,7 @@ fn attrs_json(a: &FieldAttrs) -> String {
         ("asset_filter", &a.asset_filter),
         ("file", &a.file),
         ("was", &a.was),
+        ("node", &a.node),
     ] {
         if let Some(v) = v {
             p.push(format!("{}:{}", q(k), q(v)));

@@ -64,6 +64,7 @@ pub const FIELD_ATTRIBUTES: &[&str] = &[
     "enabled_if",
     "on_edit",
     "enum_names",
+    "node",
 ];
 
 /// What the editor reads back from a check: the type of every expression and every local
@@ -1556,7 +1557,7 @@ impl Checker<'_> {
                     h
                 });
                 defaults.push(default.clone());
-                let attrs = self.field_attrs(&f.attrs, info.ty, f.export, &sibs);
+                let attrs = self.field_attrs(&f.attrs, info.ty, f.export, &sibs, &s.name.name);
                 fields.push(FieldMeta {
                     name: f.name.name.clone(),
                     ty: info.ty,
@@ -1724,6 +1725,47 @@ impl Checker<'_> {
         out
     }
 
+    /// `@node("id")` on a field of the behaviour `owner`: the id must be a widget of the UI document
+    /// the behaviour controls. The host's interface lists them as the enum `<owner>__nodes` (`hud::Hud` is
+    /// `hud__Hud__nodes`), generated from the `.ui.ron` files; a behaviour with no such enum controls
+    /// no document.
+    fn check_node(&mut self, owner: &str, id: &str, at: Span) {
+        let key = format!("{}__nodes", owner.replace("::", "__"));
+        let Some(&en) = self.enum_ids.get(key.as_str()) else {
+            self.err(
+                Diagnostic::error(
+                    "E0272",
+                    format!("`{owner}` is the controller of no UI document, so `@node(\"{id}\")` names nothing"),
+                    at,
+                )
+                .with_help(format!(
+                    "put `\"{owner}\": ()` on the root entity of a `.ui.ron` (the interface lists the widgets of every document that has a controller)"
+                )),
+            );
+            return;
+        };
+        let ids: Vec<String> = self.tab.enums[en as usize]
+            .variants
+            .iter()
+            .map(|v| v.name.clone())
+            .collect();
+        if !ids.iter().any(|v| v == id) {
+            let mut d = Diagnostic::error(
+                "E0273",
+                format!("the UI document of `{owner}` has no widget `{id}`"),
+                at,
+            );
+            d = match suggest(id, ids.iter().map(String::as_str)) {
+                Some(s) => d.with_help(format!(
+                    "did you mean `{s}`? the widgets are: {}",
+                    ids.join(", ")
+                )),
+                None => d.with_help(format!("the widgets are: {}", ids.join(", "))),
+            };
+            self.err(d);
+        }
+    }
+
     fn lit_num(e: &ast::Expr) -> Option<f64> {
         match &e.kind {
             ExprKind::Int(v) => Some(*v as f64),
@@ -1739,6 +1781,7 @@ impl Checker<'_> {
         ty: Ty,
         export: bool,
         sibs: &[(String, Ty)],
+        owner: &str,
     ) -> FieldAttrs {
         let mut out = FieldAttrs::default();
         let inner = match ty {
@@ -1748,7 +1791,7 @@ impl Checker<'_> {
         let is_color = matches!(inner, Ty::Struct(s) if self.structs[s as usize].name == "Color");
         for a in attrs {
             let name = a.name.name.as_str();
-            if !export {
+            if !export && name != "node" {
                 self.err(
                     Diagnostic::error("E0166", format!("`@{name}` needs an `export` field"), a.span)
                         .with_help("attributes describe how a field is edited; add `export` in front of the field"),
@@ -1932,6 +1975,19 @@ impl Checker<'_> {
                             "`@enum_names` takes strings: `@enum_names(\"Low\", \"High\")`",
                             a.span,
                         )),
+                    }
+                }
+                "node" => {
+                    if inner != Ty::Entity {
+                        let n = self.ty_name(ty);
+                        self.err(Diagnostic::error(
+                            "E0164",
+                            format!("`@node` applies to `Entity` fields, not `{n}`"),
+                            a.span,
+                        ));
+                    } else if let Some(id) = string_arg(self) {
+                        self.check_node(owner, &id, a.span);
+                        out.node = Some(id);
                     }
                 }
                 "on_edit" => match a.args.as_slice() {
