@@ -296,6 +296,7 @@ pub fn collect_checked(module: &Module, skip: usize) -> (Vec<StateInfo>, Vec<Dia
     let mut diags = Vec::new();
     let mut infos: Vec<StateInfo> = Vec::new();
     // (index in infos, the enum's span, the attribute's condition, the variants' conditions)
+    #[allow(clippy::type_complexity)]
     let mut pending: Vec<(usize, Span, Option<Expr>, Vec<Option<Expr>>)> = Vec::new();
     for it in module.items.iter().skip(skip) {
         let Item::Enum(e) = it else { continue };
