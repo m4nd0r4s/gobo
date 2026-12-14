@@ -401,3 +401,13 @@ fn the_file_is_watched_and_reloaded() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn an_action_may_name_a_context_and_every_action_stays_live() {
+    let input = GoboInput::from_ron(
+        "(actions: [(name: \"fire\", kind: Button, bindings: [Key(\"Space\")], context: \"game\"), \
+         (name: \"accept\", kind: Button, bindings: [Key(\"Space\")], context: \"menu\")])",
+    )
+    .unwrap();
+    assert!(input.index("fire").is_some() && input.index("accept").is_some());
+}

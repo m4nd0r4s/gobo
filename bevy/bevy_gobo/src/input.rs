@@ -90,6 +90,11 @@ pub struct ActionDef {
     /// Negates an axis (the y of a vec2): `invert: true`.
     #[serde(default)]
     pub invert: bool,
+    /// The group the action belongs to (`context: "menu"`). The Studio's input editor counts a
+    /// shared key as a conflict only inside one context; the game reads it and keeps every
+    /// action live (a script that wants a context to be silent checks its own state).
+    #[serde(default)]
+    pub context: String,
 }
 
 #[derive(Deserialize, Debug)]
