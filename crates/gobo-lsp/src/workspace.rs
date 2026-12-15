@@ -446,7 +446,7 @@ impl Workspace {
         for (n, t) in &self.iface_memory {
             files.insert(n.clone(), t.clone());
         }
-        let files: Vec<(String, String)> = files.into_iter().collect();
+        let files = without_repeated_files(files.into_iter().collect());
         let m = Rc::new(MergedInterface::new(&files));
         *self.merged.borrow_mut() = Some(m.clone());
         m
@@ -635,5 +635,77 @@ impl Workspace {
     /// The uri of the i-th interface file of the merge.
     pub fn interface_uri(&self, file: usize) -> Option<String> {
         self.interface().files.get(file).map(|f| f.0.clone())
+    }
+}
+
+/// The top-level declarations of an interface text, each as its own text (a `{ ... }` block up to the
+/// closing brace in column 0); comments and blank lines are not declarations.
+fn declarations(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut lines = text.lines();
+    while let Some(line) = lines.next() {
+        let top = !line.starts_with([' ', '\t']) && !line.trim().is_empty();
+        if !top || line.trim_start().starts_with("//") {
+            continue;
+        }
+        let mut item = line.trim_end().to_string();
+        if item.ends_with('{') {
+            for next in lines.by_ref() {
+                item.push('\n');
+                item.push_str(next.trim_end());
+                if next.starts_with('}') {
+                    break;
+                }
+            }
+        }
+        out.push(item);
+    }
+    out
+}
+
+/// A package's `host.goboi` repeats what the game's own (generated) `host.goboi` already says
+/// when the game links the package: the same `struct Bob`, the same functions. A file whose every
+/// declaration is already in an earlier file is dropped, so the merge does not define them twice.
+/// Files that differ, even by one declaration, are all kept (a real conflict stays an error).
+fn without_repeated_files(files: Vec<(String, String)>) -> Vec<(String, String)> {
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut kept = Vec::new();
+    for (name, text) in files {
+        let decls = declarations(&text);
+        if !decls.is_empty() && decls.iter().all(|d| seen.contains(d)) {
+            continue;
+        }
+        seen.extend(decls);
+        kept.push((name, text));
+    }
+    kept
+}
+
+#[cfg(test)]
+mod repeated_interface_tests {
+    use super::*;
+
+    const GAME: &str = "// generated\n@component @module(\"fx\") struct Bob {\n    height: float,\n}\n/// docs\n@module(\"fx\") fn bob(e: Entity)\nfn other()\n";
+    const PKG: &str = "// the package's\n@component @module(\"fx\") struct Bob {\n    height: float,\n}\n/// other docs\n@module(\"fx\") fn bob(e: Entity)\n";
+
+    #[test]
+    fn a_package_interface_the_game_repeats_is_dropped() {
+        let files = vec![
+            ("scripts/host.goboi".to_string(), GAME.to_string()),
+            ("scripts/pkg/fx/host.goboi".to_string(), PKG.to_string()),
+        ];
+        let kept = without_repeated_files(files);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].0, "scripts/host.goboi");
+    }
+
+    #[test]
+    fn a_file_with_one_more_declaration_is_kept() {
+        let more = format!("{PKG}@module(\"fx\") fn extra()\n");
+        let files = vec![
+            ("scripts/host.goboi".to_string(), GAME.to_string()),
+            ("scripts/pkg/fx/host.goboi".to_string(), more),
+        ];
+        assert_eq!(without_repeated_files(files).len(), 2);
     }
 }
