@@ -60,7 +60,7 @@ fn shoot(x: float) -> Entity {
     audio::play(asset::audio(\"audio/shoot.wav\"), 0.5, 1.0)
     camera::shake(0.2, 0.1)
     let best = save::get_int(\"highscore\", 0)
-    scene::instantiate(asset::prefab(\"prefabs/bullet.scene.ron\"), Vec3::new(x, 0.0, 0.0))
+    scene::instantiate(asset::prefab(\"prefabs/bullet.prefab.ron\"), Vec3::new(x, 0.0, 0.0))
 }
 ";
 

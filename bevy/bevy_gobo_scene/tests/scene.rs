@@ -23,18 +23,18 @@ fn run() {
     if op == 1 { scene::change("levels/a.scene.ron") }
     if op == 2 { scene::change("levels/b.scene.ron") }
     if op == 3 { scene::fade_to("levels/b.scene.ron", 0.1) }
-    if op == 4 { let e = scene::instantiate(asset::prefab("prefabs/spinner.scene.ron"), Vec3::new(4.0, 5.0, 0.0)) }
+    if op == 4 { let e = scene::instantiate(asset::prefab("prefabs/spinner.prefab.ron"), Vec3::new(4.0, 5.0, 0.0)) }
     if op == 5 {
-        let e = scene::instantiate_with(asset::prefab("prefabs/spinner.scene.ron"), Vec3::new(1.0, 1.0, 0.0), { "root:Transform.scale": "(2.0, 2.0, 2.0)" })
+        let e = scene::instantiate_with(asset::prefab("prefabs/spinner.prefab.ron"), Vec3::new(1.0, 1.0, 0.0), { "root:Transform.scale": "(2.0, 2.0, 2.0)" })
     }
     if op == 6 { asset::bind(asset::data_file("data/wave.data.ron")) }
     if op == 12 { asset::bind(asset::data_file("data/wave_b.data.ron")) }
     if op == 7 { c.b = scene::current() == "levels/a.scene.ron" }
     if op == 8 { c.b = scene::just_loaded() }
-    if op == 9 { c.b = asset::ready("levels/a.scene.ron") and asset::ready("data/wave.data.ron") }
+    if op == 9 { c.b = asset::ready("levels/a.scene.ron") and asset::ready("data/wave.data.ron") and asset::ready("prefabs/spinner.prefab.ron") }
     if op == 10 { c.b = asset::ready("levels/nope.scene.ron") }
     if op == 13 { asset::bind(asset::data_file("data/camp.data.ron")) }
-    if op == 14 { c.b = asset::path(res<Camp>().first) == "levels/b.scene.ron" and asset::path(asset::prefab("prefabs/spinner.scene.ron")) == "prefabs/spinner.scene.ron" }
+    if op == 14 { c.b = asset::path(res<Camp>().first) == "levels/b.scene.ron" and asset::path(asset::prefab("prefabs/spinner.prefab.ron")) == "prefabs/spinner.prefab.ron" }
     if op == 11 { scene::change("levels/missing.scene.ron") }
 }
 "#;
@@ -109,7 +109,7 @@ fn fixture(name: &str) -> PathBuf {
     write(&d, "scripts/spin.gobo", SPIN);
     write(&d, "assets/levels/a.scene.ron", LEVEL_A);
     write(&d, "assets/levels/b.scene.ron", LEVEL_B);
-    write(&d, "assets/prefabs/spinner.scene.ron", PREFAB);
+    write(&d, "assets/prefabs/spinner.prefab.ron", PREFAB);
     write(&d, "assets/data/wave.data.ron", WAVE);
     d
 }

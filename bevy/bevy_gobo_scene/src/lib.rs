@@ -9,7 +9,7 @@
 //! asset::bind(asset::data_file("data/waves/wave_1.data.ron"))   // fills the `@resource struct Wave`
 //! scene::change("levels/arena.scene.ron")                  // unload the current scene, load this one
 //! scene::fade_to("levels/boss.scene.ron", 0.6)             // the same behind a fade to black and back
-//! let e = scene::instantiate(asset::prefab("prefabs/bullet.scene.ron"), Vec3::new(1.0, 2.0, 0.0))
+//! let e = scene::instantiate(asset::prefab("prefabs/bullet.prefab.ron"), Vec3::new(1.0, 2.0, 0.0))
 //! ```
 //!
 //! **The same files as the Studio.** [`GoboScenePlugin`] reads `.scene.ron` and `.data.ron` with
@@ -724,7 +724,7 @@ impl SceneApi {
         let sc = scenes(ctx);
         sc.loaded_for == Some(sc.tick)
     }
-    /// Spawn a prefab (a `.scene.ron` with role `Prefab`) at a position, now, and give back its root entity. Its behaviours attach at the end of the frame. A prefab that cannot be read faults the calling system.
+    /// Spawn a prefab (a `.prefab.ron`, one root entity) at a position, now, and give back its root entity. Its behaviours attach at the end of the frame. A prefab that cannot be read faults the calling system.
     #[gobo(values, sig = "(prefab: Asset<Prefab>, at: Vec3) -> Entity")]
     pub fn instantiate(ctx: &mut HostCtx, prefab: GValue, at: GValue) -> Result<GValue, String> {
         spawn(ctx, prefab, at, &[])
@@ -778,7 +778,7 @@ impl AssetApi {
         let _ = ctx;
         GValue::Str(path)
     }
-    /// A prefab (`.scene.ron` with role `Prefab` or `Variant`) by its path.
+    /// A prefab (a `.prefab.ron`) by its path.
     #[gobo(values, sig = "(path: string) -> Asset<Prefab>")]
     pub fn prefab(ctx: &mut HostCtx, path: String) -> GValue {
         let _ = ctx;
@@ -824,7 +824,7 @@ impl AssetApi {
 }
 
 fn preload(world: &mut World, sc: &mut GoboScenes, path: &str) {
-    if path.ends_with(".scene.ron") {
+    if path.ends_with(".scene.ron") || path.ends_with(".prefab.ron") {
         if let Err(e) = sc.resolve_scene(path) {
             warn!("asset::load: {e}");
         }
@@ -855,7 +855,7 @@ fn preload(world: &mut World, sc: &mut GoboScenes, path: &str) {
 }
 
 fn is_ready(world: &World, sc: &GoboScenes, path: &str) -> bool {
-    if path.ends_with(".scene.ron") {
+    if path.ends_with(".scene.ron") || path.ends_with(".prefab.ron") {
         return SceneLoader::load(&sc.files, path).is_ok();
     }
     if path.ends_with(".data.ron") {

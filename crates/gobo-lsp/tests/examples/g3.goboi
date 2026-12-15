@@ -173,14 +173,14 @@ fn unload(root: Entity)
 fn current() -> string
 /// Is this the first frame after a scene was loaded?
 fn just_loaded() -> bool
-/// Spawn a prefab (a `.scene.ron` with role `Prefab`) at a position, now, and give back its root entity. Its behaviours attach at the end of the frame. A prefab that cannot be read faults the calling system.
+/// Spawn a prefab (a `.prefab.ron`, one root entity) at a position, now, and give back its root entity. Its behaviours attach at the end of the frame. A prefab that cannot be read faults the calling system.
 fn instantiate(prefab: Asset<Prefab>, at: Vec3) -> Entity
 /// As `instantiate`, with overrides like an instance in a scene has: `{"root:Enemy.col": "3"}` sets a field of a component of the prefab's root entity (the value is RON text).
 fn instantiate_with(prefab: Asset<Prefab>, at: Vec3, overrides: Map<string, string>) -> Entity
 module asset
 /// A sound asset (`.wav`, `.ogg`, ..) by its path under the asset root.
 fn audio(path: string) -> Asset<Audio>
-/// A prefab (`.scene.ron` with role `Prefab` or `Variant`) by its path.
+/// A prefab (a `.prefab.ron`) by its path.
 fn prefab(path: string) -> Asset<Prefab>
 /// A material (`.mat.ron`) by its path.
 fn material(path: string) -> Asset<Material>
