@@ -36,7 +36,9 @@ use crate::HostCtx;
 use bevy::input::ButtonInput;
 use bevy::input::gamepad::{Gamepad, GamepadAxis, GamepadButton};
 use bevy::input::keyboard::KeyCode;
-use bevy::input::mouse::{AccumulatedMouseMotion, MouseButton};
+use bevy::input::mouse::{
+    AccumulatedMouseMotion, AccumulatedMouseScroll, MouseButton, MouseScrollUnit,
+};
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 use gobo_core::schema::Value;
@@ -63,6 +65,9 @@ pub enum Binding {
     PadAxis(String),
     /// A gamepad stick as a vec2 (`"Left"` or `"Right"`).
     Stick(String),
+    /// The mouse wheel (or two fingers), `"Y"` or `"X"`: how many notches it turned this frame, up
+    /// and right positive. Not clamped, and zero again on the next frame.
+    Wheel(String),
     /// Two sets of keys that push an axis to -1 and +1.
     KeyAxis {
         neg: Vec<String>,
@@ -339,6 +344,8 @@ impl Binding {
             }),
             Binding::Stick(n) if n == "Left" || n == "Right" => Ok(()),
             Binding::Stick(n) => Err(format!("`{n}` is not a stick (Left or Right)")),
+            Binding::Wheel(n) if n == "X" || n == "Y" => Ok(()),
+            Binding::Wheel(n) => Err(format!("`{n}` is not a direction of the wheel (X or Y)")),
             Binding::KeyAxis { neg, pos } => neg.iter().chain(pos).try_for_each(key),
             Binding::Keys {
                 up,
@@ -385,6 +392,7 @@ impl Binding {
             "pad" => Binding::Pad(name.into()),
             "padaxis" => Binding::PadAxis(name.into()),
             "stick" => Binding::Stick(name.into()),
+            "wheel" => Binding::Wheel(name.into()),
             "chord" => {
                 let mut parts: Vec<&str> = name.split('+').collect();
                 let key = parts.pop().unwrap_or_default();
@@ -430,6 +438,7 @@ impl Binding {
             Binding::Pad(n) => format!("pad:{n}"),
             Binding::PadAxis(n) => format!("padaxis:{n}"),
             Binding::Stick(n) => format!("stick:{n}"),
+            Binding::Wheel(n) => format!("wheel:{n}"),
             Binding::KeyAxis { neg, pos } => {
                 format!("keyaxis:{}/{}", neg.join(","), pos.join(","))
             }
@@ -787,6 +796,8 @@ struct Devices<'a> {
     keys: Option<&'a ButtonInput<KeyCode>>,
     mouse: Option<&'a ButtonInput<MouseButton>>,
     pads: Vec<&'a Gamepad>,
+    /// How far the wheel turned this frame, in notches.
+    wheel: Vec2,
     deadzone: f32,
     /// Keys a chord is using right now: a plain binding of them does not fire.
     taken: Vec<KeyCode>,
@@ -848,6 +859,13 @@ impl Devices<'_> {
                 f32::from(self.any_key(pos)) - f32::from(self.any_key(neg))
             }
             Binding::Stick(n) => self.stick(n).x,
+            Binding::Wheel(n) => {
+                if n == "X" {
+                    self.wheel.x
+                } else {
+                    self.wheel.y
+                }
+            }
             Binding::Chord { mods, key } => f32::from(self.chord(mods, key)),
             Binding::Keys { left, right, .. } => {
                 f32::from(self.any_key(right)) - f32::from(self.any_key(left))
@@ -906,6 +924,9 @@ fn evaluate_raw(def: &ActionDef, dev: &Devices) -> Vec2 {
 #[derive(SystemSet, Clone, Debug, Hash, PartialEq, Eq)]
 pub struct InputActionSet;
 
+/// Pixels of a trackpad that count as one notch of a wheel.
+const WHEEL_PIXELS: f32 = 40.0;
+
 #[allow(clippy::too_many_arguments)]
 fn update_actions(
     mut input: ResMut<GoboInput>,
@@ -914,6 +935,7 @@ fn update_actions(
     pads: Query<&Gamepad>,
     window: Query<&Window, With<PrimaryWindow>>,
     motion: Option<Res<AccumulatedMouseMotion>>,
+    scroll: Option<Res<AccumulatedMouseScroll>>,
     live: Option<ResMut<InputLive>>,
     mut chord_used: Local<bool>,
 ) {
@@ -922,6 +944,10 @@ fn update_actions(
         keys: keys.as_deref(),
         mouse: mouse.as_deref(),
         pads: pads.iter().collect(),
+        wheel: scroll.map_or(Vec2::ZERO, |s| match s.unit {
+            MouseScrollUnit::Line => s.delta,
+            MouseScrollUnit::Pixel => s.delta / WHEEL_PIXELS,
+        }),
         deadzone: global,
         taken: Vec::new(),
     };

@@ -61,6 +61,20 @@ fn text_entity(world: &World, e: Entity) -> Option<Entity> {
 
 #[gobo::module(name = "ui", ctx = HostCtx)]
 impl UiApi {
+    /// Is the UI on screen already? False in the first frames, while the renderer still compiles what draws it: open the window (`app::show_window()`) and start heavy loading when it turns true.
+    pub fn is_drawn(ctx: &mut HostCtx) -> bool {
+        ctx.world()
+            .get_resource::<crate::ShaderWork>()
+            .is_none_or(|w| w.ui_drawn())
+    }
+
+    /// How many shader pipelines the renderer is still compiling. A loading screen stays until this is zero, or the things it hides appear one by one.
+    pub fn compiling(ctx: &mut HostCtx) -> i64 {
+        ctx.world()
+            .get_resource::<crate::ShaderWork>()
+            .map_or(0, |w| w.compiling() as i64)
+    }
+
     /// Spawn a `.ui.ron` as screen-space UI on the game camera. The entity is the document's root: its controller behaviour (the `"hud::Hud": ()` entry of the root) lives on it, and a reload of the file or of the script keeps that behaviour's state. A document that cannot be read faults the calling system.
     pub fn spawn(ctx: &mut HostCtx, path: String) -> Result<EntityId, String> {
         ctx.world()

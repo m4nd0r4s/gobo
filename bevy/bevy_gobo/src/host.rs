@@ -249,6 +249,16 @@ impl AppApi {
             .filter(|v| !v.is_empty())
             .unwrap_or(default)
     }
+    /// Show the main window of a game that opens it hidden (`Window { visible: false, .. }`), so that it never appears empty.
+    pub fn show_window(ctx: &mut HostCtx) {
+        let world = ctx.world();
+        let mut windows = world.query_filtered::<&mut Window, With<bevy::window::PrimaryWindow>>();
+        for mut window in windows.iter_mut(world) {
+            if !window.visible {
+                window.visible = true;
+            }
+        }
+    }
     /// Ask the app to exit (it finishes the frame first).
     pub fn quit(ctx: &mut HostCtx) {
         ctx.world().write_message(AppExit::Success);

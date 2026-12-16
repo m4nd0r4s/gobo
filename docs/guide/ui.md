@@ -57,6 +57,8 @@ that do not belong (a mesh, a light).
   held is removed), `ui::spawn_under(slot, path)` brings in a document as a child of it. Find the slot with a `@node` field or `ui::find(id)`.
 * **Finding and leaving.** `ui::find(id)` and `ui::find_in(root, id)` give the widget with that id; when there is none they give an entity for
   which `e.is_alive()` is false (the language's host signatures have no `Option`). `ui::despawn(root)` takes a document away with its controller.
+* **A loading screen.** `ui::is_drawn()` turns true once the UI is on screen: open a window that starts hidden with `app::show_window()`
+  and begin the heavy loading then. `ui::compiling()` is how many shaders are still being compiled: keep the screen until it is 0.
 * **Hot reload.** Save the `.ui.ron` (or a prefab or style sheet it uses) while the game runs: the widgets under the root are replaced and the
   controller **keeps its state** (it never left the root). Reload the controller's script: the state is kept as for any behaviour, and the
   `@node` fields are filled again.

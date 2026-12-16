@@ -52,6 +52,14 @@ fn migration_is_lossless_and_idempotent() {
 }
 
 #[test]
+fn a_variant_may_be_called_like_a_type_of_a_module() {
+    let src = "enum Page { Entity, Color }\nfn first() -> Page { Page::Color }\n";
+    if let Err(d) = compile_with_interface(src, IFACE, &[]) {
+        panic!("{:?}", d.iter().map(|d| &d.message).collect::<Vec<_>>());
+    }
+}
+
+#[test]
 fn host_names_need_their_import() {
     let src =
         "@component struct A { x: float = 0.0 }\n@system fn s() { for a in query<A>() { } }\n";

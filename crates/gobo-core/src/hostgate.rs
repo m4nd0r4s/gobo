@@ -370,8 +370,20 @@ pub fn type_uses(parsed: &Parsed, homes: &TypeHomes) -> Vec<TypeUse> {
     ) {
         return Vec::new();
     }
+    // a variant may be called like a type of a module: its declaration is no use of that type
+    let variants: HashSet<Span> = parsed
+        .module
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Enum(d) => Some(d.variants.iter().map(|v| v.name.span)),
+            _ => None,
+        })
+        .flatten()
+        .collect();
     let mut refs = Vec::new();
     type_tokens(parsed.tree.root(), homes, &mut refs);
+    refs.retain(|(_, span)| !variants.contains(span));
     let mut seen: HashSet<String> = HashSet::new();
     let mut out = Vec::new();
     for (name, span) in refs {

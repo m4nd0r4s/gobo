@@ -58,6 +58,8 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 mod api;
+mod shaders;
+pub use shaders::ShaderWork;
 mod iface;
 mod spawn;
 mod widgets;
@@ -269,6 +271,7 @@ impl Plugin for GoboUiPlugin {
         app.add_message::<bevy::input::mouse::MouseWheel>();
         app.init_resource::<widgets::UiFocus>();
         app.insert_resource(ui);
+        app.add_plugins(shaders::plugin);
         // clicks and drags are read before the scripts run, so a method they call is in the same frame's stage
         app.add_systems(
             Update,

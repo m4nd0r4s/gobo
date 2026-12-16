@@ -2,7 +2,9 @@
 //! Bevy's `ButtonInput` resources, injected from Rust, and rebound at run time. Headless.
 use bevy::input::ButtonInput;
 use bevy::input::keyboard::KeyCode;
-use bevy::input::mouse::{AccumulatedMouseMotion, MouseButton};
+use bevy::input::mouse::{
+    AccumulatedMouseMotion, AccumulatedMouseScroll, MouseButton, MouseScrollUnit,
+};
 use bevy::prelude::*;
 use bevy_gobo::*;
 use gobo_core::schema::Value;
@@ -15,7 +17,7 @@ const MAP: &str = r#"
             Stick("Left"),
         ]),
         (name: "fire", kind: Button, bindings: [Key("Space"), Mouse("Left"), Pad("South")]),
-        (name: "zoom", kind: Axis, bindings: [KeyAxis(neg: ["Q"], pos: ["E"]), PadAxis("RightStickY")]),
+        (name: "zoom", kind: Axis, bindings: [KeyAxis(neg: ["Q"], pos: ["E"]), PadAxis("RightStickY"), Wheel("Y")]),
         (name: "pause_game", kind: Button, bindings: [Key("Escape")]),
     ],
 )
@@ -174,6 +176,24 @@ fn buttons_axes_and_the_composite_wasd_read_from_the_devices() {
     app.update();
     assert_eq!(f(&seen(&app), "dx"), 3.0);
     assert!(!b(&seen(&app), "pad"), "no gamepad is connected");
+}
+
+#[test]
+fn the_wheel_is_an_axis_in_notches() {
+    let mut app = app();
+    let mut turn = |unit, y| {
+        app.insert_resource(AccumulatedMouseScroll {
+            unit,
+            delta: Vec2::new(0.0, y),
+        });
+        app.update();
+        f(&seen(&app), "zoom")
+    };
+    assert_eq!(turn(MouseScrollUnit::Line, 3.0), 3.0, "not clamped");
+    assert_eq!(turn(MouseScrollUnit::Pixel, -20.0), -0.5);
+    assert_eq!(turn(MouseScrollUnit::Line, 0.0), 0.0, "over in one frame");
+    assert_eq!(Binding::parse("wheel:Y").unwrap().spec(), "wheel:Y");
+    assert!(Binding::parse("wheel:Z").is_err());
 }
 
 #[test]

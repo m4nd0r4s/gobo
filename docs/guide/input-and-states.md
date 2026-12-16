@@ -24,8 +24,12 @@ A game declares its **actions** in an action map, `assets/input/<name>.input.ron
 | Kind | Value | Bindings |
 |---|---|---|
 | `Button` | pressed or not | `Key("Space")`, `Mouse("Left")`, `Pad("South")` (a gamepad button) |
-| `Axis` | -1 to 1 | `KeyAxis(neg: [..], pos: [..])`, `PadAxis("LeftStickX")`, or any button binding (0 or 1) |
+| `Axis` | -1 to 1 | `KeyAxis(neg: [..], pos: [..])`, `PadAxis("LeftStickX")`, `Wheel("Y")`, or any button binding (0 or 1) |
 | `Vec2` | length at most 1 | `Keys(up: [..], down: [..], left: [..], right: [..])` (the composite WASD), `Stick("Left" or "Right")` |
+
+`Wheel("Y")` (or `"X"`) is how far the mouse wheel turned this frame, in notches (up is positive; 40 trackpad pixels are one
+notch). It is not limited to -1..1 and is zero again on the next frame, so use it as a step (`zoom -= input::axis(Action::Zoom)`),
+not times `dt`.
 
 A `Button` can also be a chord: `Chord(mods: ["Shift"], key: "W")` (`Shift`, `Ctrl`, `Alt`, `Cmd`; either side of the keyboard; exactly the modifiers named must be held). While a chord is down, a plain binding of the same key stays quiet (Shift+W does not also walk forward).
 

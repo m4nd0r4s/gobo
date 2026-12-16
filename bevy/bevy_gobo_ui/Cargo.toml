@@ -9,7 +9,7 @@ publish.workspace = true
 # Kept apart from `bevy_gobo` for the same reason `bevy_gobo_scene` is: it links `prism_scene`, the
 # crate the Studio reads and writes scenes and UI documents with (`prism_scene::ui`).
 [dependencies]
-bevy = { workspace = true, features = ["bevy_log", "bevy_window", "bevy_asset", "bevy_ui", "bevy_text", "bevy_camera"] }
+bevy = { workspace = true, features = ["bevy_log", "bevy_window", "bevy_asset", "bevy_ui", "bevy_text", "bevy_camera", "bevy_render"] }
 bevy_gobo = { workspace = true }
 bevy_gobo_scene = { path = "../bevy_gobo_scene" }
 gobo = { workspace = true }

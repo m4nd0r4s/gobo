@@ -130,6 +130,7 @@ startup.
 
 ## `app`
 
-`app::env(name, default)` reads an environment variable (empty counts as unset); `app::quit()` ends the game after the frame.
+`app::env(name, default)` reads an environment variable (empty counts as unset); `app::quit()` ends the game after the frame;
+`app::show_window()` shows a window that was created hidden (see the loading screen in [ui.md](ui.md)).
 
 See also [input and states](input-and-states.md), [host modules](host-modules.md) and the [G2 report](../language-g2.md).
