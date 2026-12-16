@@ -60,9 +60,20 @@ enum Fire {
 }
 
 fn send(world: &mut World, node: Entity, fire: Fire) {
-    let Some(root) = crate::root_of(world, node) else {
+    let Some(mut root) = crate::root_of(world, node) else {
         return;
     };
+    // a tree a script built (`ui::fill`) has no controller of its own: it answers to the document it was filled into
+    loop {
+        let has_controller = crate::spawn::controller_of(world.resource::<GoboUi>(), root).is_some();
+        let outer = world
+            .get::<ChildOf>(root)
+            .and_then(|c| crate::root_of(world, c.parent()));
+        match outer {
+            Some(up) if !has_controller => root = up,
+            _ => break,
+        }
+    }
     let ty = {
         let ui = world.resource::<GoboUi>();
         crate::spawn::controller_of(ui, root)
