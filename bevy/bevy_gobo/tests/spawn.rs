@@ -524,3 +524,27 @@ use log
     assert_eq!(v.field("gone").unwrap().as_i64(), Some(1));
     assert_eq!(v.field("back").unwrap().as_i64(), Some(1));
 }
+
+#[test]
+fn a_field_without_a_default_does_not_take_the_others_away() {
+    let src = r#"
+use ecs::{res, @resource, @system}
+use math::Vec3
+@resource struct Guide { started: bool = false, at: Vec3, sight: float = 20.0 }
+@resource struct Seen { sight: float = 0.0 }
+
+@system(Update) fn look() {
+    var seen = res<mut Seen>()
+    seen.sight = res<Guide>().sight
+}
+"#;
+    let mut app = app();
+    load(&mut app, src);
+    frames(&mut app, 1);
+    let seen = app
+        .world()
+        .resource::<GoboRuntime>()
+        .resource_value("Seen")
+        .unwrap();
+    assert_eq!(seen.field("sight").unwrap().as_f64(), Some(20.0));
+}

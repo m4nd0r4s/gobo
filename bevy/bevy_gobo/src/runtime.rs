@@ -550,6 +550,27 @@ fn new_tick() -> Tick {
     Tick::new(0)
 }
 
+/// The words of a new script component or resource: each field's declared default, and zero for the fields that declare none.
+fn declared_defaults(prog: &Program, table: &TypeTable, name: &str, ty: Ty) -> Vec<u64> {
+    let Ty::Struct(id) = ty else {
+        return Vec::new();
+    };
+    let mut words = vec![0; prog.structs[id as usize].width as usize];
+    let Some(desc) = table.find(name) else {
+        return words;
+    };
+    for f in &prog.structs[id as usize].fields {
+        let declared = desc.fields.iter().find(|d| d.name == f.name);
+        if let Some(value) = declared.and_then(|d| d.default.as_ref())
+            && let Ok(w) = prog.encode_flat(f.ty, value)
+        {
+            let off = f.offset as usize;
+            words[off..off + w.len()].copy_from_slice(&w);
+        }
+    }
+    words
+}
+
 impl GoboRuntime {
     pub fn new() -> GoboRuntime {
         GoboRuntime {
@@ -1025,12 +1046,8 @@ impl GoboRuntime {
                 self.codec_ix.insert(c.name.clone(), ix);
             }
             // a required component of this type is inserted with the declared defaults
-            if let (Some(&ix), Ok(v)) = (
-                self.codec_ix.get(&c.name),
-                table.read_instance(&c.name, "()"),
-            ) && let Ok(words) = prog.encode_flat(sid, &v)
-            {
-                self.codecs[ix].set_defaults(words);
+            if let Some(&ix) = self.codec_ix.get(&c.name) {
+                self.codecs[ix].set_defaults(declared_defaults(&prog, &table, &c.name, sid));
             }
         }
         let codec_of = |this: &GoboRuntime, name: &str| -> Option<Arc<dyn ComponentCodec>> {
@@ -1329,14 +1346,10 @@ impl GoboRuntime {
         // script resources: the defaults, or the value the previous version held (when the
         // layout did not change)
         for res in &ecs.resources {
-            let words = match (
-                prog.struct_ty(&res.name),
-                table.read_instance(&res.name, "()"),
-            ) {
-                (Some(ty), Ok(v)) => prog.encode_flat(ty, &v).unwrap_or_default(),
-                (Some(ty @ Ty::Struct(_)), Err(_)) => vec![0; widths(&prog, ty)],
-                _ => Vec::new(),
-            };
+            let words = prog
+                .struct_ty(&res.name)
+                .map(|ty| declared_defaults(&prog, &table, &res.name, ty))
+                .unwrap_or_default();
             let old = self.loaded.as_ref().and_then(|l| {
                 let i = l.q.resource_names.iter().position(|n| *n == res.name)?;
                 l.q.resources.get(i).cloned()
