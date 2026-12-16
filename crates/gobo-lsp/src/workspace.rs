@@ -667,7 +667,7 @@ fn declarations(text: &str) -> Vec<String> {
 /// when the game links the package: the same `struct Bob`, the same functions. A file whose every
 /// declaration is already in an earlier file is dropped, so the merge does not define them twice.
 /// Files that differ, even by one declaration, are all kept (a real conflict stays an error).
-fn without_repeated_files(files: Vec<(String, String)>) -> Vec<(String, String)> {
+pub fn without_repeated_files(files: Vec<(String, String)>) -> Vec<(String, String)> {
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut kept = Vec::new();
     for (name, text) in files {

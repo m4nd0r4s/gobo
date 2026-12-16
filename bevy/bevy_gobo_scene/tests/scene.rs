@@ -406,3 +406,42 @@ fn fade_to_changes_the_scene_behind_a_fade_and_removes_the_overlay() {
     );
     assert_eq!(overlay(&mut app), 0);
 }
+
+/// A prefab's behaviours refer to the prefab's own parts, in a level and when a script instantiates it.
+#[test]
+fn a_reference_inside_a_prefab_is_the_part_of_that_instance() {
+    let d = fixture("refs");
+    write(
+        &d,
+        "assets/prefabs/spinner.prefab.ron",
+        r#"( version: 1, role: Prefab, name: "Boar", entities: [
+            ( id: "boar", name: "Boar", components: { "Transform": (), "spin::Follow": ( target: Ref("head") ) } ),
+            ( id: "body", name: "Body", parent: "boar", components: { "Transform": () } ),
+            ( id: "head", name: "Head", parent: "body", components: { "Transform": (), "spin::Follow": ( target: Ref("root") ) } ),
+        ] )"#,
+    );
+    write(
+        &d,
+        "assets/levels/a.scene.ron",
+        r#"( version: 1, role: Level, name: "A", entities: [
+            ( id: "head", name: "Another head", components: { "Transform": () } ),
+            ( id: "one", name: "One", of: "prefabs/spinner.prefab.ron" ),
+            ( id: "two", name: "Two", of: "prefabs/spinner.prefab.ron" ),
+        ] )"#,
+    );
+    let mut app = app_in(&d);
+    run_op(&mut app, 1);
+    app.update();
+    let target = |app: &mut App, id: &str| {
+        let e = find(app, id);
+        let follow = app.world().behaviour_value(e, "spin::Follow");
+        let follow = follow.unwrap_or_else(|| panic!("{id} has no Follow"));
+        follow.field("target").cloned().unwrap()
+    };
+    for one in ["one", "two"] {
+        let head = find(&mut app, &format!("{one}.head"));
+        let root = find(&mut app, one);
+        assert_eq!(target(&mut app, one), Value::Int(head.to_bits() as i64));
+        assert_eq!(target(&mut app, &format!("{one}.head")), Value::Int(root.to_bits() as i64));
+    }
+}

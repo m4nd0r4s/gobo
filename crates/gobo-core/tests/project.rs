@@ -304,3 +304,23 @@ fn a_bare_function_name_finds_the_one_module_that_has_it() {
     .unwrap();
     assert!(p.resolve_fn("go").is_none(), "ambiguous");
 }
+
+/// A component a behaviour requires may live in another file: the field has the component's own name.
+#[test]
+fn a_required_component_of_another_file_is_a_field_by_its_own_name() {
+    let files = src(&[
+        (
+            "body",
+            "use ecs::@component\n@component struct Pose { head: float = 0.0 }\n",
+        ),
+        (
+            "boar",
+            "use ecs::{@behaviour, @on}\nuse body::Pose\n@behaviour(requires: [Pose])\nstruct Boar { var calm: bool = true }\n\
+             impl Boar {\n    @on(start) fn begin(var self) { self.pose.head = 1.0 }\n\
+                 @on(update) fn go(var self, dt: float, var pose: Pose) { pose.head += dt }\n}\n",
+        ),
+    ]);
+    if let Err(e) = check_project(&files, None, &[], true, None) {
+        panic!("{}", e.render());
+    }
+}

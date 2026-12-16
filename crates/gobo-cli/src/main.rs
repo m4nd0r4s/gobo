@@ -65,9 +65,14 @@ fn interface_of(path: &str) -> Option<String> {
     let mut files = Vec::new();
     walk(&root, 0, &mut files);
     files.sort();
-    let text: String = files
+    let texts = files
         .iter()
-        .filter_map(|f| std::fs::read_to_string(f).ok())
+        .filter_map(|f| Some((f.display().to_string(), std::fs::read_to_string(f).ok()?)))
+        .collect();
+    // an installed package brings its own interface, which the game's repeats
+    let text: String = gobo_lsp::workspace::without_repeated_files(texts)
+        .into_iter()
+        .map(|(_, text)| text)
         .collect::<Vec<_>>()
         .join("\n");
     (!text.is_empty()).then_some(text)

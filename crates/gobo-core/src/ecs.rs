@@ -369,8 +369,10 @@ impl EcsInfo {
     }
 }
 
-/// `PlayerInput` -> `player_input`: the name of the field a required component gets.
+/// `PlayerInput` -> `player_input`: the name of the field a required component gets. One of another file
+/// (`body::Pose`, as the linker names it) gets its own name too: `pose`.
 pub fn snake_case(s: &str) -> String {
+    let s = s.rsplit("::").next().unwrap_or(s);
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {
         if c.is_uppercase() {

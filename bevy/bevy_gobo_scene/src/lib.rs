@@ -399,6 +399,50 @@ fn instantiate(
     Ok(e)
 }
 
+/// A prefab writes `Ref("head")` about its own entities, and an instance of it called `boar` names them
+/// `boar.head`: each reference of `entity` gets the name of the closest entity it can mean, from the
+/// innermost prefab out to the scene. `Ref("root")` is the instance itself.
+fn scope_refs(value: &mut Value, entity: &str, ids: &HashMap<String, Entity>) {
+    match value {
+        Value::Tuple(Some(kind), items) if kind == "Ref" => {
+            let [Value::Str(name)] = items.as_mut_slice() else {
+                return;
+            };
+            let mut scope = Some(entity);
+            while let Some(at) = scope {
+                let inside = format!("{at}.{name}");
+                if ids.contains_key(&inside) {
+                    *name = inside;
+                    return;
+                }
+                let has_parts = || ids.keys().any(|k| k.starts_with(&format!("{at}.")));
+                if name == ROOT && !ids.contains_key(ROOT) && has_parts() {
+                    *name = at.to_string();
+                    return;
+                }
+                scope = at.rsplit_once('.').map(|(outer, _)| outer);
+            }
+        }
+        Value::Tuple(_, items) | Value::List(items) => {
+            for item in items {
+                scope_refs(item, entity, ids);
+            }
+        }
+        Value::Struct(_, fields) => {
+            for (_, field) in fields {
+                scope_refs(field, entity, ids);
+            }
+        }
+        Value::Map(pairs) => {
+            for (_, item) in pairs {
+                scope_refs(item, entity, ids);
+            }
+        }
+        Value::Option(Some(inner)) => scope_refs(inner, entity, ids),
+        _ => {}
+    }
+}
+
 /// The scene's behaviour entries are the truth: every component an entity lists under a Gobo
 /// behaviour's stable name (`"ship::Ship"`) is attached to the spawned entity with the exports
 /// the entry gives.
@@ -415,7 +459,9 @@ fn attach_behaviours(world: &mut World, a: &Attach) {
             continue;
         }
         for c in e.components.iter().filter(|c| c.ty.contains("::")) {
-            let ron = c.value.to_ron();
+            let mut value = c.value.clone();
+            scope_refs(&mut value, &e.id, &a.ids);
+            let ron = value.to_ron();
             if let Err(err) = world.add_behaviour(entity, &c.ty, Some(&ron)) {
                 error!("{}: behaviour {} not attached: {err}", e.id, c.ty);
             }
