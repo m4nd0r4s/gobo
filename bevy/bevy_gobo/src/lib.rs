@@ -363,6 +363,9 @@ pub(crate) fn from_scene(
     ids: &HashMap<String, Entity>,
 ) -> Result<Value, String> {
     Ok(match (ty, v) {
+        (TypeRef::Entity, Value::Str(p) | Value::Ref(p)) if p.is_empty() => {
+            Value::Int(Entity::PLACEHOLDER.to_bits() as i64)
+        }
         (TypeRef::Entity, Value::Str(p) | Value::Ref(p)) => {
             let e = ids
                 .get(p.as_str())

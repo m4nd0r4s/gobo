@@ -1780,6 +1780,10 @@ impl RonParser<'_> {
                         Some(i) => out.push(set.remove(i)),
                         None => match &f.default {
                             Some(d) => out.push((f.name.clone(), d.clone())),
+                            // an entity field left out points at no entity (`Entity::PLACEHOLDER`)
+                            None if f.export && matches!(f.ty, TypeRef::Entity) => {
+                                out.push((f.name.clone(), Value::Str(String::new())));
+                            }
                             None if f.export => {
                                 return Err(format!(
                                     "`{n}.{}` has no default and was not given",
