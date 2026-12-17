@@ -1,0 +1,512 @@
+========================================
+use paths, braces, globs and assets
+========================================
+
+use a::b
+use ecs::{send, @component, @behaviour, @on}
+use math::*
+use editor::@unit
+use asset "materials/crystal.mat.ron" as crystal
+
+---
+
+(source_file
+  (use_declaration
+    (identifier)
+    (identifier))
+  (use_declaration
+    (identifier)
+    (use_list
+      (identifier)
+      (attribute_name
+        (identifier))
+      (attribute_name
+        (identifier))
+      (attribute_name
+        (identifier))))
+  (use_declaration
+    (identifier))
+  (use_declaration
+    (identifier)
+    (attribute_name
+      (identifier)))
+  (use_asset_declaration
+    (asset_keyword)
+    (string
+      (string_content))
+    (identifier)))
+
+========================================
+interface file: module and body-less host functions
+========================================
+
+module scene
+/// Load a scene.
+fn load(path: string) -> Entity
+fn unload(root: Entity)
+
+---
+
+(source_file
+  (module_declaration
+    (identifier))
+  (doc_comment)
+  (function_definition
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (type_path
+          (type_identifier))))
+    (return_type
+      (type_path
+        (type_identifier))))
+  (function_definition
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (type_path
+          (type_identifier))))))
+
+========================================
+structs, data and ecs types with attributes
+========================================
+
+/// A health bar.
+@component @module("bevy") struct Health {
+    @unit("m") export @range(0, 1) speed: float = 1.5e3,
+    var hp: int?
+    tags: [string]
+    pair: (int, float)
+    cb: fn(int) -> bool
+    tint: Color = #a78bfa80
+}
+data Settings { volume: float = 0.5 }
+@message struct Hit { who: Entity }
+component Tag { n: int }
+resource Score { v: int }
+event Clicked { node: Entity }
+
+---
+
+(source_file
+  (doc_comment)
+  (attribute
+    (identifier))
+  (attribute
+    (identifier)
+    (attribute_arguments
+      (attribute_argument
+        (string
+          (string_content)))))
+  (struct_definition
+    (identifier)
+    (field_block
+      (attribute
+        (identifier)
+        (attribute_arguments
+          (attribute_argument
+            (string
+              (string_content)))))
+      (field_definition
+        (attribute
+          (identifier)
+          (attribute_arguments
+            (attribute_argument
+              (integer))
+            (attribute_argument
+              (integer))))
+        (identifier)
+        (type_path
+          (type_identifier))
+        (default_value
+          (float)))
+      (field_definition
+        (identifier)
+        (option_type
+          (type_path
+            (type_identifier))))
+      (field_definition
+        (identifier)
+        (list_type
+          (type_path
+            (type_identifier))))
+      (field_definition
+        (identifier)
+        (tuple_type
+          (type_path
+            (type_identifier))
+          (type_path
+            (type_identifier))))
+      (field_definition
+        (identifier)
+        (function_type
+          (type_path
+            (type_identifier))
+          (type_path
+            (type_identifier))))
+      (field_definition
+        (identifier)
+        (type_path
+          (type_identifier))
+        (default_value
+          (color)))))
+  (data_definition
+    (identifier)
+    (field_block
+      (field_definition
+        (identifier)
+        (type_path
+          (type_identifier))
+        (default_value
+          (float)))))
+  (attribute
+    (identifier))
+  (struct_definition
+    (identifier)
+    (field_block
+      (field_definition
+        (identifier)
+        (type_path
+          (type_identifier)))))
+  (ecs_definition
+    (ecs_kind)
+    (identifier)
+    (field_block
+      (field_definition
+        (identifier)
+        (type_path
+          (type_identifier)))))
+  (ecs_definition
+    (ecs_kind)
+    (identifier)
+    (field_block
+      (field_definition
+        (identifier)
+        (type_path
+          (type_identifier)))))
+  (ecs_definition
+    (ecs_kind)
+    (identifier)
+    (field_block
+      (field_definition
+        (identifier)
+        (type_path
+          (type_identifier))))))
+
+========================================
+enums
+========================================
+
+enum Mode { Idle, Run(float), Hit { dmg: int, who: Entity }, Named(name: string) }
+enum Ease {
+    Linear
+    @default InOut,
+}
+
+---
+
+(source_file
+  (enum_definition
+    (identifier)
+    (variant
+      (identifier))
+    (variant
+      (identifier)
+      (variant_tuple
+        (variant_tuple_field
+          (type_path
+            (type_identifier)))))
+    (variant
+      (identifier)
+      (variant_struct
+        (identifier)
+        (type_path
+          (type_identifier))
+        (identifier)
+        (type_path
+          (type_identifier))))
+    (variant
+      (identifier)
+      (variant_tuple
+        (variant_tuple_field
+          (identifier)
+          (type_path
+            (type_identifier))))))
+  (enum_definition
+    (identifier)
+    (variant
+      (identifier))
+    (attribute
+      (identifier))
+    (variant
+      (identifier))))
+
+========================================
+traits and impls with generics
+========================================
+
+trait Shape { fn area(self) -> float }
+impl<T: Ord + Eq> [T] { fn first(self) -> T? { self.get(0) } }
+impl Shape for Circle { fn area(self) -> float { 3.14 * self.r * self.r } }
+fn pick<T, U: Ord>(a: Map<string, int>, b: Foo::Bar<T>) -> (T, U) { a }
+
+---
+
+(source_file
+  (trait_definition
+    (identifier)
+    (function_definition
+      (identifier)
+      (parameters
+        (parameter
+          (identifier)))
+      (return_type
+        (type_path
+          (type_identifier)))))
+  (impl_definition
+    (generic_parameters
+      (generic_parameter
+        (type_identifier)
+        (type_identifier)
+        (type_identifier)))
+    (list_type
+      (type_path
+        (type_identifier)))
+    (function_definition
+      (identifier)
+      (parameters
+        (parameter
+          (identifier)))
+      (return_type
+        (option_type
+          (type_path
+            (type_identifier))))
+      (block
+        (expression_statement
+          (call_expression
+            (field_expression
+              (identifier)
+              (identifier))
+            (arguments
+              (argument
+                (integer))))))))
+  (impl_definition
+    (type_path
+      (type_identifier))
+    (type_path
+      (type_identifier))
+    (function_definition
+      (identifier)
+      (parameters
+        (parameter
+          (identifier)))
+      (return_type
+        (type_path
+          (type_identifier)))
+      (block
+        (expression_statement
+          (binary_expression
+            (binary_expression
+              (float)
+              (field_expression
+                (identifier)
+                (identifier)))
+            (field_expression
+              (identifier)
+              (identifier)))))))
+  (function_definition
+    (identifier)
+    (generic_parameters
+      (generic_parameter
+        (type_identifier))
+      (generic_parameter
+        (type_identifier)
+        (type_identifier)))
+    (parameters
+      (parameter
+        (identifier)
+        (type_path
+          (type_identifier)
+          (type_arguments
+            (type_path
+              (type_identifier))
+            (type_path
+              (type_identifier)))))
+      (parameter
+        (identifier)
+        (type_path
+          (type_identifier)
+          (type_identifier)
+          (type_arguments
+            (type_path
+              (type_identifier))))))
+    (return_type
+      (tuple_type
+        (type_path
+          (type_identifier))
+        (type_path
+          (type_identifier))))
+    (block
+      (expression_statement
+        (identifier)))))
+
+========================================
+behaviours, hooks, coroutines and systems
+========================================
+
+@behaviour(requires: [Transform, Pad])
+behaviour Brain requires Transform, Pad {
+    var timer: float = 0.0
+    on: bool
+    @on(run) coro run(var self) { wait(1.0) }
+    on update(var self, dt: float) { self.timer += dt }
+    @on(message) fn message(var self, m: Hit) { self.hp -= 1 }
+    fn all(self) -> bool { true }
+}
+coro fn other() { }
+coro third<T>(x: T) { }
+system tick(dt: float) { }
+validate Weapon(self) -> [Problem] { [] }
+test "adds up" { assert(1 + 2 == 3) }
+
+---
+
+(source_file
+  (attribute
+    (identifier)
+    (attribute_arguments
+      (attribute_argument
+        (identifier)
+        (list_expression
+          (identifier)
+          (identifier)))))
+  (behaviour_definition
+    (identifier)
+    (requires_clause
+      (identifier)
+      (identifier))
+    (behaviour_body
+      (field_definition
+        (identifier)
+        (type_path
+          (type_identifier))
+        (default_value
+          (float)))
+      (field_definition
+        (identifier)
+        (type_path
+          (type_identifier)))
+      (attribute
+        (identifier)
+        (attribute_arguments
+          (attribute_argument
+            (identifier))))
+      (function_definition
+        (identifier)
+        (parameters
+          (parameter
+            (identifier)))
+        (block
+          (expression_statement
+            (call_expression
+              (identifier)
+              (arguments
+                (argument
+                  (float)))))))
+      (hook_definition
+        (identifier)
+        (parameters
+          (parameter
+            (identifier))
+          (parameter
+            (identifier)
+            (type_path
+              (type_identifier))))
+        (block
+          (expression_statement
+            (assignment_expression
+              (field_expression
+                (identifier)
+                (identifier))
+              (identifier)))))
+      (attribute
+        (identifier)
+        (attribute_arguments
+          (attribute_argument
+            (identifier))))
+      (function_definition
+        (identifier)
+        (parameters
+          (parameter
+            (identifier))
+          (parameter
+            (identifier)
+            (type_path
+              (type_identifier))))
+        (block
+          (expression_statement
+            (assignment_expression
+              (field_expression
+                (identifier)
+                (identifier))
+              (integer)))))
+      (function_definition
+        (identifier)
+        (parameters
+          (parameter
+            (identifier)))
+        (return_type
+          (type_path
+            (type_identifier)))
+        (block
+          (expression_statement
+            (boolean))))))
+  (function_definition
+    (identifier)
+    (parameters)
+    (block))
+  (function_definition
+    (identifier)
+    (generic_parameters
+      (generic_parameter
+        (type_identifier)))
+    (parameters
+      (parameter
+        (identifier)
+        (type_path
+          (type_identifier))))
+    (block))
+  (system_definition
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (type_path
+          (type_identifier))))
+    (block))
+  (validate_definition
+    (identifier)
+    (identifier)
+    (return_type
+      (list_type
+        (type_path
+          (type_identifier))))
+    (block
+      (expression_statement
+        (list_expression))))
+  (test_definition
+    (string
+      (string_content))
+    (block
+      (expression_statement
+        (call_expression
+          (identifier)
+          (arguments
+            (argument
+              (binary_expression
+                (binary_expression
+                  (integer)
+                  (integer))
+                (integer)))))))))

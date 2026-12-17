@@ -1,0 +1,22 @@
+{
+  "$schema": "https://tree-sitter.github.io/tree-sitter/assets/schemas/config.schema.json",
+  "grammars": [
+    {
+      "name": "gobo",
+      "camelcase": "Gobo",
+      "title": "Gobo",
+      "scope": "source.gobo",
+      "file-types": ["gobo", "goboi"],
+      "highlights": "queries/highlights.scm",
+      "locals": "queries/locals.scm",
+      "injections": "queries/injections.scm",
+      "path": "."
+    }
+  ],
+  "metadata": {
+    "version": "0.1.0",
+    "license": "MIT",
+    "description": "Tree-sitter grammar for the Gobo scripting language",
+    "authors": [{ "name": "M4nd0r4s" }]
+  }
+}

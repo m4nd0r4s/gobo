@@ -1,0 +1,31 @@
+========================================
+line, doc and trailing comments
+========================================
+
+// plain
+/// doc
+//// four slashes is a plain comment
+fn f() { // trailing
+    a // after a value
+    // between
+    -b
+}
+
+---
+
+(source_file
+  (comment)
+  (doc_comment)
+  (doc_comment)
+  (function_definition
+    (identifier)
+    (parameters)
+    (block
+      (comment)
+      (expression_statement
+        (identifier)
+        (comment)
+        (comment))
+      (expression_statement
+        (unary_expression
+          (identifier))))))

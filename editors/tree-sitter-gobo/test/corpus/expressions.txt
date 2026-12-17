@@ -1,0 +1,622 @@
+========================================
+operators and precedence
+========================================
+
+fn f() {
+    a + b * c - d / e % g
+    a == b and c != d or not e
+    a < b
+    x ?? y ?? z
+    -x as float * 2.0
+    not a and b
+}
+
+---
+
+(source_file
+  (function_definition
+    (identifier)
+    (parameters)
+    (block
+      (expression_statement
+        (binary_expression
+          (binary_expression
+            (identifier)
+            (binary_expression
+              (identifier)
+              (identifier)))
+          (binary_expression
+            (binary_expression
+              (identifier)
+              (identifier))
+            (identifier))))
+      (expression_statement
+        (binary_expression
+          (binary_expression
+            (binary_expression
+              (identifier)
+              (identifier))
+            (binary_expression
+              (identifier)
+              (identifier)))
+          (unary_expression
+            (identifier))))
+      (expression_statement
+        (binary_expression
+          (identifier)
+          (identifier)))
+      (expression_statement
+        (binary_expression
+          (identifier)
+          (binary_expression
+            (identifier)
+            (identifier))))
+      (expression_statement
+        (binary_expression
+          (unary_expression
+            (cast_expression
+              (identifier)
+              (type_path
+                (type_identifier))))
+          (float)))
+      (expression_statement
+        (binary_expression
+          (unary_expression
+            (identifier))
+          (identifier))))))
+
+========================================
+statements end at newlines
+========================================
+
+fn f() {
+    let x = 1
+    -x
+    foo(a)
+    (1, 2)
+    [1, 2]
+    let y = a +
+        b
+    z
+}
+
+---
+
+(source_file
+  (function_definition
+    (identifier)
+    (parameters)
+    (block
+      (let_statement
+        (identifier)
+        (integer))
+      (expression_statement
+        (unary_expression
+          (identifier)))
+      (expression_statement
+        (call_expression
+          (identifier)
+          (arguments
+            (argument
+              (identifier)))))
+      (expression_statement
+        (tuple_expression
+          (integer)
+          (integer)))
+      (expression_statement
+        (list_expression
+          (integer)
+          (integer)))
+      (let_statement
+        (identifier)
+        (binary_expression
+          (identifier)
+          (identifier)))
+      (expression_statement
+        (identifier)))))
+
+========================================
+literals and numbers
+========================================
+
+fn f() {
+    1
+    1_000
+    0xFF_ff
+    1.5
+    2e3
+    1.5E-3
+    #a78bfa
+    #a78bfa80
+    true
+    false
+    ()
+    (1, 2,)
+    (a)
+}
+
+---
+
+(source_file
+  (function_definition
+    (identifier)
+    (parameters)
+    (block
+      (expression_statement
+        (integer))
+      (expression_statement
+        (integer))
+      (expression_statement
+        (integer))
+      (expression_statement
+        (float))
+      (expression_statement
+        (float))
+      (expression_statement
+        (float))
+      (expression_statement
+        (color))
+      (expression_statement
+        (color))
+      (expression_statement
+        (boolean))
+      (expression_statement
+        (boolean))
+      (expression_statement
+        (unit_expression))
+      (expression_statement
+        (tuple_expression
+          (integer)
+          (integer)))
+      (expression_statement
+        (parenthesized_expression
+          (identifier))))))
+
+========================================
+strings with interpolation and format specs
+========================================
+
+fn f() {
+    "plain"
+    "hp {hp:.0} of {max}"
+    "name {name:>8} {f("nested {x}")} \{ literal \" quote"
+    "{ a::b } {c:0.00}"
+}
+
+---
+
+(source_file
+  (function_definition
+    (identifier)
+    (parameters)
+    (block
+      (expression_statement
+        (string
+          (string_content)))
+      (expression_statement
+        (string
+          (string_content)
+          (interpolation
+            (identifier)
+            (format_spec))
+          (string_content)
+          (interpolation
+            (identifier))))
+      (expression_statement
+        (string
+          (string_content)
+          (interpolation
+            (identifier)
+            (format_spec))
+          (string_content)
+          (interpolation
+            (call_expression
+              (identifier)
+              (arguments
+                (argument
+                  (string
+                    (string_content)
+                    (interpolation
+                      (identifier)))))))
+          (string_content)
+          (escape_sequence)
+          (string_content)
+          (escape_sequence)
+          (string_content)))
+      (expression_statement
+        (string
+          (interpolation
+            (scoped_identifier
+              (identifier)
+              (identifier)))
+          (string_content)
+          (interpolation
+            (identifier)
+            (format_spec)))))))
+
+========================================
+paths, calls, fields, indexes and tuples
+========================================
+
+fn f() {
+    a::b::c(1, var x, 2,)
+    self.transform.translation.x
+    t.0.1
+    xs[0]
+    xs[1..3]
+    xs[1..=3]
+    f(x)?
+    x.map(|y| y + 1).filter(|(k, v)| k > v)
+}
+
+---
+
+(source_file
+  (function_definition
+    (identifier)
+    (parameters)
+    (block
+      (expression_statement
+        (call_expression
+          (scoped_identifier
+            (scoped_identifier
+              (identifier)
+              (identifier))
+            (identifier))
+          (arguments
+            (argument
+              (integer))
+            (argument
+              (identifier))
+            (argument
+              (integer)))))
+      (expression_statement
+        (field_expression
+          (field_expression
+            (field_expression
+              (identifier)
+              (identifier))
+            (identifier))
+          (identifier)))
+      (expression_statement
+        (field_expression
+          (field_expression
+            (identifier)
+            (field_index))
+          (field_index)))
+      (expression_statement
+        (index_expression
+          (identifier)
+          (integer)))
+      (expression_statement
+        (index_expression
+          (identifier)
+          (range_expression
+            (integer)
+            (integer))))
+      (expression_statement
+        (index_expression
+          (identifier)
+          (range_expression
+            (integer)
+            (integer))))
+      (expression_statement
+        (try_expression
+          (call_expression
+            (identifier)
+            (arguments
+              (argument
+                (identifier))))))
+      (expression_statement
+        (call_expression
+          (field_expression
+            (call_expression
+              (field_expression
+                (identifier)
+                (identifier))
+              (arguments
+                (argument
+                  (closure_expression
+                    (closure_parameter
+                      (identifier))
+                    (binary_expression
+                      (identifier)
+                      (integer))))))
+            (identifier))
+          (arguments
+            (argument
+              (closure_expression
+                (closure_parameter
+                  (tuple_pattern
+                    (identifier)
+                    (identifier)))
+                (binary_expression
+                  (identifier)
+                  (identifier))))))))))
+
+========================================
+struct literals, maps and lists
+========================================
+
+fn f() {
+    let p = P { x: 1.0, y: 2.0 }
+    let q = P { x: 1.0, ..p }
+    let m = { "a": 1, Mode::Fast: 2, -1: "x", }
+    let l = [1, 2, 3,]
+    let e = Empty { }
+    if a < B { 1 }
+    if a == Mode::Fast { 2 }
+    for x in Foo::all() { x }
+}
+
+---
+
+(source_file
+  (function_definition
+    (identifier)
+    (parameters)
+    (block
+      (let_statement
+        (identifier)
+        (struct_literal
+          (identifier)
+          (field_initializer
+            (identifier)
+            (float))
+          (field_initializer
+            (identifier)
+            (float))))
+      (let_statement
+        (identifier)
+        (struct_literal
+          (identifier)
+          (field_initializer
+            (identifier)
+            (float))
+          (field_initializer
+            (identifier))))
+      (let_statement
+        (identifier)
+        (map_expression
+          (map_entry
+            (string
+              (string_content))
+            (integer))
+          (map_entry
+            (scoped_identifier
+              (identifier)
+              (identifier))
+            (integer))
+          (map_entry
+            (unary_expression
+              (integer))
+            (string
+              (string_content)))))
+      (let_statement
+        (identifier)
+        (list_expression
+          (integer)
+          (integer)
+          (integer)))
+      (let_statement
+        (identifier)
+        (struct_literal
+          (identifier)))
+      (expression_statement
+        (if_expression
+          (binary_expression
+            (identifier)
+            (identifier))
+          (block
+            (expression_statement
+              (integer)))))
+      (expression_statement
+        (if_expression
+          (binary_expression
+            (identifier)
+            (scoped_identifier
+              (identifier)
+              (identifier)))
+          (block
+            (expression_statement
+              (integer)))))
+      (expression_statement
+        (for_expression
+          (loop_variable
+            (identifier))
+          (call_expression
+            (scoped_identifier
+              (identifier)
+              (identifier))
+            (arguments))
+          (block
+            (expression_statement
+              (identifier))))))))
+
+========================================
+closures
+========================================
+
+fn f() {
+    let a = || 1
+    let b = |x| x + 1
+    let c = |x, y: int| -> int { x + y }
+    let d = |(k, v)| k
+}
+
+---
+
+(source_file
+  (function_definition
+    (identifier)
+    (parameters)
+    (block
+      (let_statement
+        (identifier)
+        (closure_expression
+          (integer)))
+      (let_statement
+        (identifier)
+        (closure_expression
+          (closure_parameter
+            (identifier))
+          (binary_expression
+            (identifier)
+            (integer))))
+      (let_statement
+        (identifier)
+        (closure_expression
+          (closure_parameter
+            (identifier))
+          (closure_parameter
+            (identifier)
+            (type_path
+              (type_identifier)))
+          (return_type
+            (type_path
+              (type_identifier)))
+          (block
+            (expression_statement
+              (binary_expression
+                (identifier)
+                (identifier))))))
+      (let_statement
+        (identifier)
+        (closure_expression
+          (closure_parameter
+            (tuple_pattern
+              (identifier)
+              (identifier)))
+          (identifier))))))
+
+========================================
+ecs queries and typed access
+========================================
+
+fn f() {
+    for (var t, e) in query<mut Transform, Entity, Option<Tag>>(with: Tag, without: (Dead, Frozen)) { t.x += 1 }
+    for p in query<Pos> { p }
+    let r = res<mut Score>()
+    let h = e.get<mut Health>()
+    let g = e.has<Health>()
+    e.remove<Health>()
+    removed<Tag>()
+    has_res<R>()
+    remove_res<R>()
+    despawn_all<Tag>()
+    let query = 1
+    let ok = query < 3
+}
+
+---
+
+(source_file
+  (function_definition
+    (identifier)
+    (parameters)
+    (block
+      (expression_statement
+        (for_expression
+          (loop_variable
+            (identifier))
+          (loop_variable
+            (identifier))
+          (query_expression
+            (query_keyword)
+            (query_item
+              (type_path
+                (type_identifier)))
+            (query_item
+              (type_path
+                (type_identifier)))
+            (query_item
+              (type_path
+                (type_identifier)
+                (type_arguments
+                  (type_path
+                    (type_identifier)))))
+            (query_filter
+              (identifier)
+              (type_path
+                (type_identifier)))
+            (query_filter
+              (identifier)
+              (tuple_type
+                (type_path
+                  (type_identifier))
+                (type_path
+                  (type_identifier)))))
+          (block
+            (expression_statement
+              (assignment_expression
+                (field_expression
+                  (identifier)
+                  (identifier))
+                (integer))))))
+      (expression_statement
+        (for_expression
+          (loop_variable
+            (identifier))
+          (query_expression
+            (query_keyword)
+            (query_item
+              (type_path
+                (type_identifier))))
+          (block
+            (expression_statement
+              (identifier)))))
+      (let_statement
+        (identifier)
+        (access_expression
+          (access_keyword)
+          (type_path
+            (type_identifier))))
+      (let_statement
+        (identifier)
+        (generic_access_expression
+          (identifier)
+          (access_keyword)
+          (type_path
+            (type_identifier))))
+      (let_statement
+        (identifier)
+        (generic_access_expression
+          (identifier)
+          (access_keyword)
+          (type_path
+            (type_identifier))))
+      (expression_statement
+        (generic_access_expression
+          (identifier)
+          (access_keyword)
+          (type_path
+            (type_identifier))))
+      (expression_statement
+        (query_expression
+          (query_keyword)
+          (query_item
+            (type_path
+              (type_identifier)))))
+      (expression_statement
+        (access_expression
+          (access_keyword)
+          (type_path
+            (type_identifier))))
+      (expression_statement
+        (access_expression
+          (access_keyword)
+          (type_path
+            (type_identifier))))
+      (expression_statement
+        (access_expression
+          (access_keyword)
+          (type_path
+            (type_identifier))))
+      (let_statement
+        (identifier)
+        (integer))
+      (let_statement
+        (identifier)
+        (binary_expression
+          (identifier)
+          (integer))))))

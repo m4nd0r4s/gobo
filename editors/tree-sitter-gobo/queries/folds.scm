@@ -1,0 +1,16 @@
+[
+  (block)
+  (field_block)
+  (behaviour_body)
+  (enum_definition)
+  (trait_definition)
+  (impl_definition)
+  (match_expression)
+  (map_expression)
+  (struct_literal)
+  (use_list)
+  (arguments)
+  (parameters)
+  (list_expression)
+  (string)
+] @fold

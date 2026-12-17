@@ -1,0 +1,466 @@
+========================================
+if, else if, else, if let
+========================================
+
+fn f() {
+    if a { 1 } else if b { 2 } else { 3 }
+    if let Some(x) = opt { x }
+    while let Some(v) = it.next() { v }
+    while a < b { a += 1 }
+    loop { break }
+}
+
+---
+
+(source_file
+  (function_definition
+    (identifier)
+    (parameters)
+    (block
+      (expression_statement
+        (if_expression
+          (identifier)
+          (block
+            (expression_statement
+              (integer)))
+          (else_clause
+            (if_expression
+              (identifier)
+              (block
+                (expression_statement
+                  (integer)))
+              (else_clause
+                (block
+                  (expression_statement
+                    (integer))))))))
+      (expression_statement
+        (if_expression
+          (let_condition
+            (variant_pattern
+              (identifier)
+              (identifier))
+            (identifier))
+          (block
+            (expression_statement
+              (identifier)))))
+      (expression_statement
+        (while_expression
+          (let_condition
+            (variant_pattern
+              (identifier)
+              (identifier))
+            (call_expression
+              (field_expression
+                (identifier)
+                (identifier))
+              (arguments)))
+          (block
+            (expression_statement
+              (identifier)))))
+      (expression_statement
+        (while_expression
+          (binary_expression
+            (identifier)
+            (identifier))
+          (block
+            (expression_statement
+              (assignment_expression
+                (identifier)
+                (integer))))))
+      (expression_statement
+        (loop_expression
+          (block
+            (expression_statement
+              (break_expression))))))))
+
+========================================
+for loops and ranges
+========================================
+
+fn f() {
+    for i in 0..n { sum += i }
+    for i in 0..=n { }
+    for var x in xs { x }
+    for (k, v) in map { k }
+    for (var hp, e) in query<mut Health, Entity> { hp -= 1 }
+    let r = (0..4).len()
+}
+
+---
+
+(source_file
+  (function_definition
+    (identifier)
+    (parameters)
+    (block
+      (expression_statement
+        (for_expression
+          (loop_variable
+            (identifier))
+          (range_expression
+            (integer)
+            (identifier))
+          (block
+            (expression_statement
+              (assignment_expression
+                (identifier)
+                (identifier))))))
+      (expression_statement
+        (for_expression
+          (loop_variable
+            (identifier))
+          (range_expression
+            (integer)
+            (identifier))
+          (block)))
+      (expression_statement
+        (for_expression
+          (loop_variable
+            (identifier))
+          (identifier)
+          (block
+            (expression_statement
+              (identifier)))))
+      (expression_statement
+        (for_expression
+          (loop_variable
+            (identifier))
+          (loop_variable
+            (identifier))
+          (identifier)
+          (block
+            (expression_statement
+              (identifier)))))
+      (expression_statement
+        (for_expression
+          (loop_variable
+            (identifier))
+          (loop_variable
+            (identifier))
+          (query_expression
+            (query_keyword)
+            (query_item
+              (type_path
+                (type_identifier)))
+            (query_item
+              (type_path
+                (type_identifier))))
+          (block
+            (expression_statement
+              (assignment_expression
+                (identifier)
+                (integer))))))
+      (let_statement
+        (identifier)
+        (call_expression
+          (field_expression
+            (parenthesized_expression
+              (range_expression
+                (integer)
+                (integer)))
+            (identifier))
+          (arguments))))))
+
+========================================
+match with every pattern kind
+========================================
+
+fn f() {
+    match x {
+        0 => "zero",
+        1..=9 => "small",
+        -1 => "neg"
+        "s" => 1
+        true => 2
+        Mode::Idle | Mode::Run(_) => 3
+        Mode::Hit { dmg, .. } if dmg > 3 => 4
+        Hit { dmg: d, who } => 5
+        (a, b) => a
+        Some(inner) => inner
+        _ => return
+    }
+}
+
+---
+
+(source_file
+  (function_definition
+    (identifier)
+    (parameters)
+    (block
+      (expression_statement
+        (match_expression
+          (identifier)
+          (match_arm
+            (literal_pattern
+              (integer))
+            (string
+              (string_content)))
+          (match_arm
+            (range_pattern
+              (literal_pattern
+                (integer))
+              (integer))
+            (string
+              (string_content)))
+          (match_arm
+            (literal_pattern
+              (integer))
+            (string
+              (string_content)))
+          (match_arm
+            (literal_pattern
+              (string
+                (string_content)))
+            (integer))
+          (match_arm
+            (literal_pattern
+              (boolean))
+            (integer))
+          (match_arm
+            (or_pattern
+              (scoped_identifier
+                (identifier)
+                (identifier))
+              (variant_pattern
+                (scoped_identifier
+                  (identifier)
+                  (identifier))
+                (identifier)))
+            (integer))
+          (match_arm
+            (struct_pattern
+              (scoped_identifier
+                (identifier)
+                (identifier))
+              (field_pattern
+                (identifier)))
+            (match_guard
+              (binary_expression
+                (identifier)
+                (integer)))
+            (integer))
+          (match_arm
+            (struct_pattern
+              (identifier)
+              (field_pattern
+                (identifier)
+                (identifier))
+              (field_pattern
+                (identifier)))
+            (integer))
+          (match_arm
+            (tuple_pattern
+              (identifier)
+              (identifier))
+            (identifier))
+          (match_arm
+            (variant_pattern
+              (identifier)
+              (identifier))
+            (identifier))
+          (match_arm
+            (identifier)
+            (return_expression)))))))
+
+========================================
+let with patterns, else and return
+========================================
+
+fn f() -> int {
+    let (a, b) = pair
+    let Some(z) = opt else { return }
+    let n: int = 5
+    var m = 1
+    let y = if a { 1 } else { 2 }
+    return a + b
+    return
+}
+
+---
+
+(source_file
+  (function_definition
+    (identifier)
+    (parameters)
+    (return_type
+      (type_path
+        (type_identifier)))
+    (block
+      (let_statement
+        (tuple_pattern
+          (identifier)
+          (identifier))
+        (identifier))
+      (let_statement
+        (variant_pattern
+          (identifier)
+          (identifier))
+        (identifier)
+        (block
+          (expression_statement
+            (return_expression))))
+      (let_statement
+        (identifier)
+        (type_path
+          (type_identifier))
+        (integer))
+      (let_statement
+        (identifier)
+        (integer))
+      (let_statement
+        (identifier)
+        (if_expression
+          (identifier)
+          (block
+            (expression_statement
+              (integer)))
+          (else_clause
+            (block
+              (expression_statement
+                (integer))))))
+      (expression_statement
+        (return_expression
+          (binary_expression
+            (identifier)
+            (identifier))))
+      (expression_statement
+        (return_expression)))))
+
+========================================
+assignments
+========================================
+
+fn f() {
+    a = 1
+    a += 1
+    a -= 1
+    a *= 2
+    a /= 2
+    cfg.x ?= 3
+    a.b[0] = 4
+}
+
+---
+
+(source_file
+  (function_definition
+    (identifier)
+    (parameters)
+    (block
+      (expression_statement
+        (assignment_expression
+          (identifier)
+          (integer)))
+      (expression_statement
+        (assignment_expression
+          (identifier)
+          (integer)))
+      (expression_statement
+        (assignment_expression
+          (identifier)
+          (integer)))
+      (expression_statement
+        (assignment_expression
+          (identifier)
+          (integer)))
+      (expression_statement
+        (assignment_expression
+          (identifier)
+          (integer)))
+      (expression_statement
+        (assignment_expression
+          (field_expression
+            (identifier)
+            (identifier))
+          (integer)))
+      (expression_statement
+        (assignment_expression
+          (index_expression
+            (field_expression
+              (identifier)
+              (identifier))
+            (integer))
+          (integer))))))
+
+========================================
+race, all and wait_until
+========================================
+
+@on(run) coro run(var self) {
+    race {
+        wait_until { self.hp <= 20.0 }
+        loop { wait(1.0) }
+    }
+    all { a() b() }
+    wait_until(|| ready())
+    let all = 1
+    all.len()
+}
+
+---
+
+(source_file
+  (attribute
+    (identifier)
+    (attribute_arguments
+      (attribute_argument
+        (identifier))))
+  (function_definition
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)))
+    (block
+      (expression_statement
+        (concurrent_expression
+          (concurrent_keyword)
+          (block
+            (expression_statement
+              (wait_until_expression
+                (block
+                  (expression_statement
+                    (binary_expression
+                      (field_expression
+                        (identifier)
+                        (identifier))
+                      (float))))))
+            (expression_statement
+              (loop_expression
+                (block
+                  (expression_statement
+                    (call_expression
+                      (identifier)
+                      (arguments
+                        (argument
+                          (float)))))))))))
+      (expression_statement
+        (concurrent_expression
+          (concurrent_keyword)
+          (block
+            (expression_statement
+              (call_expression
+                (identifier)
+                (arguments)))
+            (expression_statement
+              (call_expression
+                (identifier)
+                (arguments))))))
+      (expression_statement
+        (call_expression
+          (identifier)
+          (arguments
+            (argument
+              (closure_expression
+                (call_expression
+                  (identifier)
+                  (arguments)))))))
+      (let_statement
+        (identifier)
+        (integer))
+      (expression_statement
+        (call_expression
+          (field_expression
+            (identifier)
+            (identifier))
+          (arguments))))))

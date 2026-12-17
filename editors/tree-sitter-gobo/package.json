@@ -1,0 +1,21 @@
+{
+  "name": "tree-sitter-gobo",
+  "version": "0.1.0",
+  "description": "Tree-sitter grammar for the Gobo scripting language",
+  "license": "MIT",
+  "main": "bindings/node",
+  "keywords": ["parser", "tree-sitter", "gobo"],
+  "files": ["grammar.js", "tree-sitter.json", "src/**", "queries/**"],
+  "tree-sitter": [
+    {
+      "scope": "source.gobo",
+      "file-types": ["gobo", "goboi"],
+      "highlights": "queries/highlights.scm",
+      "injections": "queries/injections.scm",
+      "locals": "queries/locals.scm"
+    }
+  ],
+  "devDependencies": {
+    "tree-sitter-cli": "^0.27.0"
+  }
+}
