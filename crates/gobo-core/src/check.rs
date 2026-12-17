@@ -1500,11 +1500,47 @@ impl Checker<'_> {
 
     // ---- declarations: defaults, attributes, validators -----------------------------------
 
+    /// A default can be the literal of a struct that is declared later, or in another file (`var shown: Pose = Pose {}`), and a literal
+    /// needs the defaults of its struct. So the defaults are first worked out quietly, a few rounds, until no more of them turn up;
+    /// `build_decls` then checks them for real with every struct's defaults known, whatever the order of the declarations.
+    fn quiet_defaults(&mut self, decls: &[&ast::StructDecl], ids: &[Option<u32>]) {
+        let (was, quiet) = (self.tracing, self.diags.len());
+        self.tracing = false;
+        let mut known = 0;
+        for _ in 0..4 {
+            for (s, id) in decls.iter().zip(ids) {
+                let Some(sid) = *id else { continue };
+                let mut by_index: Vec<Option<HExpr>> = vec![None; self.structs[sid as usize].fields.len()];
+                for f in &s.fields {
+                    let Some(default) = f.default.as_ref() else { continue };
+                    let Some((at, ty)) = self.structs[sid as usize].fields.iter().enumerate().find(|(_, i)| i.name == f.name.name).map(|(at, i)| (at, i.ty)) else { continue };
+                    self.locals.clear();
+                    self.chains.clear();
+                    self.scope.clear();
+                    let h = self.expr(default, Some(ty));
+                    let h = self.coerce(h, ty, "default value");
+                    if h.ty != Ty::Error {
+                        by_index[at] = Some(h);
+                    }
+                }
+                self.defaults[sid as usize] = by_index;
+            }
+            let now = self.defaults.iter().flatten().filter(|d| d.is_some()).count();
+            if now == known {
+                break;
+            }
+            known = now;
+        }
+        self.diags.truncate(quiet);
+        self.tracing = was;
+    }
+
     /// Type-check the default of every field and the attributes of every field, and record the
     /// result in [`Hir::decls`] (the type table is built from it).
     fn build_decls(&mut self, decls: &[&ast::StructDecl], ids: &[Option<u32>]) {
         self.defaults = vec![Vec::new(); self.structs.len()];
         let was = self.tracing;
+        self.quiet_defaults(decls, ids);
         for (s, id) in decls.iter().zip(ids) {
             let Some(sid) = *id else { continue };
             self.tracing =

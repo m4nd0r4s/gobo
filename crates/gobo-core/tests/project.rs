@@ -324,3 +324,16 @@ fn a_required_component_of_another_file_is_a_field_by_its_own_name() {
         panic!("{}", e.render());
     }
 }
+
+#[test]
+fn a_default_can_be_the_literal_of_a_struct_in_a_later_file() {
+    // `Holder` is declared before `Pt`, and in another file: its default `Pt {}` needs the defaults of `Pt`
+    let files = [
+        (
+            "a",
+            "use z::Pt\nstruct Holder { p: Pt = Pt {}, n: int = 1 }\nfn sum() -> int { let h = Holder {}\n h.p.x + h.p.y + h.n }",
+        ),
+        ("z", "struct Pt { x: int = 3, y: int = 4 }"),
+    ];
+    assert_eq!(run_int(&files, "a::sum"), 8);
+}
