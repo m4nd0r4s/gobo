@@ -68,6 +68,23 @@ impl UiApi {
             .is_none_or(|w| w.ui_drawn())
     }
 
+    /// Does the player want the readable font everywhere ("Readable font always" in the settings)? Holding Shift over text shows it in the clear font either way.
+    pub fn readable_always(ctx: &mut HostCtx) -> bool {
+        ctx.world().get_resource::<crate::Readable>().is_some_and(|r| r.always)
+    }
+
+    /// Asks for the readable font everywhere (the setting); text the world wrote (`diegetic`) is never changed. The script keeps the choice in `save::set_bool("prefs.readable_always", ..)`.
+    pub fn set_readable_always(ctx: &mut HostCtx, on: bool) {
+        if let Some(mut r) = ctx.world().get_resource_mut::<crate::Readable>() {
+            r.always = on;
+        }
+    }
+
+    /// Is some UI text showing in the readable font right now (always on, or Shift held over a text)?
+    pub fn readable_now(ctx: &mut HostCtx) -> bool {
+        ctx.world().get_resource::<crate::Readable>().is_some_and(|r| r.showing())
+    }
+
     /// How many shader pipelines the renderer is still compiling. A loading screen stays until this is zero, or the things it hides appear one by one.
     pub fn compiling(ctx: &mut HostCtx) -> i64 {
         ctx.world()
@@ -119,13 +136,31 @@ impl UiApi {
         let slot = Entity::from_bits(bits as u64);
         ctx.world()
             .resource_scope(|world, mut ui: Mut<GoboUi>| {
-                if let Ok(mut em) = world.get_entity_mut(slot) {
-                    em.despawn_related::<Children>();
-                } else {
+                if world.get_entity(slot).is_err() {
+                    ui.fills.remove(&slot);
                     return Err("ui::fill: the slot is gone".to_string());
                 }
                 let scene = ui.builder.scene(h, "ui");
-                spawn::spawn_source(world, &mut ui, Source::Built(Box::new(scene)), Some(slot))
+                // the same tree as last time, still in place: keep it
+                if let Some((last, root)) = ui.fills.get(&slot)
+                    && *last == scene
+                    && world
+                        .get::<ChildOf>(*root)
+                        .is_some_and(|p| p.parent() == slot)
+                {
+                    return Ok(*root);
+                }
+                if let Ok(mut em) = world.get_entity_mut(slot) {
+                    em.despawn_related::<Children>();
+                }
+                let root = spawn::spawn_source(
+                    world,
+                    &mut ui,
+                    Source::Built(Box::new(scene.clone())),
+                    Some(slot),
+                )?;
+                ui.fills.insert(slot, (scene, root));
+                Ok(root)
             })
             .map(entity_value)
     }

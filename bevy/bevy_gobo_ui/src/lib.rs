@@ -61,11 +61,13 @@ mod api;
 mod shaders;
 pub use shaders::ShaderWork;
 mod iface;
+mod readable;
 mod spawn;
 mod widgets;
 
 pub use iface::{interface_for, nodes_enum};
 pub use spawn::check_methods;
+pub use readable::{CardLine, CardRects, CardSpec, Diegetic, Readable, ReadableSet, TextRun};
 pub use widgets::{PartKind, UiBinding, UiDisabled, UiFocus, UiPart};
 
 type Stamp = Option<SystemTime>;
@@ -108,6 +110,8 @@ pub struct GoboUi {
     sheets: Vec<String>,
     sheet_cache: HashMap<String, (Stamp, Result<Arc<StyleSheet>, String>)>,
     builder: Builder,
+    /// What `ui::fill` last built in each slot: the same tree again is left alone, so its widgets keep their state (hover, a readable font) from frame to frame.
+    fills: HashMap<Entity, (Scene, Entity)>,
     docs: Vec<Doc>,
     interface_path: Option<PathBuf>,
     next_watch: f64,
@@ -127,6 +131,7 @@ impl GoboUi {
             sheets,
             sheet_cache: HashMap::new(),
             builder: Builder::new(),
+            fills: HashMap::new(),
             docs: Vec::new(),
             interface_path: None,
             next_watch: 0.0,
@@ -205,6 +210,7 @@ pub struct GoboUiPlugin {
     root: PathBuf,
     sheets: Vec<String>,
     interface: Option<PathBuf>,
+    readable_font: Option<String>,
 }
 
 impl GoboUiPlugin {
@@ -214,7 +220,15 @@ impl GoboUiPlugin {
             root: root.into(),
             sheets: Vec::new(),
             interface: None,
+            readable_font: None,
         }
+    }
+
+    /// The clear font (a TTF under the asset root) that text shows in while Shift is held over it, or
+    /// always when the player asked: see the `readable` module. Without it the swap does nothing.
+    pub fn readable_font(mut self, path: impl Into<String>) -> GoboUiPlugin {
+        self.readable_font = Some(path.into());
+        self
     }
 
     /// A style sheet (a path under the asset root) every document gets, in the order given; a document
@@ -272,6 +286,10 @@ impl Plugin for GoboUiPlugin {
         app.init_resource::<widgets::UiFocus>();
         app.insert_resource(ui);
         app.add_plugins(shaders::plugin);
+        app.add_plugins(readable::plugin);
+        if let Some(p) = &self.readable_font {
+            app.insert_resource(readable::ReadableFontFile(self.root.join(p)));
+        }
         // clicks and drags are read before the scripts run, so a method they call is in the same frame's stage
         app.add_systems(
             Update,

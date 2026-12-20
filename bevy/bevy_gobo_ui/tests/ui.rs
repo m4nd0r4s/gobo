@@ -455,3 +455,75 @@ fn a_script_fills_a_slot_of_an_authored_ui() {
     assert_eq!(kids.len(), 1);
     assert_eq!(app.world().get::<Text>(kids[0]).unwrap().0, "hi");
 }
+
+#[test]
+fn filling_a_slot_with_the_same_tree_keeps_its_widgets() {
+    let d = fixture("slot-same", HUD_UI);
+    let mut app = app_in(&d);
+    cmd(&mut app, 1);
+    let slot = widget(&app, "slot");
+    cmd(&mut app, 3);
+    let first: Vec<Entity> = app.world().get::<Children>(slot).unwrap().iter().collect();
+    cmd(&mut app, 3);
+    let again: Vec<Entity> = app.world().get::<Children>(slot).unwrap().iter().collect();
+    assert_eq!(first, again, "the same tree must not be spawned again");
+}
+
+#[test]
+fn the_readable_font_replaces_ui_text_but_never_the_worlds_own_writing() {
+    let d = fixture("readable", HUD_UI);
+    let mut app = app_in(&d);
+    let font: Handle<Font> = Handle::default();
+    let plain = app
+        .world_mut()
+        .spawn((Text::new("menu"), TextFont::from_font_size(18.0)))
+        .id();
+    let opted_out = app
+        .world_mut()
+        .spawn((
+            Text::new("sign"),
+            TextFont::from_font_size(18.0),
+            UiWidget {
+                readable_on_shift: false,
+                ..default()
+            },
+        ))
+        .id();
+    let page = app.world_mut().spawn(Node::default()).insert(Diegetic).id();
+    let written = app
+        .world_mut()
+        .spawn((Text::new("letter"), TextFont::from_font_size(18.0), ChildOf(page)))
+        .id();
+    let flagged = app
+        .world_mut()
+        .spawn((
+            Text::new("note"),
+            TextFont::from_font_size(18.0),
+            UiWidget {
+                diegetic: true,
+                ..default()
+            },
+        ))
+        .id();
+    {
+        let mut r = app.world_mut().resource_mut::<Readable>();
+        r.font = Some(font);
+        r.always = true;
+    }
+    app.update();
+    let size = |app: &App, e: Entity| app.world().get::<TextFont>(e).unwrap().font_size.clone();
+    let swapped = |app: &App, e: Entity| {
+        app.world().get::<TextFont>(e).unwrap().font_smoothing == bevy::text::FontSmoothing::None
+    };
+    assert!(swapped(&app, plain), "UI text is swapped by default");
+    assert_eq!(size(&app, plain), bevy::text::FontSize::Px(25.0), "and snapped to the pixel grid");
+    for e in [opted_out, written, flagged] {
+        assert!(!swapped(&app, e), "{e:?} must keep its own font");
+        assert_eq!(size(&app, e), bevy::text::FontSize::Px(18.0));
+    }
+    // turned off again, the swapped text goes back
+    app.world_mut().resource_mut::<Readable>().always = false;
+    app.update();
+    assert!(!swapped(&app, plain));
+    assert_eq!(size(&app, plain), bevy::text::FontSize::Px(18.0));
+}

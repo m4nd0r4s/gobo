@@ -146,6 +146,23 @@ app.add_plugins((
 `GoboUiPlugin` goes before `GoboScriptsPlugin` (the ids are in the interface the scripts compile against). `bevy_gobo_ui::GoboUi` is the
 resource (`roots()`, `node(root, id)`, `path_of(root)`, counters `spawns` and `reloads`); `spawn_document(world, path)` spawns from Rust.
 
+## Readable text
+
+Pixel fonts are hard to read in a dense panel. The UI layer has one standard for it, so a game does not work around it screen by screen.
+
+- Every UI text may be shown in a clear font: **hold Shift over it** (the whole panel it sits on changes while the pointer is on it; a keyboard
+  focus counts as hover), or turn on `ui::set_readable_always(true)` (`ui::readable_always()` and `ui::readable_now()` read it) for a settings toggle.
+- The game gives the font: `GoboUiPlugin::new(..).readable_font("fonts/Clear.ttf")`. Without it nothing changes. The letters are snapped to the font's pixel grid
+  (`Readable.grid`, 25 px for VT323) with smoothing off, so a pixel font stays crisp; the originals come back when the pointer leaves.
+- A text that sits on the bare world gets a dark plate while it is readable, so it reads on any ground.
+- **Opt out for the world's own writing** (a letter, a sign, a page, a seal): `UiWidget { diegetic: true }` (`diegetic: true` in a `.ui.ron` or in a style
+  class; children inherit it) or the `Diegetic` marker component. `readable_on_shift: false` opts out of the swap only. Both default to
+  the swap on, `diegetic` off. Writing that is not a `Text` node (a sheet or a texture, a 3D label) is never touched.
+- For text drawn into a low-resolution image or sheet, which cannot change its font in place, a game draws the same words as UI above it:
+  `Readable::runs(key, z, [TextRun])` (text at a point) and `Readable::card(key, CardSpec)` (a paper card with rows; `card_rects` gives the
+  boxes back for hit-testing). Ask `wants()`/`reading_over(rect)` to know when.
+- `ui::fill` leaves a slot alone when the tree is the same as last time, so a panel a script rebuilds every frame keeps its widgets (and the swap).
+
 ## What is not there yet
 
 Typed `Button`/`Slider` node refs, a visual editor (U2), validating `on_click` names and the ids of `.ui.ron` files in the language server (the runtime
