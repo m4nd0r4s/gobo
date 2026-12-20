@@ -1,6 +1,6 @@
 //! The readable font: a standard of the UI layer, so that any screen has it for free.
 //!
-//! **The rule.** Hold Shift over some UI text and it shows in a clear font (the `readable_font` of the
+//! **The rule.** Hold Shift (or the key of the action `readable` of the game's input map) over some UI text and it shows in a clear font (the `readable_font` of the
 //! plugin) instead of the game's own; let go and it goes back. The player can also ask for it always
 //! (`Readable::always`, `ui::set_readable_always`). What is swapped is the text under the pointer and the
 //! rest of its *group*: the nearest panel (a node with a background) above it, or else its parent, so a
@@ -245,11 +245,16 @@ impl Readable {
 
 fn read_input(
     keys: Option<Res<ButtonInput<KeyCode>>>,
+    actions: Option<Res<bevy_gobo::GoboInput>>,
     windows: Query<&Window, With<PrimaryWindow>>,
     targets: Query<&ComputedUiRenderTargetInfo>,
     mut r: ResMut<Readable>,
 ) {
-    r.shift = keys.is_some_and(|k| k.pressed(KeyCode::ShiftLeft) || k.pressed(KeyCode::ShiftRight));
+    // the game's action map may name the key (an action called `readable`, outside any context); without it, Shift
+    r.shift = match actions.as_deref().and_then(|a| a.state("readable")) {
+        Some(state) => state.pressed,
+        None => keys.is_some_and(|k| k.pressed(KeyCode::ShiftLeft) || k.pressed(KeyCode::ShiftRight)),
+    };
     let window = windows.single().ok();
     let (factor, screen) = match targets.iter().find(|t| t.physical_size().x > 0) {
         Some(t) => (t.scale_factor(), t.logical_size()),

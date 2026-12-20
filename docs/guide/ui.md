@@ -150,7 +150,7 @@ resource (`roots()`, `node(root, id)`, `path_of(root)`, counters `spawns` and `r
 
 Pixel fonts are hard to read in a dense panel. The UI layer has one standard for it, so a game does not work around it screen by screen.
 
-- Every UI text may be shown in a clear font: **hold Shift over it** (the whole panel it sits on changes while the pointer is on it; a keyboard
+- Every UI text may be shown in a clear font: **hold Shift over it** (or the key of an input action named `readable`, when the game's input map has one, so a player can rebind it; the whole panel it sits on changes while the pointer is on it; a keyboard
   focus counts as hover), or turn on `ui::set_readable_always(true)` (`ui::readable_always()` and `ui::readable_now()` read it) for a settings toggle.
 - The game gives the font: `GoboUiPlugin::new(..).readable_font("fonts/Clear.ttf")`. Without it nothing changes. The letters are snapped to the font's pixel grid
   (`Readable.grid`, 25 px for VT323) with smoothing off, so a pixel font stays crisp; the originals come back when the pointer leaves.
