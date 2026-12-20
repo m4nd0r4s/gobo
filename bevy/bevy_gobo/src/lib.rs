@@ -28,7 +28,7 @@ mod scripts;
 mod state;
 pub mod testing;
 
-pub use audio::{Bus, GoboAudio, MusicTrack, Played, SfxSound};
+pub use audio::{Bus, GoboAudio, LoopSound, MusicTrack, Played, SfxSound};
 pub use camera::{CameraRig, main_camera, screen_to_world, world_to_screen};
 pub use codec::*;
 pub use debug::{GoboDebugPlugin, GoboDebugServer};

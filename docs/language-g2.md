@@ -25,7 +25,7 @@ when any file of the chain changes (polled every half second). Deviation from th
 `Data<Waves>`"): there are no host functions generic over a type yet (bead `gobo-lb8`), so there is no `data::get<Waves>(d)`; the
 resource is the typed value and `res<Waves>()` reads it. `asset::load` / `asset::ready` per path.
 
-**`audio`** (Bevy's audio): `play(sound, volume, pitch)`, `play_music(track, fade)` with a crossfade, `stop_music`, buses Master / Sfx /
+**`audio`** (Bevy's audio): `play(sound, volume, pitch)`, `play_music(track, fade)` with a crossfade, `stop_music`, `play_loop(sound, volume, pitch)` (gives an id) with `set_loop` / `stop_loop` / `is_looping`, buses Master / Sfx /
 Music with `set_volume`, `volume`, `set_muted`, `is_muted`. `GoboAudio` records what was asked for, which is how a headless test
 hears a game with no audio device. **`camera`:** `shake(strength, duration)` (the same maths Volley had in Rust, as an offset removed at
 the start of the next frame, so the camera returns exactly), `follow(entity, smoothing)`, `stop_follow`, `screen_to_world`,

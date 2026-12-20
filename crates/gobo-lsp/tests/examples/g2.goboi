@@ -73,6 +73,14 @@ fn play(sound: Asset<Audio>, volume: float, pitch: float)
 fn play_music(track: Asset<Audio>, fade: float)
 /// Fade the music out over `fade` seconds.
 fn stop_music(fade: float)
+/// Start a sound effect that loops on the `Sfx` bus until `stop_loop` (a fire, a hum, a machine). Gives its id, which `set_loop` and `stop_loop` take; 0 when the value is not a sound asset.
+fn play_loop(sound: Asset<Audio>, volume: float, pitch: float) -> int
+/// Change the volume and the pitch of a looping effect (the id from `play_loop`). An id that has ended does nothing.
+fn set_loop(id: int, volume: float, pitch: float)
+/// Fade a looping effect out over `fade` seconds and end it.
+fn stop_loop(id: int, fade: float)
+/// Is the looping effect with this id still going?
+fn is_looping(id: int) -> bool
 /// Set the volume of a bus, 0 to 1 (up to 2). Saved with the preferences when the game uses `save`.
 fn set_volume(bus: Bus, volume: float)
 /// The volume of a bus.

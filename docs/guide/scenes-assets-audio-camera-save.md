@@ -89,6 +89,9 @@ exists).
 audio::play(asset::audio("audio/shoot.wav"), 0.5, 1.2)     // once, on the sfx bus; volume, pitch
 audio::play_music(asset::audio("audio/music.wav"), 1.5)    // loops on the music bus; the old track fades out over 1.5 s while this fades in
 audio::stop_music(0.5)
+let fire = audio::play_loop(asset::audio("audio/fire.wav"), 0.2, 1.0)   // a sound that goes on (a fire, a hum); gives an id
+audio::set_loop(fire, 0.5, 1.1)        // louder and a little higher, while it plays
+audio::stop_loop(fire, 0.3)            // fades out over 0.3 s and ends; audio::is_looping(fire) says if it still goes
 audio::set_volume(Bus::Music, 0.4)     // Bus::Master, Bus::Sfx, Bus::Music; 0 to 1
 audio::set_muted(Bus::Master, true)    // muting Master silences everything
 ```

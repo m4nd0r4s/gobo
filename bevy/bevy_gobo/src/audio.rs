@@ -7,6 +7,11 @@
 //! audio::play_music(asset::audio("audio/music.wav"), 1.5)   // loops; the old track fades out as this one fades in
 //! audio::set_volume(Bus::Music, 0.4)
 //! audio::set_muted(Bus::Sfx, true)
+//!
+//! // a sound that goes on until it is stopped (a fire, a hum): it has an id to change or end it by
+//! let fire = audio::play_loop(asset::audio("audio/fire.wav"), 0.2, 1.0)
+//! audio::set_loop(fire, 0.5, 1.1)        // louder, a little higher
+//! audio::stop_loop(fire, 0.3)            // fades out over 0.3 s and goes
 //! ```
 //!
 //! The sounds are Bevy's own: an `AudioPlayer` and `PlaybackSettings` on an entity, so Bevy's audio
@@ -23,6 +28,7 @@ use bevy::audio::{
 };
 use bevy::prelude::*;
 use gobo_core::schema::Value;
+use std::collections::HashMap;
 
 /// The three buses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,6 +75,15 @@ struct MusicRequest {
     fade: f32,
 }
 
+/// What a script wants of one looping effect: its sound, its volume and pitch, and whether it is on (target 1) or fading out (target 0).
+struct LoopState {
+    path: String,
+    volume: f32,
+    pitch: f32,
+    target: f32,
+    fade: f32,
+}
+
 /// The audio state scripts drive: bus volumes and mutes, what is queued, what was played.
 #[derive(Resource)]
 pub struct GoboAudio {
@@ -77,6 +92,8 @@ pub struct GoboAudio {
     queue: Vec<Pending>,
     music: Option<MusicRequest>,
     stop_music: Option<f32>,
+    loops: HashMap<u64, LoopState>,
+    next_loop: u64,
     /// The path of the track that is playing (or fading in).
     now_playing: Option<String>,
     /// The last sounds asked for (at most [`GoboAudio::HISTORY`], oldest first).
@@ -95,6 +112,8 @@ impl Default for GoboAudio {
             queue: Vec::new(),
             music: None,
             stop_music: None,
+            loops: HashMap::new(),
+            next_loop: 1,
             now_playing: None,
             played: Vec::new(),
             total: 0,
@@ -203,6 +222,65 @@ impl GoboAudio {
         self.music = None;
         self.stop_music = Some(fade.max(0.0));
     }
+
+    /// Start a looping effect on the `Sfx` bus (what `audio::play_loop` does) and give back its id. It plays until [`GoboAudio::stop_loop`].
+    pub fn play_loop(&mut self, path: &str, volume: f32, pitch: f32) -> u64 {
+        let id = self.next_loop;
+        self.next_loop += 1;
+        self.record(Played {
+            path: path.to_string(),
+            volume: volume.max(0.0),
+            pitch: clean_pitch(pitch),
+            music: false,
+        });
+        self.loops.insert(
+            id,
+            LoopState {
+                path: path.to_string(),
+                volume: volume.max(0.0),
+                pitch: clean_pitch(pitch),
+                target: 1.0,
+                fade: 0.0,
+            },
+        );
+        id
+    }
+
+    /// Change the volume and the pitch of a looping effect (an id that is gone does nothing).
+    pub fn set_loop(&mut self, id: u64, volume: f32, pitch: f32) {
+        if let Some(l) = self.loops.get_mut(&id) {
+            if l.target > 0.0 {
+                l.volume = volume.max(0.0);
+                l.pitch = clean_pitch(pitch);
+            }
+        }
+    }
+
+    /// Fade a looping effect out over `fade` seconds and end it.
+    pub fn stop_loop(&mut self, id: u64, fade: f32) {
+        if let Some(l) = self.loops.get_mut(&id) {
+            l.target = 0.0;
+            l.fade = fade.max(0.0);
+        }
+    }
+
+    /// Is this looping effect still going (not stopped)?
+    pub fn is_looping(&self, id: u64) -> bool {
+        self.loops.get(&id).is_some_and(|l| l.target > 0.0)
+    }
+
+    /// How many looping effects are going or fading out.
+    pub fn loop_count(&self) -> usize {
+        self.loops.len()
+    }
+}
+
+fn clean_pitch(pitch: f32) -> f32 {
+    if pitch.is_finite() && pitch > 0.0 {
+        pitch
+    } else {
+        1.0
+    }
 }
 
 /// A music track: it moves `level` towards `target` at `1 / fade` a second.
@@ -216,6 +294,13 @@ pub struct MusicTrack {
 /// A sound effect that is playing.
 #[derive(Component)]
 pub struct SfxSound;
+
+/// A looping effect that is playing: `level` is how far its fade has come (1 is all the way in, 0 is out).
+#[derive(Component)]
+pub struct LoopSound {
+    pub id: u64,
+    pub level: f32,
+}
 
 fn path_of(v: &Value) -> Option<String> {
     match v {
@@ -245,6 +330,7 @@ fn run_audio(
         Option<&mut AudioSink>,
         &mut PlaybackSettings,
     )>,
+    mut sounds: Query<(Entity, &mut LoopSound, Option<&mut AudioSink>), Without<MusicTrack>>,
 ) {
     let dt = time.delta_secs();
     // effects (without an asset server there is nothing to play them with: the books are kept)
@@ -285,6 +371,44 @@ fn run_audio(
                 },
                 AudioPlayer::new(handle),
                 PlaybackSettings::LOOP.with_volume(Volume::Linear(start * audio.gain(Bus::Music))),
+            ));
+        }
+    }
+    // the looping effects: start what has no player, follow the volume and the pitch, fade out and end what was stopped
+    let sfx = audio.gain(Bus::Sfx);
+    let mut have = Vec::new();
+    for (e, mut l, sink) in &mut sounds {
+        have.push(l.id);
+        let Some(state) = audio.loops.get(&l.id) else {
+            commands.entity(e).despawn();
+            continue;
+        };
+        if l.level != state.target {
+            let step = if state.fade <= 0.0 { 1.0 } else { dt / state.fade };
+            l.level = if l.level < state.target { (l.level + step).min(state.target) } else { (l.level - step).max(state.target) };
+        }
+        if l.level <= 0.0 && state.target <= 0.0 {
+            let id = l.id;
+            commands.entity(e).despawn();
+            audio.loops.remove(&id);
+            continue;
+        }
+        if let Some(mut s) = sink {
+            s.set_volume(Volume::Linear(state.volume * l.level * sfx));
+            s.set_speed(state.pitch);
+        }
+    }
+    let gone: Vec<u64> = audio.loops.iter().filter(|(id, l)| !have.contains(id) && l.target <= 0.0).map(|(id, _)| *id).collect();
+    for id in gone {
+        audio.loops.remove(&id);
+    }
+    if let Some(server) = &server {
+        for (id, state) in audio.loops.iter().filter(|(id, l)| !have.contains(id) && l.target > 0.0) {
+            let handle: Handle<AudioSource> = server.load(state.path.clone());
+            commands.spawn((
+                LoopSound { id: *id, level: 1.0 },
+                AudioPlayer::new(handle),
+                PlaybackSettings::LOOP.with_volume(Volume::Linear(state.volume * sfx)).with_speed(state.pitch),
             ));
         }
     }
@@ -348,6 +472,29 @@ impl AudioApi {
     /// Fade the music out over `fade` seconds.
     pub fn stop_music(ctx: &mut HostCtx, fade: f64) {
         audio(ctx).stop_music(fade as f32);
+    }
+    /// Start a sound effect that loops on the `Sfx` bus until `stop_loop` (a fire, a hum, a machine). Gives its id, which `set_loop` and `stop_loop` take; 0 when the value is not a sound asset.
+    #[gobo(values, sig = "(sound: Asset<Audio>, volume: float, pitch: float) -> int")]
+    pub fn play_loop(ctx: &mut HostCtx, sound: Value, volume: f64, pitch: f64) -> i64 {
+        match path_of(&sound) {
+            Some(p) => audio(ctx).play_loop(&p, volume as f32, pitch as f32) as i64,
+            None => {
+                warn!("audio::play_loop: that is not a sound asset");
+                0
+            }
+        }
+    }
+    /// Change the volume and the pitch of a looping effect (the id from `play_loop`). An id that has ended does nothing.
+    pub fn set_loop(ctx: &mut HostCtx, id: i64, volume: f64, pitch: f64) {
+        audio(ctx).set_loop(id as u64, volume as f32, pitch as f32);
+    }
+    /// Fade a looping effect out over `fade` seconds and end it.
+    pub fn stop_loop(ctx: &mut HostCtx, id: i64, fade: f64) {
+        audio(ctx).stop_loop(id as u64, fade as f32);
+    }
+    /// Is the looping effect with this id still going?
+    pub fn is_looping(ctx: &mut HostCtx, id: i64) -> bool {
+        audio(ctx).is_looping(id as u64)
     }
     /// Set the volume of a bus, 0 to 1 (up to 2). Saved with the preferences when the game uses `save`.
     #[gobo(values, sig = "(bus: Bus, volume: float)")]

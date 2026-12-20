@@ -51,6 +51,10 @@ fn run() {
     if op == 6 { c.f = audio::volume(Bus::Music) }
     if op == 7 { c.b = audio::is_muted(Bus::Master) }
     if op == 8 { audio::stop_music(0.5) }
+    if op == 9 { c.k = audio::play_loop(res<Snd>().theme, 0.4, 1.0) }
+    if op == 16 { audio::set_loop(c.k, 0.8, 1.5) }
+    if op == 17 { audio::stop_loop(c.k, 0.5) }
+    if op == 18 { c.b = audio::is_looping(c.k) }
     if op == 10 { camera::shake(1.0, 0.5) }
     if op == 11 { c.b = camera::is_shaking() }
     if op == 12 {
@@ -227,6 +231,42 @@ fn audio_plays_effects_and_crossfades_music_and_the_buses_multiply() {
         (0.0, 0.0),
         "muting master silences all"
     );
+}
+
+#[test]
+fn a_looping_effect_plays_until_stopped_and_follows_volume_and_pitch() {
+    let mut app = app_with(None);
+    app.add_plugins((bevy::app::TaskPoolPlugin::default(), bevy::asset::AssetPlugin::default()));
+    app.init_asset::<bevy::audio::AudioSource>();
+    app.update();
+    run_op(&mut app, 9);
+    assert_eq!(val(&app, "k").as_i64(), Some(1), "the first loop has id 1");
+    let loops = |app: &mut App| {
+        let mut q = app.world_mut().query::<&LoopSound>();
+        q.iter(app.world()).map(|l| (l.id, l.level)).collect::<Vec<_>>()
+    };
+    tick(&mut app, 0.1);
+    assert_eq!(loops(&mut app), vec![(1, 1.0)], "one player, all the way in");
+    run_op(&mut app, 18);
+    assert!(matches!(val(&app, "b"), Value::Bool(true)));
+    run_op(&mut app, 16);
+    {
+        let l = &app.world().resource::<GoboAudio>();
+        assert_eq!(l.loop_count(), 1);
+    }
+    tick(&mut app, 3.0);
+    assert_eq!(loops(&mut app).len(), 1, "a loop does not end by itself");
+    // stopping fades it out over half a second and ends it
+    run_op(&mut app, 17);
+    run_op(&mut app, 18);
+    assert!(matches!(val(&app, "b"), Value::Bool(false)));
+    tick(&mut app, 0.25);
+    let mid = loops(&mut app);
+    assert!(mid.len() == 1 && mid[0].1 > 0.2 && mid[0].1 < 0.8, "half way out: {mid:?}");
+    tick(&mut app, 0.5);
+    tick(&mut app, 0.1);
+    assert!(loops(&mut app).is_empty());
+    assert_eq!(app.world().resource::<GoboAudio>().loop_count(), 0);
 }
 
 #[test]
