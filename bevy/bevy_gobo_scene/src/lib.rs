@@ -29,7 +29,7 @@
 //! `scene::just_loaded()` is true for the frame after a scene was loaded, and a `SceneLoaded` message
 //! is sent for the behaviours that handle it.
 use bevy::asset::{AssetServer, LoadState, UntypedHandle};
-use bevy::audio::AudioSource;
+use bevy_gobo::AudioSample;
 use bevy::prelude::*;
 use bevy_gobo::{GoboAppExt, GoboRuntime, GoboWorld, HostCtx, ScriptSet};
 use gobo::{EntityId, GoboData};
@@ -890,7 +890,7 @@ fn preload(world: &mut World, sc: &mut GoboScenes, path: &str) {
     }
     let ext = path.rsplit('.').next().unwrap_or("");
     let handle: UntypedHandle = if matches!(ext, "wav" | "ogg" | "mp3" | "flac") {
-        server.load::<AudioSource>(path.to_string()).untyped()
+        server.load::<AudioSample>(path.to_string()).untyped()
     } else {
         server
             .load_builder()

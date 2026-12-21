@@ -9,7 +9,7 @@ publish.workspace = true
 # Kept apart from `bevy_gobo` so that the language's Bevy layer does not depend on the Studio's
 # scene crate: this one links `prism_scene`, the code the Studio reads and writes scenes with.
 [dependencies]
-bevy = { workspace = true, features = ["bevy_log", "bevy_window", "bevy_asset", "bevy_audio", "bevy_ui", "bevy_text", "bevy_camera"] }
+bevy = { workspace = true, features = ["bevy_log", "bevy_window", "bevy_asset", "bevy_ui", "bevy_text", "bevy_camera"] }
 bevy_gobo = { workspace = true }
 gobo = { workspace = true }
 gobo-core = { workspace = true }
