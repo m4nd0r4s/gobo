@@ -158,6 +158,37 @@ pub struct Sound {
     pub spatial: Spatial,
     /// A loop starts anywhere in the file (so that two of them never beat), a sound does not.
     pub random_start: bool,
+    /// The sound bank this came from, if any (what the log and the voice list show, and what a [`VoiceLimit`] counts).
+    pub bank: Option<String>,
+    /// Which variation or layer of the bank it is (the log shows it).
+    pub detail: String,
+    /// How many of the bank may sound at once and how often (set by the bank).
+    pub limit: Option<VoiceLimit>,
+}
+
+/// What a sound bank says about its own voices.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VoiceLimit {
+    /// The most voices of the bank sounding at the same time (0: no limit).
+    pub max: usize,
+    /// The least time, in seconds, between two starts of the bank (0: none).
+    pub min_interval: f32,
+    /// When `max` is reached: the oldest voice of the bank goes (`true`) or the new sound is not played (`false`).
+    pub steal_oldest: bool,
+}
+
+/// One sounding voice, for the panels and the tests.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VoiceInfo {
+    pub id: u64,
+    pub bank: Option<String>,
+    pub path: String,
+    pub channel: Channel,
+    pub priority: i32,
+    /// Metres from the listener, for a sound that has a place.
+    pub distance: Option<f32>,
+    /// Where it sounds from, for a sound that has a place (the debug tools draw it).
+    pub at: Option<Vec3>,
 }
 
 impl Sound {
@@ -171,6 +202,9 @@ impl Sound {
             priority: None,
             spatial: Spatial::default(),
             random_start: false,
+            bank: None,
+            detail: String::new(),
+            limit: None,
         }
     }
     pub fn volume(mut self, v: f32) -> Sound {
@@ -205,6 +239,13 @@ impl Sound {
         self.random_start = true;
         self
     }
+    /// Say which bank (and which variation) this is.
+    pub fn from_bank(mut self, bank: &str, detail: &str, limit: Option<VoiceLimit>) -> Sound {
+        self.bank = Some(bank.to_string());
+        self.detail = detail.to_string();
+        self.limit = limit;
+        self
+    }
 }
 
 /// Where the listener is: a point and a direction. The hero's head looking where the camera looks:
@@ -225,6 +266,8 @@ pub struct ListenerRig {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Meters {
     pub group_peak_db: [[f32; 2]; Group::COUNT],
+    /// The same for each channel, while [`GoboAudio::set_channel_meters`] is on.
+    pub channel_peak_db: [[f32; 2]; Channel::COUNT],
     pub momentary_lufs: f32,
     pub short_term_lufs: f32,
     pub true_peak_db: f32,
@@ -234,6 +277,7 @@ impl Default for Meters {
     fn default() -> Self {
         Meters {
             group_peak_db: [[f32::NEG_INFINITY; 2]; Group::COUNT],
+            channel_peak_db: [[f32::NEG_INFINITY; 2]; Channel::COUNT],
             momentary_lufs: f32::NEG_INFINITY,
             short_term_lufs: f32::NEG_INFINITY,
             true_peak_db: f32::NEG_INFINITY,
@@ -252,6 +296,8 @@ pub struct AudioStats {
     pub stolen: u64,
     /// Sounds not played: the 48 voices were busy with more important ones, or the sound was out of earshot.
     pub dropped: u64,
+    /// Sounds a bank did not play because of its own rules (too soon after the last, too many at once).
+    pub limited: u64,
     /// Milliseconds from asking for a sound to its first block on the audio thread (the last 256 sounds).
     pub latency_ms: Vec<f32>,
 }
@@ -337,6 +383,7 @@ pub struct GoboAudio {
     /// The levels of the last frame.
     pub meters: Meters,
     pub(crate) loudness_on: bool,
+    pub(crate) channel_meters_on: bool,
     /// The counters.
     pub stats: AudioStats,
     pub(crate) log: SoundLog,
@@ -344,6 +391,13 @@ pub struct GoboAudio {
     pub(crate) listener_at: Vec3,
     /// A loop's new position, to be applied (id, point).
     pub(crate) loop_moves: Vec<(u64, Vec3)>,
+    /// When each bank last started a sound (seconds of the real clock), for its minimum interval.
+    pub(crate) bank_last: HashMap<String, f32>,
+    /// What sounds now (refreshed every frame).
+    pub voices: Vec<VoiceInfo>,
+    /// Channels silenced by hand, and the one channel heard alone (the debug panel; the mix state is left as it is).
+    pub channel_muted: [bool; Channel::COUNT],
+    pub channel_solo: Option<Channel>,
 }
 
 impl Default for GoboAudio {
@@ -355,6 +409,8 @@ impl Default for GoboAudio {
         GoboAudio {
             volume: [1.0; 3],
             muted: [false; 3],
+            channel_muted: [false; Channel::COUNT],
+            channel_solo: None,
             queue: Vec::new(),
             music: None,
             stop_music: None,
@@ -386,10 +442,13 @@ impl Default for GoboAudio {
             handles: HashMap::new(),
             meters: Meters::default(),
             loudness_on: false,
+            channel_meters_on: false,
             stats: AudioStats::default(),
             log: SoundLog::from_env(),
             listener_at: Vec3::ZERO,
             loop_moves: Vec::new(),
+            bank_last: HashMap::new(),
+            voices: Vec::new(),
         }
     }
 }
@@ -630,6 +689,11 @@ impl GoboAudio {
     /// Say where the listener is (see [`ListenerRig`]).
     pub fn set_listener(&mut self, rig: ListenerRig) {
         self.listener = rig;
+    }
+
+    /// Turn the meter of each channel on or off (a debug panel shows them; they read nothing while off).
+    pub fn set_channel_meters(&mut self, on: bool) {
+        self.channel_meters_on = on;
     }
 
     /// Turn the loudness analyser (LUFS and true peak in [`GoboAudio::meters`]) on or off. It is off

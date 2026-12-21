@@ -25,6 +25,8 @@ pub struct GoboVoice {
     pub channel: Channel,
     pub priority: i32,
     pub path: String,
+    /// The sound bank it came from.
+    pub bank: Option<String>,
 }
 
 /// A voice that was dropped: it fades out over `left` seconds and goes.
@@ -45,6 +47,8 @@ pub(crate) struct AudioNodes {
     pools: [Entity; Channel::COUNT],
     filters: [Entity; Group::COUNT],
     meters: [Entity; Group::COUNT],
+    /// One meter on each channel, off until a panel asks (`GoboAudio::set_channel_meters`).
+    channel_meters: [Entity; Channel::COUNT],
     sfx_bus: Entity,
     music_bus: Entity,
     main: Entity,
@@ -161,25 +165,31 @@ fn build_graph(mut commands: Commands) {
         .head();
     // the pools: a pool is the volume of its channel; the world's go through a send to the echo
     let mut pools = [Entity::PLACEHOLDER; Channel::COUNT];
+    let mut channel_meters = [Entity::PLACEHOLDER; Channel::COUNT];
     for c in Channel::ALL {
         let pool = spawn_pool(&mut commands, c);
         let filter = filters[c.group() as usize];
-        match c.echo_send_db() {
+        // the pool goes through its own meter, then on to the echo send or the group
+        let after = match c.echo_send_db() {
             Some(db) => {
                 let send = commands
                     .spawn((SendNode::new(Volume::Decibels(db), echo), Name::new(format!("send {}", c.name()))))
                     .connect(filter)
                     .head();
-                commands.entity(pool).connect(send);
+                send
             }
-            None => {
-                commands.entity(pool).connect(filter);
-            }
-        }
+            None => filter,
+        };
+        let meter = commands
+            .spawn((PeakMeterNode::<2> { enabled: false }, Name::new(format!("meter {}", c.name()))))
+            .connect(after)
+            .head();
+        commands.entity(pool).connect(meter);
+        channel_meters[c.index()] = meter;
         pools[c.index()] = pool;
     }
     commands.spawn((GoboListener, SpatialListener3D, Transform::default(), Name::new("listener")));
-    commands.insert_resource(AudioNodes { pools, filters, meters, sfx_bus, music_bus, main, limiter, loudness: None, echo, echo_return });
+    commands.insert_resource(AudioNodes { pools, filters, meters, channel_meters, sfx_bus, music_bus, main, limiter, loudness: None, echo, echo_return });
 }
 
 /// A volume from an amplitude (1.0 is unity): Firewheel's `Volume::Linear` squares what it is given.
@@ -250,7 +260,7 @@ fn spawn_voice(
     if let Some(s) = start_at {
         settings = settings.with_play_from(PlayFrom::Seconds(s));
     }
-    let voice = GoboVoice { id, channel, priority, path: sound.path.clone() };
+    let voice = GoboVoice { id, channel, priority, path: sound.path.clone(), bank: sound.bank.clone() };
     let base = (voice, player, settings, SamplePriority(priority));
     let node = voice_volume(if looping { volume } else { 1.0 });
     let attenuation = DistanceAttenuation {
@@ -311,25 +321,61 @@ fn random_second(audio: &GoboAudio, samples: &Assets<AudioSample>, path: &str) -
     (seconds > 1.0).then(|| jitter() * (seconds - 0.5))
 }
 
+/// A sound of a world channel that has no place is heard where the listener is: close, in front, at its own volume.
+fn here(sound: &Sound, listener_at: Vec3) -> Sound {
+    let mut placed = sound.clone();
+    if placed.place == Place::None && placed.channel.spatial() {
+        placed.place = Place::At(listener_at);
+    }
+    placed
+}
+
+/// The extra fields of a log line: the bank and which variation of it.
+fn bank_text(sound: &Sound) -> String {
+    match &sound.bank {
+        Some(b) if sound.detail.is_empty() => format!(" bank={b}"),
+        Some(b) => format!(" bank={b} var={}", sound.detail),
+        None => String::new(),
+    }
+}
+
 /// Spawn what scripts queued, keeping within 48 voices (the least important and oldest goes).
 fn spawn_sounds(
     mut commands: Commands,
     mut audio: ResMut<GoboAudio>,
     server: Res<AssetServer>,
     positions: Query<&GlobalTransform>,
-    live: Query<(Entity, &GoboVoice), Without<Dropping>>,
+    live: Query<(Entity, &GoboVoice, Option<&GlobalTransform>), Without<Dropping>>,
     mut probe: ResMut<Probe>,
     time: Res<Time<Real>>,
 ) {
     let queue = std::mem::take(&mut audio.queue);
+    let listener_at = audio.listener_at;
+    let list = |live: &Query<(Entity, &GoboVoice, Option<&GlobalTransform>), Without<Dropping>>| -> Vec<VoiceInfo> {
+        let mut v: Vec<VoiceInfo> = live
+            .iter()
+            .map(|(_, v, t)| VoiceInfo {
+                id: v.id,
+                bank: v.bank.clone(),
+                path: v.path.clone(),
+                channel: v.channel,
+                priority: v.priority,
+                distance: t.filter(|_| v.channel.spatial()).map(|t| t.translation().distance(listener_at)),
+                at: t.filter(|_| v.channel.spatial()).map(|t| t.translation()),
+            })
+            .collect();
+        v.sort_by_key(|i| i.id);
+        v
+    };
     if queue.is_empty() {
-        let n = live.iter().count();
+        audio.voices = list(&live);
+        let n = audio.voices.len();
         audio.stats.voices = n;
         audio.stats.peak_voices = audio.stats.peak_voices.max(n);
         return;
     }
-    // (entity, priority, id) of what plays, oldest first
-    let mut playing: Vec<(Entity, i32, u64)> = live.iter().map(|(e, v)| (e, v.priority, v.id)).collect();
+    // (entity, priority, id, bank) of what plays, oldest first
+    let mut playing: Vec<(Entity, i32, u64, Option<String>)> = live.iter().map(|(e, v, _)| (e, v.priority, v.id, v.bank.clone())).collect();
     playing.sort_by_key(|p| p.2);
     let now = time.elapsed_secs();
     for Pending { id, sound, asked } in queue {
@@ -341,11 +387,35 @@ fn spawn_sounds(
         let distance = at.map(|p| p.distance(audio.listener_at));
         let atten = distance.map(|d| attenuation_db(d, &sound.spatial));
         let priority = sound.priority.unwrap_or(sound.channel.priority());
+        let bank = bank_text(&sound);
         // out of earshot
         if sound.channel.spatial() && distance.is_some_and(|d| d > sound.spatial.max) {
             audio.stats.dropped += 1;
-            audio.log.line(format!("{now:.3} out_of_earshot id={id} path={} ch={} dist={:.1}", sound.path, sound.channel.name(), distance.unwrap_or(0.0)));
+            audio.log.line(format!("{now:.3} out_of_earshot id={id} path={} ch={} dist={:.1}{bank}", sound.path, sound.channel.name(), distance.unwrap_or(0.0)));
             continue;
+        }
+        // the bank's own rules: not again too soon, not too many at once
+        if let (Some(name), Some(limit)) = (&sound.bank, sound.limit) {
+            if limit.min_interval > 0.0 && audio.bank_last.get(name).is_some_and(|last| now - last < limit.min_interval) {
+                audio.stats.limited += 1;
+                audio.log.line(format!("{now:.3} limited id={id} path={} ch={}{bank} (too soon: {:.2}s apart at least)", sound.path, sound.channel.name(), limit.min_interval));
+                continue;
+            }
+            if limit.max > 0 {
+                let same: Vec<usize> = playing.iter().enumerate().filter(|(_, p)| p.3.as_deref() == Some(name)).map(|(i, _)| i).collect();
+                if same.len() >= limit.max {
+                    if limit.steal_oldest {
+                        let (entity, ..) = playing[same[0]].clone();
+                        commands.entity(entity).insert(Dropping { left: 0.04 });
+                        playing.remove(same[0]);
+                        audio.stats.stolen += 1;
+                    } else {
+                        audio.stats.limited += 1;
+                        audio.log.line(format!("{now:.3} limited id={id} path={} ch={}{bank} ({} of the bank already sound)", sound.path, sound.channel.name(), limit.max));
+                        continue;
+                    }
+                }
+            }
         }
         // 48 voices: the least important and oldest makes room, if there is one that matters no more
         let mut stolen = false;
@@ -360,19 +430,23 @@ fn spawn_sounds(
                 }
                 _ => {
                     audio.stats.dropped += 1;
-                    audio.log.line(format!("{now:.3} dropped id={id} path={} ch={} prio={priority} (48 voices busy)", sound.path, sound.channel.name()));
+                    audio.log.line(format!("{now:.3} dropped id={id} path={} ch={} prio={priority}{bank} (48 voices busy)", sound.path, sound.channel.name()));
                     continue;
                 }
             }
         }
         let handle = handle_of(&mut audio, &server, &sound.path);
-        let entity = spawn_voice(&mut commands, handle, &sound, id, false, sound.volume, None);
-        playing.push((entity, priority, id));
+        let placed = here(&sound, listener_at);
+        let entity = spawn_voice(&mut commands, handle, &placed, id, false, sound.volume, None);
+        playing.push((entity, priority, id, sound.bank.clone()));
+        if let Some(name) = &sound.bank {
+            audio.bank_last.insert(name.clone(), now);
+        }
         probe.waiting.insert(entity, asked);
         if audio.log.on() {
             let after = atten.map_or(String::from("-"), |a| format!("{a:.1}dB"));
             let line = format!(
-                "{now:.3} play id={id} path={} ch={} vol={:.2} pitch={:.2} place={} dist={} atten={after} prio={priority} stolen={}",
+                "{now:.3} play id={id} path={} ch={} vol={:.2} pitch={:.2} place={} dist={} atten={after} prio={priority} stolen={}{bank}",
                 sound.path,
                 sound.channel.name(),
                 sound.volume,
@@ -385,6 +459,7 @@ fn spawn_sounds(
         }
     }
     let n = playing.len();
+    audio.voices = list(&live);
     audio.stats.voices = n;
     audio.stats.peak_voices = audio.stats.peak_voices.max(n);
 }
@@ -497,14 +572,16 @@ fn drive_music_and_loops(
         let from = if sound.random_start { random_second(&audio, &samples, &sound.path) } else { None };
         let voice_id = audio.next_voice;
         audio.next_voice += 1;
-        let e = spawn_voice(&mut commands, handle, &sound, voice_id, true, sound.volume, from);
+        let placed = here(&sound, audio.listener_at);
+        let e = spawn_voice(&mut commands, handle, &placed, voice_id, true, sound.volume, from);
         commands.entity(e).insert(LoopSound { id, level: 1.0 });
         audio.log.line(format!(
-            "{now:.3} loop id={voice_id} loop={id} path={} ch={} vol={:.2} pitch={:.2}",
+            "{now:.3} loop id={voice_id} loop={id} path={} ch={} vol={:.2} pitch={:.2}{}",
             sound.path,
             sound.channel.name(),
             sound.volume,
-            sound.pitch
+            sound.pitch,
+            bank_text(&sound)
         ));
     }
 }
@@ -538,8 +615,16 @@ fn apply_mix(
     mut volumes: Query<&mut VolumeNode>,
     mut filters: Query<&mut FastLowpassNode<2>>,
     mut reverbs: Query<&mut FreeverbNode>,
+    mut channel_meters: Query<&mut PeakMeterNode<2>>,
 ) {
     let dt = time.delta_secs();
+    for c in Channel::ALL {
+        if let Ok(mut m) = channel_meters.get_mut(nodes.channel_meters[c.index()])
+            && m.enabled != audio.channel_meters_on
+        {
+            m.enabled = audio.channel_meters_on;
+        }
+    }
     // master is the main bus; the other two are their own joints (a muted master is silence there too)
     let own = |b: Bus| if audio.muted[b as usize] { 0.0 } else { audio.volume[b as usize] };
     let (master, sfx, music) = (own(Bus::Master), own(Bus::Sfx), own(Bus::Music));
@@ -560,7 +645,8 @@ fn apply_mix(
     run.now = run.from.lerp(&run.to, t);
     let now = run.now.clone();
     for c in Channel::ALL {
-        set(&mut volumes, nodes.pools[c.index()], db(now.channel_db[c.index()]));
+        let silenced = audio.channel_muted[c.index()] || audio.channel_solo.is_some_and(|only| only != c);
+        set(&mut volumes, nodes.pools[c.index()], if silenced { Volume::SILENT } else { db(now.channel_db[c.index()]) });
     }
     for g in Group::ALL {
         if let Ok(mut f) = filters.get_mut(nodes.filters[g as usize]) {
@@ -615,6 +701,13 @@ fn read_meters(
     for g in Group::ALL {
         if let Ok(state) = peaks.get(nodes.meters[g as usize]) {
             audio.meters.group_peak_db[g as usize] = state.0.peak_gain_db(-90.0);
+        }
+    }
+    if audio.channel_meters_on {
+        for c in Channel::ALL {
+            if let Ok(state) = peaks.get(nodes.channel_meters[c.index()]) {
+                audio.meters.channel_peak_db[c.index()] = state.0.peak_gain_db(-90.0);
+            }
         }
     }
     if let Some(state) = nodes.loudness.and_then(|e| loud.get(e).ok()) {
@@ -676,7 +769,7 @@ fn update_listener(
 pub(crate) fn books_only(mut audio: ResMut<GoboAudio>, time: Option<Res<Time<Real>>>) {
     let now = time.map_or(0.0, |t| t.elapsed_secs());
     for p in std::mem::take(&mut audio.queue) {
-        audio.log.line(format!("{now:.3} play id={} path={} ch={} vol={:.2} pitch={:.2} (no engine)", p.id, p.sound.path, p.sound.channel.name(), p.sound.volume, p.sound.pitch));
+        audio.log.line(format!("{now:.3} play id={} path={} ch={} vol={:.2} pitch={:.2}{} (no engine)", p.id, p.sound.path, p.sound.channel.name(), p.sound.volume, p.sound.pitch, bank_text(&p.sound)));
     }
     audio.music = None;
     audio.stop_music = None;

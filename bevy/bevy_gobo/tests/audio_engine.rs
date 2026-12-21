@@ -385,3 +385,85 @@ fn the_render_is_the_same_every_time() {
     let worst = a.iter().zip(&b).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max);
     assert!(worst < 1e-4, "two renders of the same thing differ by {worst}");
 }
+
+#[test]
+fn a_bank_keeps_its_own_voice_rules_and_shows_in_the_voice_list_and_the_log() {
+    let mut app = rig(&[("long", sine(220.0, 2.0, 0.2))]);
+    let log = tmp("bank-log").join("sound.log");
+    audio(&mut app).log_to(&log);
+    let limit = Some(VoiceLimit { max: 2, min_interval: 0.0, steal_oldest: true });
+    for _ in 0..4 {
+        audio(&mut app).play_sound(Sound::new("audio/long.wav").from_bank("test.long", "1", limit));
+        step(&mut app, 2);
+    }
+    step(&mut app, 4);
+    let ours: Vec<_> = audio(&mut app).voices.iter().filter(|v| v.bank.as_deref() == Some("test.long")).cloned().collect();
+    assert_eq!(ours.len(), 2, "two at once, the oldest ones went: {ours:?}");
+    assert_eq!(audio(&mut app).stats.stolen, 2);
+    // the other way: the new sound is not played
+    let mut app = rig(&[("long", sine(220.0, 2.0, 0.2))]);
+    audio(&mut app).log_to(&log);
+    let drop_new = Some(VoiceLimit { max: 1, min_interval: 0.0, steal_oldest: false });
+    for _ in 0..3 {
+        audio(&mut app).play_sound(Sound::new("audio/long.wav").from_bank("test.once", "", drop_new));
+        step(&mut app, 2);
+    }
+    step(&mut app, 4);
+    assert_eq!(audio(&mut app).voices.len(), 1);
+    assert_eq!(audio(&mut app).stats.limited, 2);
+    // a minimum interval: the second start inside it is not played, one after it is
+    let mut app = rig(&[("long", sine(220.0, 2.0, 0.2))]);
+    audio(&mut app).log_to(&log);
+    let spaced = Some(VoiceLimit { max: 0, min_interval: 0.3, steal_oldest: true });
+    audio(&mut app).play_sound(Sound::new("audio/long.wav").from_bank("test.spaced", "a", spaced));
+    seconds(&mut app, 0.1);
+    audio(&mut app).play_sound(Sound::new("audio/long.wav").from_bank("test.spaced", "b", spaced));
+    seconds(&mut app, 0.1);
+    assert_eq!(audio(&mut app).voices.len(), 1, "the second came too soon");
+    seconds(&mut app, 0.3);
+    audio(&mut app).play_sound(Sound::new("audio/long.wav").from_bank("test.spaced", "c", spaced));
+    seconds(&mut app, 0.1);
+    assert_eq!(audio(&mut app).voices.len(), 2);
+    audio(&mut app).stop_music(0.0);
+    step(&mut app, 2);
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert!(text.contains("bank=test.spaced var=a") && text.contains("limited") && text.contains("too soon"), "{text}");
+}
+
+#[test]
+fn a_channel_has_its_own_meter_and_can_be_muted_or_heard_alone() {
+    let mut app = rig(&[("tone", sine(440.0, 1.0, 0.5))]);
+    audio(&mut app).set_channel_meters(true);
+    // two channels at the same time
+    audio(&mut app).play_sound(Sound::new("audio/tone.wav").on(Channel::Impacts));
+    audio(&mut app).play_sound(Sound::new("audio/tone.wav").on(Channel::Hero));
+    seconds(&mut app, 0.4);
+    let (impacts, hero) = {
+        let a = audio(&mut app);
+        (a.meters.channel_peak_db[Channel::Impacts.index()][0], a.meters.channel_peak_db[Channel::Hero.index()][0])
+    };
+    assert!(impacts > -20.0 && hero > -20.0, "both channels show their sound: {impacts} / {hero}");
+    assert!(audio(&mut app).meters.channel_peak_db[Channel::Steps.index()][0] < -80.0, "an idle channel shows nothing");
+    // the Impacts channel by hand: muted, then the Hero heard alone
+    audio(&mut app).channel_muted[Channel::Impacts.index()] = true;
+    audio(&mut app).play_sound(Sound::new("audio/tone.wav").on(Channel::Impacts));
+    seconds(&mut app, 0.4);
+    let muted = audio(&mut app).meters.channel_peak_db[Channel::Impacts.index()][0];
+    assert!(muted < -60.0, "a muted channel is silent: {muted}");
+    audio(&mut app).channel_muted[Channel::Impacts.index()] = false;
+    audio(&mut app).channel_solo = Some(Channel::Hero);
+    audio(&mut app).play_sound(Sound::new("audio/tone.wav").on(Channel::Impacts));
+    audio(&mut app).play_sound(Sound::new("audio/tone.wav").on(Channel::Hero));
+    seconds(&mut app, 0.4);
+    let (impacts, hero) = {
+        let a = audio(&mut app);
+        (a.meters.channel_peak_db[Channel::Impacts.index()][0], a.meters.channel_peak_db[Channel::Hero.index()][0])
+    };
+    assert!(impacts < -60.0 && hero > -20.0, "solo: impacts {impacts}, hero {hero}");
+    // a voice with a place says where it is
+    audio(&mut app).channel_solo = None;
+    audio(&mut app).play_sound(Sound::new("audio/tone.wav").on(Channel::Impacts).at(Vec3::new(3.0, 0.0, 4.0)));
+    step(&mut app, 4);
+    let at = audio(&mut app).voices.iter().filter_map(|v| v.at).find(|p| p.x > 1.0);
+    assert_eq!(at, Some(Vec3::new(3.0, 0.0, 4.0)));
+}
