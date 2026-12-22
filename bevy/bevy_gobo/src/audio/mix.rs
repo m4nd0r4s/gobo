@@ -291,6 +291,16 @@ pub fn default_states() -> Vec<(&'static str, MixState)> {
                 .with_cutoff(Group::World, 1500.0)
                 .with_cutoff(Group::Music, 1500.0),
         ),
+        (
+            "out",
+            MixState::default()
+                .with_group(Group::World, -40.0)
+                .with_group(Group::Music, -40.0)
+                .with_group(Group::Hero, -40.0)
+                .with_cutoff(Group::World, 300.0)
+                .with_cutoff(Group::Music, 300.0)
+                .with_cutoff(Group::Hero, 300.0),
+        ),
     ]
 }
 

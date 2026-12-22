@@ -1092,6 +1092,7 @@ dependencies = [
  "gobo-lsp",
  "ron",
  "serde",
+ "symphonia",
 ]
 
 [[package]]

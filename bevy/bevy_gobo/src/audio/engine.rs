@@ -687,6 +687,17 @@ fn drive_music_and_loops(
     }
 }
 
+/// Where each looping effect is in its file (for the music director, which switches tracks on the bar).
+fn read_playheads(mut audio: ResMut<GoboAudio>, loops: Query<(&LoopSound, &Sampler)>) {
+    let mut now = HashMap::new();
+    for (l, sampler) in &loops {
+        if let Some(t) = sampler.try_playhead_seconds() {
+            now.insert(l.id, t.0);
+        }
+    }
+    audio.playheads = now;
+}
+
 /// Hold back the voices with a place: what the game put on them and what the walls between them and the listener do, gliding to the target.
 fn shape_voices(
     audio: Res<GoboAudio>,
@@ -998,6 +1009,7 @@ pub(crate) fn build(app: &mut App, backend: AudioBackend) {
     app.insert_resource(AudioGraphTemplate::Empty);
     app.init_resource::<Probe>();
     app.add_plugins(SeedlingCorePlugin);
+    super::stream::install(app);
     // seedling 0.9 registers the state of the peak meter but not the node itself
     app.register_node::<PeakMeterNode<2>>();
     match backend {
@@ -1021,7 +1033,7 @@ pub(crate) fn build(app: &mut App, backend: AudioBackend) {
     app.add_systems(PreStartup, build_graph.in_set(SeedlingStartupSystems::GraphSetup));
     app.add_systems(
         Update,
-        (load_preloads, spawn_sounds, drive_music_and_loops, shape_voices, finish_dropped, watch_focus, apply_mix, apply_loudness, read_meters, probe_latency)
+        (load_preloads, spawn_sounds, drive_music_and_loops, read_playheads, shape_voices, finish_dropped, watch_focus, apply_mix, apply_loudness, read_meters, probe_latency)
             .chain()
             .run_if(resource_exists::<AudioNodes>)
             .after(crate::ScriptSet::Update),

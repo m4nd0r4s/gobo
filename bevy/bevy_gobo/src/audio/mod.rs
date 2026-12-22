@@ -49,6 +49,7 @@
 mod engine;
 mod mix;
 mod offline;
+mod stream;
 
 use crate::HostCtx;
 use bevy::prelude::*;
@@ -60,6 +61,7 @@ pub use bevy_seedling::prelude::AudioSample;
 pub use engine::{GoboListener, GoboVoice};
 pub use mix::{default_states, Channel, EchoSettings, Group, MixState, OPEN_HZ, SILENT_DB};
 pub use offline::{level_db, write_wav, OfflineAudio, BLOCK, OFFLINE_RATE};
+pub use stream::{StreamedOgg, STEM_EXTENSION};
 
 /// What a game's audio is played with (`GOBO_AUDIO` names it when the game does not).
 #[derive(Resource, Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -476,6 +478,8 @@ pub struct GoboAudio {
     pub(crate) music: Option<MusicRequest>,
     pub(crate) stop_music: Option<f32>,
     pub(crate) loops: HashMap<u64, LoopState>,
+    /// Where the sampler of each looping effect is, in seconds of its file (read from the sampler every frame).
+    pub(crate) playheads: HashMap<u64, f64>,
     next_loop: u64,
     next_voice: u64,
     /// The path of the track that is playing (or fading in).
@@ -540,6 +544,7 @@ impl Default for GoboAudio {
             music: None,
             stop_music: None,
             loops: HashMap::new(),
+            playheads: HashMap::new(),
             next_loop: 1,
             next_voice: 1,
             now_playing: None,
@@ -795,6 +800,12 @@ impl GoboAudio {
         }
     }
 
+    /// Where a looping effect is in its file, in seconds (the sampler's own count, which wraps at each turn of the loop when the length is known). `None` until the voice has a sampler.
+    /// Stems of a track that began in the same frame are on the same frame of their files, so one of them says where all are.
+    pub fn loop_playhead(&self, id: u64) -> Option<f64> {
+        self.playheads.get(&id).copied()
+    }
+
     /// Is this looping effect still going (not stopped)?
     pub fn is_looping(&self, id: u64) -> bool {
         self.loops.get(&id).is_some_and(|l| l.target > 0.0)
@@ -826,6 +837,11 @@ impl GoboAudio {
             self.preload(&format!("{prefix}/{f}"));
         }
         names.len()
+    }
+
+    /// Is this sound loaded (preloaded and ready to start in the same frame as others)?
+    pub fn is_loaded(&self, path: &str, assets: &Assets<AudioSample>) -> bool {
+        self.handles.get(path).is_some_and(|h| assets.contains(h.id()))
     }
 
     /// How many preloaded sounds are decoded and ready.
@@ -913,6 +929,11 @@ impl GoboAudio {
     /// Is the sound log on?
     pub fn logging(&self) -> bool {
         self.log.file.is_some()
+    }
+
+    /// Write a line of the game's own (a director's decision) to the sound log, if it is on.
+    pub fn log_line(&mut self, text: String) {
+        self.log.line(text);
     }
 }
 
