@@ -349,7 +349,7 @@ impl Checker<'_> {
         if let Some(&id) = self.fn_ids.get(&key) {
             return Some(id);
         }
-        if self.fn_sigs.len() > MAX_INSTANCES {
+        if self.instances > MAX_INSTANCES {
             self.err(
                 Diagnostic::error(
                     "E0195",
@@ -389,6 +389,7 @@ impl Checker<'_> {
             );
             return None;
         }
+        self.instances += 1;
         let id = self.fn_sigs.len() as u32;
         self.fn_ids.insert(key.clone(), id);
         self.fn_sigs.push(FnSig {

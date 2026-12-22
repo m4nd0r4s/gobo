@@ -80,6 +80,12 @@ pub enum Binding {
         left: Vec<String>,
         right: Vec<String>,
     },
+    /// A gamepad button with another gamepad button held: `PadChord(hold: "LeftTrigger", button: "DPadLeft")`.
+    /// While the chord is down, a plain `Pad` binding of the same button does not fire (LB + D-pad left is not D-pad left).
+    PadChord {
+        hold: String,
+        button: String,
+    },
     /// A key with modifiers held: `Chord(mods: ["Shift"], key: "W")`. The modifiers are `Shift`,
     /// `Ctrl`, `Alt` and `Cmd` (either side of the keyboard) and must be exactly the ones held;
     /// while a chord is down, a plain binding of the same key does not fire (Shift+W is not W).
@@ -342,6 +348,14 @@ impl Binding {
             Binding::PadAxis(n) => parse_pad_axis(n).map(|_| ()).ok_or_else(|| {
                 format!("`{n}` is not a gamepad axis (LeftStickX, LeftStickY, RightStickX, RightStickY, LeftZ, RightZ)")
             }),
+            Binding::PadChord { hold, button } => {
+                for n in [hold, button] {
+                    if parse_pad(n).is_none() {
+                        return Err(format!("`{n}` is not a gamepad button (South, East, North, West, LeftTrigger, .., DPadUp, ..)"));
+                    }
+                }
+                Ok(())
+            }
             Binding::Stick(n) if n == "Left" || n == "Right" => Ok(()),
             Binding::Stick(n) => Err(format!("`{n}` is not a stick (Left or Right)")),
             Binding::Wheel(n) if n == "X" || n == "Y" => Ok(()),
@@ -391,6 +405,13 @@ impl Binding {
             "mouse" => Binding::Mouse(name.into()),
             "pad" => Binding::Pad(name.into()),
             "padaxis" => Binding::PadAxis(name.into()),
+            "padchord" => {
+                let (hold, button) = name.split_once('+').unwrap_or((name, ""));
+                Binding::PadChord {
+                    hold: hold.into(),
+                    button: button.into(),
+                }
+            }
             "stick" => Binding::Stick(name.into()),
             "wheel" => Binding::Wheel(name.into()),
             "chord" => {
@@ -437,6 +458,7 @@ impl Binding {
             Binding::Mouse(n) => format!("mouse:{n}"),
             Binding::Pad(n) => format!("pad:{n}"),
             Binding::PadAxis(n) => format!("padaxis:{n}"),
+            Binding::PadChord { hold, button } => format!("padchord:{hold}+{button}"),
             Binding::Stick(n) => format!("stick:{n}"),
             Binding::Wheel(n) => format!("wheel:{n}"),
             Binding::KeyAxis { neg, pos } => {
@@ -801,6 +823,8 @@ struct Devices<'a> {
     deadzone: f32,
     /// Keys a chord is using right now: a plain binding of them does not fire.
     taken: Vec<KeyCode>,
+    /// Gamepad buttons a pad chord is using right now: a plain `Pad` binding of them does not fire.
+    taken_pad: Vec<GamepadButton>,
 }
 
 impl Devices<'_> {
@@ -818,6 +842,13 @@ impl Devices<'_> {
         let want: Vec<usize> = mods.iter().filter_map(|m| modifier_id(m)).collect();
         parse_key(key).is_some_and(|k| self.raw(k))
             && (0..4).all(|i| self.modifier(i) == want.contains(&i))
+    }
+    /// Is the pad chord down: both of its buttons, on one pad.
+    fn pad_chord(&self, hold: &str, button: &str) -> bool {
+        match (parse_pad(hold), parse_pad(button)) {
+            (Some(h), Some(b)) => self.pads.iter().any(|p| p.pressed(h) && p.pressed(b)),
+            _ => false,
+        }
     }
     fn any_key(&self, ns: &[String]) -> bool {
         ns.iter().any(|n| self.key(n))
@@ -846,9 +877,11 @@ impl Devices<'_> {
             Binding::Mouse(n) => {
                 f32::from(parse_mouse(n).is_some_and(|m| self.mouse.is_some_and(|b| b.pressed(m))))
             }
-            Binding::Pad(n) => {
-                f32::from(parse_pad(n).is_some_and(|g| self.pads.iter().any(|p| p.pressed(g))))
-            }
+            Binding::Pad(n) => f32::from(
+                parse_pad(n)
+                    .is_some_and(|g| !self.taken_pad.contains(&g) && self.pads.iter().any(|p| p.pressed(g))),
+            ),
+            Binding::PadChord { hold, button } => f32::from(self.pad_chord(hold, button)),
             Binding::PadAxis(n) => parse_pad_axis(n).map_or(0.0, |a| {
                 self.pads
                     .iter()
@@ -950,6 +983,7 @@ fn update_actions(
         }),
         deadzone: global,
         taken: Vec::new(),
+        taken_pad: Vec::new(),
     };
     // the keys a chord holds this frame: plain bindings of them stay quiet
     let taken: Vec<KeyCode> = input
@@ -962,6 +996,15 @@ fn update_actions(
         })
         .collect();
     dev.taken = taken;
+    dev.taken_pad = input
+        .actions
+        .iter()
+        .flat_map(|a| &a.def.bindings)
+        .filter_map(|b| match b {
+            Binding::PadChord { hold, button } if dev.pad_chord(hold, button) => parse_pad(button),
+            _ => None,
+        })
+        .collect();
     let connected = !dev.pads.is_empty();
     let next: Vec<Vec2> = input
         .actions

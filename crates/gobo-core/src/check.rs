@@ -155,6 +155,7 @@ fn check_impl<'a>(
         layout_done: false,
         pending_ftys: Vec::new(),
         fn_sigs: Vec::new(),
+        instances: 0,
         fn_ids: HashMap::new(),
         tparams: Vec::new(),
         generic_fns: HashMap::new(),
@@ -250,6 +251,8 @@ struct Checker<'h> {
     /// Field types of structs created while the declared ones are still being laid out.
     pending_ftys: Vec<(usize, FieldTys)>,
     fn_sigs: Vec<FnSig>,
+    /// How many instances of generic functions were made (see `MAX_INSTANCES`): not the functions the program declares.
+    instances: usize,
     fn_ids: HashMap<String, u32>,
     /// Type parameters of the generic function being instantiated: name -> concrete type.
     tparams: Vec<(String, Ty)>,

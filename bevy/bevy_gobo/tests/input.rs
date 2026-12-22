@@ -658,3 +658,50 @@ fn a_chord_binding_reads_from_the_action_map_file() {
         .is_err()
     );
 }
+
+// ---- pad chords ------------------------------------------------------------------------------
+
+const PAD_MAP: &str = r#"(actions: [
+    (name: "turn_left", kind: Button, bindings: [Pad("DPadLeft")]),
+    (name: "belt2", kind: Button, bindings: [Key("2"), PadChord(hold: "LeftTrigger", button: "DPadLeft")]),
+])"#;
+
+#[test]
+fn a_pad_chord_needs_both_buttons_and_takes_the_plain_button_from_the_other_bindings() {
+    use bevy::input::gamepad::{Gamepad, GamepadButton};
+    let mut app = App::new();
+    app.add_plugins(GoboPlugin);
+    app.add_plugins(GoboInputPlugin::from_text(PAD_MAP));
+    app.insert_resource(ButtonInput::<KeyCode>::default());
+    app.insert_resource(ButtonInput::<MouseButton>::default());
+    let pad = app.world_mut().spawn(Gamepad::default()).id();
+    let mut hold = |app: &mut App, button: GamepadButton, down: bool| {
+        let mut e = app.world_mut().entity_mut(pad);
+        let mut g = e.get_mut::<Gamepad>().unwrap();
+        if down {
+            g.digital_mut().press(button);
+        } else {
+            g.digital_mut().release(button);
+        }
+        app.update();
+    };
+    hold(&mut app, GamepadButton::DPadLeft, true);
+    assert!(st(&app, "turn_left").pressed, "the D-pad alone turns");
+    assert!(!st(&app, "belt2").pressed, "the D-pad alone is not the chord");
+    hold(&mut app, GamepadButton::LeftTrigger, true);
+    assert!(st(&app, "belt2").pressed, "LB + D-pad left");
+    assert!(
+        !st(&app, "turn_left").pressed,
+        "while the chord holds the D-pad, the plain button does nothing"
+    );
+    hold(&mut app, GamepadButton::DPadLeft, false);
+    assert!(!st(&app, "belt2").pressed);
+    let g = GoboInput::from_ron(PAD_MAP).expect("reads");
+    assert_eq!(g.bindings("belt2"), vec!["key:2", "padchord:LeftTrigger+DPadLeft"]);
+    assert!(
+        GoboInput::from_ron(
+            r#"(actions: [(name: "a", kind: Button, bindings: [PadChord(hold: "Nope", button: "South")])])"#
+        )
+        .is_err()
+    );
+}
