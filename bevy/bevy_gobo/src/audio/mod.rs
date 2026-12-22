@@ -226,6 +226,8 @@ pub struct Sound {
     pub cutoff_hz: f32,
     /// The walls the game's [`Occluder`] knows hold this sound back.
     pub occludable: bool,
+    /// From where this sound is judged when it is not as its channel says (`None`: the channel's own, `define_vantage`). A bench places its blows already for the ears and asks for `Vantage::Ears`.
+    pub vantage: Option<Vantage>,
 }
 
 /// What a sound bank says about its own voices.
@@ -272,6 +274,7 @@ impl Sound {
             occlusion: Occlusion::NONE,
             cutoff_hz: OPEN_HZ,
             occludable: false,
+            vantage: None,
         }
     }
     pub fn occlusion(mut self, o: Occlusion) -> Sound {
@@ -284,6 +287,11 @@ impl Sound {
     }
     pub fn occludable(mut self, yes: bool) -> Sound {
         self.occludable = yes;
+        self
+    }
+    /// Judge this sound from elsewhere than its channel does (`Vantage::Ears` for a place that is already the ears' own).
+    pub fn heard_from(mut self, vantage: Vantage) -> Sound {
+        self.vantage = Some(vantage);
         self
     }
     pub fn volume(mut self, v: f32) -> Sound {
@@ -686,7 +694,11 @@ impl GoboAudio {
     }
     /// The point a channel is judged from: the ears, or `pull` metres from them towards the camera.
     pub fn vantage_point(&self, channel: Channel) -> Vec3 {
-        match self.vantage[channel.index()] {
+        self.point_of(self.vantage[channel.index()])
+    }
+    /// The point a vantage is: the ears, or `pull` metres from them towards the camera (or the camera itself when it is nearer).
+    pub fn point_of(&self, vantage: Vantage) -> Vec3 {
+        match vantage {
             Vantage::Ears => self.listener_at,
             Vantage::Camera(pull) => {
                 let to = self.camera_at - self.listener_at;

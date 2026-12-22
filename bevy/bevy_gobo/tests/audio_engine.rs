@@ -732,3 +732,41 @@ fn a_far_camera_is_held_at_the_pull_so_that_the_feet_are_not_out_of_earshot() {
     let d = audio(&mut app).voices.first().and_then(|v| v.distance).expect("the step plays, not out of earshot");
     assert!(d > 3.0 && d < 6.0, "the feet are some metres from where the step is heard: {d}");
 }
+
+#[test]
+fn a_sound_on_a_body_is_heard_from_the_camera_too_and_a_bench_can_ask_for_the_ears() {
+    let mut app = rig(&[("tone", sine(300.0, 3.0, 0.5))]);
+    let hero = app.world_mut().spawn(Transform::from_xyz(0.0, 0.0, 0.0)).id();
+    app.world_mut().spawn((Camera::default(), Transform::from_translation(Vec3::new(0.0, 51.0, 47.6)).looking_at(Vec3::new(0.0, 1.0, 0.0), Vec3::Y)));
+    audio(&mut app).set_listener(ListenerRig { head: Some(hero), offset: Vec3::new(0.0, 1.6, 0.0), facing: None });
+    // a foe 2 m in front of the hero (inside the full-volume range of a bank, as heard from the ears)
+    let foe = app.world_mut().spawn(Transform::from_xyz(0.0, 0.0, -2.0)).id();
+    let spatial = Spatial { min: 2.5, max: 40.0, rolloff: 1.0, muffle: 0.0 };
+    let distance_of = |app: &mut App, sound: Sound| {
+        audio(app).play_sound(sound);
+        seconds(app, 0.2);
+        let d = audio(app).voices.last().and_then(|v| v.distance).expect("it plays");
+        seconds(app, 3.2);
+        d
+    };
+    // from the ears (the default): 2.3 m, no loss
+    let near = distance_of(&mut app, Sound::new("audio/tone.wav").on(Channel::Impacts).following(foe).spatial(spatial));
+    assert!(near < 2.6, "from the ears the foe is about 2 m away: {near}");
+    // from the camera: the foe is farther from the point 3.5 m up the view than from the ears, and the voice stays at the foe for the walls
+    audio(&mut app).define_vantage(Channel::Impacts, Vantage::Camera(3.5));
+    let far = distance_of(&mut app, Sound::new("audio/tone.wav").on(Channel::Impacts).following(foe).spatial(spatial));
+    assert!(far > 4.0, "from the camera the foe is some metres off: {far}");
+    // the voice is carried, not parented: the foe walking away does not take it along
+    audio(&mut app).play_sound(Sound::new("audio/tone.wav").on(Channel::Impacts).following(foe).spatial(spatial));
+    seconds(&mut app, 0.1);
+    app.world_mut().entity_mut(foe).get_mut::<Transform>().unwrap().translation = Vec3::new(30.0, 0.0, -2.0);
+    seconds(&mut app, 0.1);
+    let v = audio(&mut app).voices.last().cloned().expect("it still plays");
+    assert!(v.distance.unwrap() < 8.0, "it stays where the blow was: {:?}", v.distance);
+    seconds(&mut app, 3.2);
+    // a bench places its blows for the ears already and asks for them: the channel's view does not move them
+    let bench = distance_of(&mut app, Sound::new("audio/tone.wav").on(Channel::Impacts).at(Vec3::new(0.0, 1.6, -1.2)).spatial(spatial).heard_from(Vantage::Ears));
+    assert!(bench < 1.5, "a bench blow stays 1.2 m in front of the ears: {bench}");
+    let moved = distance_of(&mut app, Sound::new("audio/tone.wav").on(Channel::Impacts).at(Vec3::new(0.0, 1.6, -1.2)).spatial(spatial));
+    assert!(moved > 3.0, "the same place without the request is judged from the camera: {moved}");
+}

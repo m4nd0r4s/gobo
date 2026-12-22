@@ -479,8 +479,9 @@ fn spawn_sounds(
             Place::On(e) => positions.get(e).ok().map(|t| t.translation()),
         };
         // a channel judged from the camera: the sound is carried to where the ears would have it if they were the camera's (the same distance and side)
-        let from_camera = matches!(audio.vantage[sound.channel.index()], Vantage::Camera(_));
-        let ears = audio.vantage_point(sound.channel);
+        let vantage = sound.vantage.unwrap_or(audio.vantage[sound.channel.index()]);
+        let from_camera = matches!(vantage, Vantage::Camera(_));
+        let ears = audio.point_of(vantage);
         let carried = at.filter(|_| from_camera).map(|p| audio.listener_at + (p - ears));
         let distance = at.map(|p| carried.unwrap_or(p).distance(audio.listener_at));
         let atten = distance.map(|d| attenuation_db(d, &sound.spatial));
@@ -535,7 +536,8 @@ fn spawn_sounds(
         }
         let handle = handle_of(&mut audio, &server, &sound.path);
         let mut placed = here(&sound, listener_at);
-        if let (Some(c), Place::At(_)) = (carried, sound.place) {
+        // a sound that follows a body is carried as it is at this moment and stays there (a blow or a cry is over in a moment), so that it is not parented to the body any more
+        if let (Some(c), Place::At(_) | Place::On(_)) = (carried, sound.place) {
             placed.place = Place::At(c);
         }
         let walls = match (&audio.occluder, at, sound.occludable) {
