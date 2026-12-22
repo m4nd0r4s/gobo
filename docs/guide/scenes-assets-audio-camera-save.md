@@ -92,8 +92,10 @@ audio::stop_music(0.5)
 let fire = audio::play_loop(asset::audio("audio/fire.wav"), 0.2, 1.0)   // a sound that goes on (a fire, a hum); gives an id
 audio::set_loop(fire, 0.5, 1.1)        // louder and a little higher, while it plays
 audio::stop_loop(fire, 0.3)            // fades out over 0.3 s and ends; audio::is_looping(fire) says if it still goes
-audio::set_volume(Bus::Music, 0.4)     // Bus::Master, Bus::Sfx, Bus::Music; 0 to 1
+audio::set_volume(Bus::Music, 0.4)     // Bus::Master, Sfx, Music, Ambience, Voices, Interface; 0 to 1 (each channel is on one bus)
 audio::set_muted(Bus::Master, true)    // muting Master silences everything
+audio::set_hrtf(true)                   // blows, steps, voices and trades through a head model (headphones); saved as prefs.audio.hrtf
+audio::set_mute_unfocused(true)        // silent while the window is behind; saved as prefs.audio.mute_unfocused
 ```
 
 Bevy's audio does the playing (`AudioPlayer`, `PlaybackSettings`, `AudioSink`); a sound's loudness is its volume times its

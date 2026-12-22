@@ -538,3 +538,143 @@ fn walls_between_the_listener_and_a_sound_take_its_level_and_its_highs_and_a_loo
     assert!(db(still) > db(open) - 3.0, "no walls for it: {} dB against {} dB", db(still), db(open));
     let _ = free;
 }
+
+// ---- S8: buses, ducking, head model, focus ----
+
+#[test]
+fn each_bus_scales_its_own_channels_and_leaves_the_others() {
+    let mut app = rig(&[("hum", sine(220.0, 1.0, 0.4))]);
+    let head = app.world_mut().spawn(Transform::default()).id();
+    audio(&mut app).set_listener(ListenerRig { head: Some(head), facing: Some(head), offset: Vec3::ZERO });
+    // the four buses a slider moves, one channel each, played alone
+    let cases = [(Bus::Sfx, Channel::Hero), (Bus::Interface, Channel::Interface), (Bus::Voices, Channel::Voices), (Bus::Ambience, Channel::Beds), (Bus::Music, Channel::Music)];
+    for (bus, channel) in cases {
+        let mut sound = Sound::new("audio/hum.wav").on(channel);
+        if channel.spatial() {
+            sound = sound.at(Vec3::new(0.0, 0.0, -2.0)).spatial(Spatial { min: 2.0, max: 60.0, rolloff: 1.0, muffle: 0.5 });
+        }
+        let id = audio(&mut app).loop_sound(sound);
+        seconds(&mut app, 0.4);
+        let full = rms(&capture(&mut app, 0.3));
+        assert!(full > 0.01, "{channel:?} plays");
+        audio(&mut app).set_volume(bus, 0.5);
+        seconds(&mut app, 0.3);
+        let half = rms(&capture(&mut app, 0.3));
+        assert!((half / full - 0.5).abs() < 0.06, "the {bus:?} bus halves {channel:?}: {half} vs {full}");
+        // another bus does not touch it
+        audio(&mut app).set_volume(bus, 1.0);
+        let other = if bus == Bus::Voices { Bus::Interface } else { Bus::Voices };
+        audio(&mut app).set_volume(other, 0.0);
+        seconds(&mut app, 0.3);
+        let same = rms(&capture(&mut app, 0.3));
+        assert!((same / full - 1.0).abs() < 0.06, "the {other:?} bus leaves {channel:?} alone: {same} vs {full}");
+        audio(&mut app).set_volume(other, 1.0);
+        audio(&mut app).stop_loop(id, 0.05);
+        seconds(&mut app, 0.4);
+    }
+    // the volumes are kept by name, six of them
+    assert_eq!(Bus::ALL.len(), 6);
+    assert_eq!(Channel::Beds.bus(), Bus::Ambience);
+}
+
+#[test]
+fn a_duck_goes_down_holds_and_comes_back_and_ducks_add_up() {
+    let mut app = rig(&[("hum", sine(220.0, 1.0, 0.4)), ("hit", sine(900.0, 0.2, 0.1))]);
+    audio(&mut app).play_loop("audio/hum.wav", 1.0, 1.0);
+    audio(&mut app).define_duck("hurt", DuckSpec::new(0.05, 0.6, 0.5).lower(Channel::Sfx, -8.0));
+    seconds(&mut app, 0.4);
+    let before = rms(&capture(&mut app, 0.3));
+    assert!(audio(&mut app).duck("hurt"));
+    assert!(!audio(&mut app).duck("no such duck"));
+    seconds(&mut app, 0.25);
+    let during = rms(&capture(&mut app, 0.3));
+    let drop = db(during) - db(before);
+    assert!((drop + 8.0).abs() < 1.0, "the duck takes 8 dB: {drop}");
+    assert_eq!(audio(&mut app).ducking().len(), 1);
+    assert!((audio(&mut app).duck_db[Channel::Sfx.index()] + 8.0).abs() < 0.2);
+    // it holds for 0.6 s and is back after the release
+    seconds(&mut app, 1.6);
+    let after = rms(&capture(&mut app, 0.3));
+    assert!((db(after) - db(before)).abs() < 0.3, "it comes back: {}", db(after) - db(before));
+    assert!(audio(&mut app).ducking().is_empty());
+    // two ducks add; the floor is -60
+    audio(&mut app).define_duck("deep", DuckSpec::new(0.02, 1.0, 0.1).lower(Channel::Sfx, -50.0));
+    audio(&mut app).duck("hurt");
+    audio(&mut app).duck("deep");
+    seconds(&mut app, 0.3);
+    assert!((audio(&mut app).duck_db[Channel::Sfx.index()] + 58.0).abs() < 0.5, "-8 and -50 add: {}", audio(&mut app).duck_db[Channel::Sfx.index()]);
+    audio(&mut app).define_duck("deeper", DuckSpec::new(0.02, 1.0, 0.1).lower(Channel::Sfx, -50.0));
+    audio(&mut app).duck("deeper");
+    seconds(&mut app, 0.3);
+    assert!(audio(&mut app).duck_db[Channel::Sfx.index()] >= -60.0);
+}
+
+#[test]
+fn a_duck_can_follow_a_channel_for_as_long_as_it_plays() {
+    let mut app = rig(&[("hum", sine(220.0, 1.0, 0.4)), ("phrase", sine(660.0, 1.0, 0.3))]);
+    audio(&mut app).play_loop("audio/hum.wav", 1.0, 1.0);
+    // the stinger lowers what plays under it (here the hero's channel stands for the music) for as long as it sounds
+    audio(&mut app).define_duck("stinger", DuckSpec::new(0.05, 0.1, 0.4).lower(Channel::Sfx, -6.0).while_playing(Channel::Stingers));
+    seconds(&mut app, 0.4);
+    let before = rms(&capture(&mut app, 0.3));
+    audio(&mut app).play_sound(Sound::new("audio/phrase.wav").on(Channel::Stingers));
+    seconds(&mut app, 0.3);
+    let during = capture(&mut app, 0.3);
+    // the hum alone is ducked 6 dB: take the hum's share by its frequency band is not needed, the phrase is 660 Hz and adds power, so look at the duck instead
+    assert!((audio(&mut app).duck_db[Channel::Sfx.index()] + 6.0).abs() < 0.3, "ducked while the stinger plays");
+    assert!(rms(&during) > 0.0);
+    seconds(&mut app, 1.5);
+    assert!(audio(&mut app).duck_db[Channel::Sfx.index()].abs() < 0.1, "and back after it");
+    let after = rms(&capture(&mut app, 0.3));
+    assert!((db(after) - db(before)).abs() < 0.3);
+}
+
+#[test]
+fn through_a_head_model_a_sound_keeps_its_side_and_falls_with_distance() {
+    let mut app = rig(&[("tone", sine(3000.0, 3.0, 0.5))]);
+    let head = app.world_mut().spawn(Transform::default()).id();
+    audio(&mut app).set_listener(ListenerRig { head: Some(head), facing: Some(head), offset: Vec3::ZERO });
+    audio(&mut app).set_hrtf(true);
+    assert!(audio(&mut app).listening().hrtf);
+    seconds(&mut app, 0.1);
+    let play = |app: &mut App, at: Vec3| {
+        audio(app).play_sound(Sound::new("audio/tone.wav").on(Channel::Impacts).at(at).spatial(Spatial { min: 2.0, max: 60.0, rolloff: 1.0, muffle: 0.5 }));
+        seconds(app, 0.3);
+        let out = capture(app, 1.0);
+        seconds(app, 2.5);
+        out
+    };
+    let left = play(&mut app, Vec3::new(-3.0, 0.0, 0.0));
+    let (l, r) = rms_lr(&left);
+    assert!(l > r * 1.4, "left through the head model: {l} vs {r}");
+    let right = play(&mut app, Vec3::new(3.0, 0.0, 0.0));
+    let (l, r) = rms_lr(&right);
+    assert!(r > l * 1.4, "right through the head model: {l} vs {r}");
+    let near = rms(&play(&mut app, Vec3::new(0.0, 0.0, -4.0)));
+    let far = rms(&play(&mut app, Vec3::new(0.0, 0.0, -16.0)));
+    assert!(near > 0.001, "ahead it is heard");
+    let drop = db(far) - db(near);
+    assert!(drop < -8.0 && drop > -16.0, "four times the distance is about -12 dB through the head model: {drop}");
+    // off again: the plain panner takes the next sounds
+    audio(&mut app).set_hrtf(false);
+    let left = play(&mut app, Vec3::new(-3.0, 0.0, 0.0));
+    let (l, r) = rms_lr(&left);
+    assert!(l > r * 1.4);
+}
+
+#[test]
+fn the_window_behind_silences_the_game_only_when_the_player_asked_for_it() {
+    let mut app = rig(&[("hum", sine(220.0, 1.0, 0.5))]);
+    audio(&mut app).play_loop("audio/hum.wav", 1.0, 1.0);
+    seconds(&mut app, 0.3);
+    let full = rms(&capture(&mut app, 0.3));
+    audio(&mut app).set_focused(false);
+    seconds(&mut app, 0.3);
+    assert!((rms(&capture(&mut app, 0.3)) / full - 1.0).abs() < 0.05, "a window behind changes nothing by default");
+    audio(&mut app).set_mute_unfocused(true);
+    seconds(&mut app, 0.3);
+    assert!(level_db(&capture(&mut app, 0.3)).0 < -80.0, "behind and asked: silence");
+    audio(&mut app).set_focused(true);
+    seconds(&mut app, 0.3);
+    assert!((rms(&capture(&mut app, 0.3)) / full - 1.0).abs() < 0.05, "back in front: back");
+}

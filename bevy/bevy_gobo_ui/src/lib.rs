@@ -51,7 +51,8 @@ use prism_scene::resolve::{self, SceneLoader};
 use prism_scene::sdm::Scene;
 use prism_scene::spawn::{SceneEntityId, SpawnOptions};
 use prism_scene::ui::{self as doc, Builder, StyleSheet, WidgetKind};
-use prism_scene::ui_components::{UiKind, UiRoot, UiWidget};
+use prism_scene::ui_components::{UiRoot, UiWidget};
+pub use prism_scene::ui_components::UiKind;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -68,7 +69,7 @@ mod widgets;
 pub use iface::{interface_for, nodes_enum};
 pub use spawn::check_methods;
 pub use readable::{CardLine, CardRects, CardSpec, Diegetic, Readable, ReadableSet, TextRun};
-pub use widgets::{PartKind, UiBinding, UiDisabled, UiFocus, UiPart};
+pub use widgets::{PartKind, UiBinding, UiDisabled, UiFocus, UiPart, UiUsed};
 
 type Stamp = Option<SystemTime>;
 
@@ -284,6 +285,7 @@ impl Plugin for GoboUiPlugin {
         app.add_message::<bevy::input::keyboard::KeyboardInput>();
         app.add_message::<bevy::input::mouse::MouseWheel>();
         app.init_resource::<widgets::UiFocus>();
+        app.add_message::<widgets::UiUsed>();
         app.insert_resource(ui);
         app.add_plugins(shaders::plugin);
         app.add_plugins(readable::plugin);

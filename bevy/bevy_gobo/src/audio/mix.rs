@@ -115,6 +115,17 @@ impl Channel {
             Channel::Music | Channel::Stingers => Group::Music,
         }
     }
+    /// The bus (the volume slider of the game) the channel is under.
+    pub fn bus(self) -> super::Bus {
+        use super::Bus;
+        match self {
+            Channel::Sfx | Channel::Impacts | Channel::Steps | Channel::Craft | Channel::Hero => Bus::Sfx,
+            Channel::Beds | Channel::Spots => Bus::Ambience,
+            Channel::Voices => Bus::Voices,
+            Channel::Interface => Bus::Interface,
+            Channel::Music | Channel::Stingers => Bus::Music,
+        }
+    }
     /// Does a sound on this channel have a place in the world (distance, side, muffling)?
     pub fn spatial(self) -> bool {
         self.group() == Group::World

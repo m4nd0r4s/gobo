@@ -25,7 +25,7 @@
 //!
 //! **What the module keeps by itself.** The G1 input rebinds (`input::rebind`) are saved as
 //! `prefs.input.<action>` and applied when the game starts again; the volumes and mutes of the
-//! `audio` buses are `prefs.audio.<bus>` (a float) and `prefs.audio.<bus>.muted`.
+//! `audio` buses are `prefs.audio.<bus>` (a float) and `prefs.audio.<bus>.muted`; `prefs.audio.hrtf` and `prefs.audio.mute_unfocused` are the listening settings.
 #![allow(non_snake_case)]
 use crate::audio::{Bus, GoboAudio};
 use crate::{GoboInput, HostCtx};
@@ -349,6 +349,12 @@ fn restore_prefs(
                 audio.set_muted(b, *m);
             }
         }
+        if let Some(SaveValue::Bool(on)) = save.get("prefs.audio.hrtf") {
+            audio.set_hrtf(*on);
+        }
+        if let Some(SaveValue::Bool(on)) = save.get("prefs.audio.mute_unfocused") {
+            audio.set_mute_unfocused(*on);
+        }
         save.audio_seen = audio.version;
     }
 }
@@ -392,6 +398,8 @@ fn persist(
             save.set(&key, SaveValue::Float(f64::from(audio.volume(b))));
             save.set(&format!("{key}.muted"), SaveValue::Bool(audio.is_muted(b)));
         }
+        save.set("prefs.audio.hrtf", SaveValue::Bool(audio.listening().hrtf));
+        save.set("prefs.audio.mute_unfocused", SaveValue::Bool(audio.listening().mute_unfocused));
     }
     let now = time.elapsed_secs_f64();
     let exiting = exits.read().count() > 0;

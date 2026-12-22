@@ -10,7 +10,7 @@ publish.workspace = true
 bevy = { workspace = true, features = ["bevy_log", "bevy_window", "bevy_state", "gamepad", "bevy_camera"] }
 # The audio engine (S1 of the sound sessions): Firewheel through bevy_seedling, with the effects and the loudness analyser.
 # Bevy's own `audio` feature must stay off in the game (two engines would open two devices).
-bevy_seedling = { version = "0.9.0", features = ["effects", "loudness"] }
+bevy_seedling = { version = "0.9.0", features = ["effects", "loudness", "hrtf"] }
 firewheel = { version = "0.15", default-features = false }
 audioadapter-buffers = { version = "5.2", default-features = false, features = ["std"] }
 ron = "0.12"

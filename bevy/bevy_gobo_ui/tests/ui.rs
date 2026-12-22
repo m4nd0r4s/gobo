@@ -336,6 +336,55 @@ fn a_click_calls_the_method_and_sends_the_event() {
     assert_eq!(seen(&app, "clicks"), 1);
 }
 
+#[derive(Resource, Default)]
+struct Used(Vec<(String, f32)>);
+
+fn log_used(mut messages: MessageReader<bevy_gobo_ui::UiUsed>, mut used: ResMut<Used>) {
+    for m in messages.read() {
+        used.0.push((m.method.clone(), m.value));
+    }
+}
+
+#[test]
+fn using_a_widget_sends_what_was_used_for_the_game_to_make_a_sound() {
+    let d = fixture("used", HUD_UI);
+    let mut app = app_in(&d);
+    app.init_resource::<Used>().add_systems(Update, log_used);
+    cmd(&mut app, 1);
+    let play = widget(&app, "play");
+    for i in [Interaction::Hovered, Interaction::Pressed, Interaction::Hovered] {
+        *app.world_mut().get_mut::<Interaction>(play).unwrap() = i;
+        app.update();
+    }
+    app.update();
+    let used = &app.world().resource::<Used>().0;
+    assert_eq!(used, &[("start".to_string(), 0.0)], "a click says its method, once");
+}
+
+#[test]
+fn moving_a_slider_sends_its_new_value_to_the_game() {
+    let ui = HUD_UI.replace(
+        "( id: \"slot\"",
+        "( id: \"volume\", name: \"Volume\", parent: \"root\", components: { \"UiWidget\": ( kind: Slider, on_change: \"start\" ), \"UiSlider\": ( min: 0.0, max: 1.0, value: 1.0, step: 0.05 ) } ),\n        ( id: \"slot\"",
+    );
+    let d = fixture("slider", &ui);
+    let mut app = app_in(&d);
+    app.init_resource::<Used>().add_systems(Update, log_used);
+    cmd(&mut app, 1);
+    let volume = widget(&app, "volume");
+    *app.world_mut().get_mut::<Interaction>(volume).unwrap() = Interaction::Pressed;
+    app.world_mut().get_mut::<bevy::ui::RelativeCursorPosition>(volume).unwrap().normalized = Some(Vec2::new(-0.25, 0.0));
+    app.update();
+    app.update();
+    let used = &app.world().resource::<Used>().0;
+    assert_eq!(used.len(), 1, "{used:?}");
+    assert_eq!(used[0].0, "start");
+    assert!((used[0].1 - 0.25).abs() < 0.001, "a quarter of the way: {}", used[0].1);
+    // the same place again is no change, and so says nothing
+    app.update();
+    assert_eq!(app.world().resource::<Used>().0.len(), 1);
+}
+
 #[test]
 fn bindings_rewrite_the_text_only_when_a_value_changed() {
     let d = fixture("bind", HUD_UI);

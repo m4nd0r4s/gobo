@@ -83,21 +83,30 @@ impl AudioBackend {
     }
 }
 
-/// The three buses of the script API.
+/// The buses of the script API: the volume sliders of a game. `Master` is the end of the chain; the others are each a set of channels
+/// ([`Channel::bus`]): `Sfx` the effects (blows, steps, the trades, the hero's own, the legacy `audio::play`), `Music` the music and its stingers,
+/// `Ambience` the beds and the scattered sounds, `Voices` the creatures, `Interface` the interface sounds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Bus {
     Master = 0,
     Sfx = 1,
     Music = 2,
+    Ambience = 3,
+    Voices = 4,
+    Interface = 5,
 }
 
 impl Bus {
-    pub const ALL: [Bus; 3] = [Bus::Master, Bus::Sfx, Bus::Music];
+    pub const COUNT: usize = 6;
+    pub const ALL: [Bus; 6] = [Bus::Master, Bus::Sfx, Bus::Music, Bus::Ambience, Bus::Voices, Bus::Interface];
     pub fn name(self) -> &'static str {
         match self {
             Bus::Master => "Master",
             Bus::Sfx => "Sfx",
             Bus::Music => "Music",
+            Bus::Ambience => "Ambience",
+            Bus::Voices => "Voices",
+            Bus::Interface => "Interface",
         }
     }
     pub fn from_name(n: &str) -> Option<Bus> {
@@ -413,11 +422,56 @@ pub(crate) struct EchoRun {
     pub(crate) now: EchoSettings,
 }
 
+/// A lowering of some channels while something happens (a heavy blow on the hero, a stinger, a confirmation in the interface):
+/// the channels go down by `db` in `attack` seconds, stay there for `hold` seconds (or for as long as a voice plays on `while_playing`)
+/// and come back in `release`. It sits on top of the mix state, so it works in every state; several ducks add up.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DuckSpec {
+    /// What goes down and by how much (dB, negative).
+    pub channels: Vec<(Channel, f32)>,
+    pub attack: f32,
+    pub hold: f32,
+    pub release: f32,
+    /// Duck for as long as any voice plays on this channel (the stinger over the music), the hold counting from the end of the last.
+    pub while_playing: Option<Channel>,
+}
+
+impl DuckSpec {
+    pub fn new(attack: f32, hold: f32, release: f32) -> DuckSpec {
+        DuckSpec { channels: Vec::new(), attack, hold, release, while_playing: None }
+    }
+    pub fn lower(mut self, channel: Channel, db: f32) -> DuckSpec {
+        self.channels.push((channel, db));
+        self
+    }
+    pub fn while_playing(mut self, channel: Channel) -> DuckSpec {
+        self.while_playing = Some(channel);
+        self
+    }
+}
+
+/// A duck that is defined: how far it is down (0 up, 1 all the way) and for how much longer it holds.
+#[derive(Clone, Debug)]
+pub(crate) struct DuckRun {
+    pub(crate) spec: DuckSpec,
+    pub(crate) level: f32,
+    pub(crate) hold_left: f32,
+}
+
+/// What the game's windows and settings add to the buses besides their volume.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Listening {
+    /// Spatial voices of the blows, steps, creatures and trades are heard through a head model (HRTF): for headphones.
+    pub hrtf: bool,
+    /// No sound while the window is not the one in front.
+    pub mute_unfocused: bool,
+}
+
 /// The audio state scripts (and Rust) drive: bus volumes and mutes, what is queued, what was played.
 #[derive(Resource)]
 pub struct GoboAudio {
-    pub(crate) volume: [f32; 3],
-    pub(crate) muted: [bool; 3],
+    pub(crate) volume: [f32; Bus::COUNT],
+    pub(crate) muted: [bool; Bus::COUNT],
     pub(crate) queue: Vec<Pending>,
     pub(crate) music: Option<MusicRequest>,
     pub(crate) stop_music: Option<f32>,
@@ -447,6 +501,7 @@ pub struct GoboAudio {
     pub(crate) log: SoundLog,
     /// Where the listener is now.
     pub(crate) listener_at: Vec3,
+    pub(crate) listener_rot: Quat,
     /// A loop's new position, to be applied (id, point).
     pub(crate) loop_moves: Vec<(u64, Vec3)>,
     /// When each bank last started a sound (seconds of the real clock), for its minimum interval.
@@ -456,6 +511,12 @@ pub struct GoboAudio {
     /// Channels silenced by hand, and the one channel heard alone (the debug panel; the mix state is left as it is).
     pub channel_muted: [bool; Channel::COUNT],
     pub channel_solo: Option<Channel>,
+    /// The ducks (by name), how far down each channel is by them now (dB), and the settings the player can change.
+    pub(crate) ducks: HashMap<String, DuckRun>,
+    pub duck_db: [f32; Channel::COUNT],
+    pub(crate) listening: Listening,
+    /// Is the game window in front? (Read from the primary window; a test sets it by hand.)
+    pub(crate) focused: bool,
     /// What the game's walls do to a sound (see [`Occluder`]).
     pub(crate) occluder: Option<std::sync::Arc<dyn Occluder>>,
 }
@@ -467,10 +528,14 @@ impl Default for GoboAudio {
             states.insert(name.to_string(), state);
         }
         GoboAudio {
-            volume: [1.0; 3],
-            muted: [false; 3],
+            volume: [1.0; Bus::COUNT],
+            muted: [false; Bus::COUNT],
             channel_muted: [false; Channel::COUNT],
             channel_solo: None,
+            ducks: HashMap::new(),
+            duck_db: [0.0; Channel::COUNT],
+            listening: Listening { hrtf: false, mute_unfocused: false },
+            focused: true,
             queue: Vec::new(),
             music: None,
             stop_music: None,
@@ -506,6 +571,7 @@ impl Default for GoboAudio {
             stats: AudioStats::default(),
             log: SoundLog::from_env(),
             listener_at: Vec3::ZERO,
+            listener_rot: Quat::IDENTITY,
             loop_moves: Vec::new(),
             bank_last: HashMap::new(),
             voices: Vec::new(),
@@ -554,6 +620,58 @@ impl GoboAudio {
         } else {
             one(bus) * one(Bus::Master)
         }
+    }
+    /// What the volume of a channel is multiplied by: its bus times master, zero when either is muted (the debug mute and solo are apart).
+    pub fn channel_gain(&self, c: Channel) -> f32 {
+        self.gain(c.bus())
+    }
+    /// Define a duck (see [`DuckSpec`]); the same name again replaces it.
+    pub fn define_duck(&mut self, name: &str, spec: DuckSpec) {
+        match self.ducks.get_mut(name) {
+            Some(run) => run.spec = spec,
+            None => {
+                self.ducks.insert(name.to_string(), DuckRun { spec, level: 0.0, hold_left: 0.0 });
+            }
+        }
+    }
+    /// Start a duck: its channels go down now and stay for the hold. False when there is no duck of that name.
+    pub fn duck(&mut self, name: &str) -> bool {
+        match self.ducks.get_mut(name) {
+            Some(run) => {
+                run.hold_left = run.hold_left.max(run.spec.hold + run.spec.attack);
+                true
+            }
+            None => false,
+        }
+    }
+    /// The ducks that are down or going down now: name and how far (0 to 1).
+    pub fn ducking(&self) -> Vec<(String, f32)> {
+        let mut v: Vec<(String, f32)> = self.ducks.iter().filter(|(_, r)| r.level > 0.001 || r.hold_left > 0.0).map(|(n, r)| (n.clone(), r.level)).collect();
+        v.sort_by(|a, b| a.0.cmp(&b.0));
+        v
+    }
+    pub fn listening(&self) -> Listening {
+        self.listening
+    }
+    /// HRTF for the voices that start after this (what plays already goes on as it is).
+    pub fn set_hrtf(&mut self, on: bool) {
+        if self.listening.hrtf != on {
+            self.listening.hrtf = on;
+            self.version += 1;
+        }
+    }
+    pub fn set_mute_unfocused(&mut self, on: bool) {
+        if self.listening.mute_unfocused != on {
+            self.listening.mute_unfocused = on;
+            self.version += 1;
+        }
+    }
+    /// Tell the engine whether the window is in front (it reads the primary window by itself; this is for a game with no window and for tests).
+    pub fn set_focused(&mut self, yes: bool) {
+        self.focused = yes;
+    }
+    pub fn focused(&self) -> bool {
+        self.focused
     }
     /// The track that is playing now.
     pub fn music(&self) -> Option<&str> {
@@ -779,6 +897,10 @@ impl GoboAudio {
     }
 
     /// Where the listener is now.
+    /// Which way the listener faces (a rotation: forward is -Z, right is +X).
+    pub fn listener_rotation(&self) -> Quat {
+        self.listener_rot
+    }
     pub fn listener_at(&self) -> Vec3 {
         self.listener_at
     }
@@ -892,7 +1014,7 @@ pub(crate) fn build(app: &mut App) {
 
 /// What scripts compile against besides the functions: the `Bus` enum.
 pub(crate) fn interface() -> &'static str {
-    "@module(\"audio\") enum Bus {\n    Master,\n    Sfx,\n    Music,\n}\n"
+    "@module(\"audio\") enum Bus {\n    Master,\n    Sfx,\n    Music,\n    Ambience,\n    Voices,\n    Interface,\n}\n"
 }
 
 fn audio(ctx: &HostCtx) -> bevy::ecs::world::Mut<'_, GoboAudio> {
@@ -956,6 +1078,22 @@ impl AudioApi {
     #[gobo(values, sig = "(bus: Bus) -> float")]
     pub fn volume(ctx: &mut HostCtx, bus: Value) -> f64 {
         bus_of(&bus).map_or(0.0, |b| f64::from(audio(ctx).volume(b)))
+    }
+    /// Hear the blows, steps, creatures and trades through a head model (for headphones). Saved with the preferences; sounds that start after this use it.
+    pub fn set_hrtf(ctx: &mut HostCtx, on: bool) {
+        audio(ctx).set_hrtf(on);
+    }
+    /// Is HRTF on?
+    pub fn hrtf(ctx: &mut HostCtx) -> bool {
+        audio(ctx).listening().hrtf
+    }
+    /// No sound while the game window is not the one in front. Saved with the preferences.
+    pub fn set_mute_unfocused(ctx: &mut HostCtx, on: bool) {
+        audio(ctx).set_mute_unfocused(on);
+    }
+    /// Is the sound muted while the window is behind?
+    pub fn mute_unfocused(ctx: &mut HostCtx) -> bool {
+        audio(ctx).listening().mute_unfocused
     }
     /// Mute or unmute a bus (muting `Master` silences everything).
     #[gobo(values, sig = "(bus: Bus, muted: bool)")]

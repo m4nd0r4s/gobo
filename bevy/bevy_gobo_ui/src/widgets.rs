@@ -15,6 +15,17 @@ pub struct UiDisabled;
 #[derive(Component, Clone, Copy, Debug)]
 pub struct UiBase(pub Color);
 
+/// Something in the interface was used: a button clicked, a toggle flipped, a slider moved. The sounds of the interface listen to this.
+#[derive(Message, Clone, Debug)]
+pub struct UiUsed {
+    pub entity: Entity,
+    pub kind: UiKind,
+    /// The method the click or the change calls on the controller (`resume`, `master_changed`), empty when there is none.
+    pub method: String,
+    /// The value of a slider (its position, 0 to 1 over its range) or of a toggle (0 or 1); 0 for a click.
+    pub value: f32,
+}
+
 /// A press that began on this widget (a click is a press and a release over it).
 #[derive(Component, Clone, Copy, Debug)]
 struct UiPress;
@@ -54,6 +65,7 @@ pub struct UiFocus {
     changed: Vec<Entity>,
 }
 
+#[derive(Clone, Copy)]
 enum Fire {
     Click(Entity),
     Change(Entity, f32),
@@ -85,6 +97,24 @@ fn send(world: &mut World, node: Entity, fire: Fire) {
         Fire::Click(_) => w.on_click.clone(),
         Fire::Change(..) => w.on_change.clone(),
     };
+    let (kind, shown) = (w.kind, fire);
+    let position = match (kind, world.get::<UiSlider>(node)) {
+        (UiKind::Slider, Some(s)) if (s.max - s.min).abs() > f32::EPSILON => (s.value - s.min) / (s.max - s.min),
+        _ => 0.0,
+    };
+    // a text field that changed is not a sound of the interface; a toggle sends a click and a change, and only the change counts
+    let used = match shown {
+        Fire::Click(_) => kind != UiKind::Toggle,
+        Fire::Change(..) => matches!(kind, UiKind::Slider | UiKind::Toggle),
+    };
+    if used {
+        let value = match (shown, kind) {
+            (Fire::Change(_, v), UiKind::Toggle) => v,
+            (Fire::Change(..), UiKind::Slider) => position,
+            _ => 0.0,
+        };
+        world.write_message(UiUsed { entity: node, kind, method: method.clone(), value });
+    }
     let Some(ty) = ty else {
         return;
     };

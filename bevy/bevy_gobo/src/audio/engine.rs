@@ -41,6 +41,10 @@ pub(crate) struct VoiceShape {
     fresh: bool,
 }
 
+/// A voice that is heard through a head model (HRTF).
+#[derive(Component)]
+struct HrtfVoice;
+
 /// A voice that was dropped: it fades out over `left` seconds and goes.
 #[derive(Component)]
 struct Dropping {
@@ -56,6 +60,8 @@ struct Probe {
 /// Where in the graph things are.
 #[derive(Resource)]
 pub(crate) struct AudioNodes {
+    /// The second pool of the channels that can be heard through a head model.
+    hrtf_pools: [Option<Entity>; Channel::COUNT],
     pools: [Entity; Channel::COUNT],
     filters: [Entity; Group::COUNT],
     meters: [Entity; Group::COUNT],
@@ -79,6 +85,7 @@ macro_rules! pool_labels {
         )*
     };
 }
+pool_labels!(ImpactsHrtfPool, StepsHrtfPool, VoicesHrtfPool, CraftHrtfPool);
 pool_labels!(ImpactsPool, StepsPool, VoicesPool, CraftPool, BedsPool, SpotsPool, HeroPool, MusicPool, StingerPool, InterfacePool);
 
 /// Put the pool label of a channel on a player.
@@ -96,6 +103,38 @@ fn insert_pool(entity: &mut EntityCommands, channel: Channel) {
         Channel::Stingers => entity.insert(StingerPool),
         Channel::Interface => entity.insert(InterfacePool),
     };
+}
+
+/// The world's channels that can be heard through a head model: what is near and has a direction. The beds and the scattered sounds are diffuse and stay on the cheap panner.
+fn hrtf_channel(channel: Channel) -> bool {
+    matches!(channel, Channel::Impacts | Channel::Steps | Channel::Voices | Channel::Craft)
+}
+
+/// Put the HRTF pool label of a channel on a player.
+fn insert_hrtf_pool(entity: &mut EntityCommands, channel: Channel) {
+    match channel {
+        Channel::Impacts => entity.insert(ImpactsHrtfPool),
+        Channel::Steps => entity.insert(StepsHrtfPool),
+        Channel::Voices => entity.insert(VoicesHrtfPool),
+        _ => entity.insert(CraftHrtfPool),
+    };
+}
+
+/// The second pool of a channel: the same voices through a head model. Its voices carry a second volume node for what the walls take off (the HRTF node has no volume of its own).
+fn spawn_hrtf_pool(commands: &mut Commands, channel: Channel) -> Entity {
+    let size = PoolSize(channel.voices()..=channel.voices());
+    let name = Name::new(format!("pool {} (hrtf)", channel.name()));
+    macro_rules! make {
+        ($label:expr) => {
+            commands.spawn((SamplerPool($label), size, name, sample_effects![voice_volume(1.0), VolumeNode::default(), HrtfNode::default()])).id()
+        };
+    }
+    match channel {
+        Channel::Impacts => make!(ImpactsHrtfPool),
+        Channel::Steps => make!(StepsHrtfPool),
+        Channel::Voices => make!(VoicesHrtfPool),
+        _ => make!(CraftHrtfPool),
+    }
 }
 
 fn spawn_pool(commands: &mut Commands, channel: Channel) -> Entity {
@@ -181,6 +220,7 @@ fn build_graph(mut commands: Commands) {
     // the pools: a pool is the volume of its channel; the world's go through a send to the echo
     let mut pools = [Entity::PLACEHOLDER; Channel::COUNT];
     let mut channel_meters = [Entity::PLACEHOLDER; Channel::COUNT];
+    let mut hrtf_pools = [None; Channel::COUNT];
     for c in Channel::ALL {
         let pool = spawn_pool(&mut commands, c);
         let filter = filters[c.group() as usize];
@@ -200,11 +240,16 @@ fn build_graph(mut commands: Commands) {
             .connect(after)
             .head();
         commands.entity(pool).connect(meter);
+        if hrtf_channel(c) {
+            let second = spawn_hrtf_pool(&mut commands, c);
+            commands.entity(second).connect(meter);
+            hrtf_pools[c.index()] = Some(second);
+        }
         channel_meters[c.index()] = meter;
         pools[c.index()] = pool;
     }
     commands.spawn((GoboListener, SpatialListener3D, Transform::default(), Name::new("listener")));
-    commands.insert_resource(AudioNodes { pools, filters, meters, channel_meters, sfx_bus, music_bus, main, limiter, loudness: None, echo, echo_return });
+    commands.insert_resource(AudioNodes { pools, hrtf_pools, filters, meters, channel_meters, sfx_bus, music_bus, main, limiter, loudness: None, echo, echo_return });
 }
 
 /// A volume from an amplitude (1.0 is unity): Firewheel's `Volume::Linear` squares what it is given.
@@ -271,6 +316,7 @@ fn spawn_voice(
     start_at: Option<f64>,
     shape: Occlusion,
     loop_id: Option<u64>,
+    hrtf: bool,
 ) -> Entity {
     let channel = sound.channel;
     let priority = sound.priority.unwrap_or(channel.priority());
@@ -299,7 +345,18 @@ fn spawn_voice(
         Place::At(p) => p,
         _ => Vec3::ZERO,
     };
-    let mut e = if channel.spatial() {
+    let hrtf = hrtf && hrtf_channel(channel);
+    let mut e = if hrtf {
+        let node_hrtf = HrtfNode { distance_attenuation: attenuation, muffle_cutoff_hz: cutoff, ..default() };
+        let wall = VolumeNode { volume: db(shape.db), smooth_seconds: 0.02, ..default() };
+        commands.spawn((
+            base,
+            Transform::from_translation(at),
+            sample_effects![node, wall, node_hrtf],
+            HrtfVoice,
+            VoiceShape { loop_id, explicit: sound.occlusion, cutoff_hz: sound.cutoff_hz, occludable: sound.occludable, now: Occlusion::new(shape.db, cutoff), fresh: true },
+        ))
+    } else if channel.spatial() {
         commands.spawn((
             base,
             Transform::from_translation(at),
@@ -309,7 +366,11 @@ fn spawn_voice(
     } else {
         commands.spawn((base, sample_effects![node]))
     };
-    insert_pool(&mut e, channel);
+    if hrtf {
+        insert_hrtf_pool(&mut e, channel);
+    } else {
+        insert_pool(&mut e, channel);
+    }
     if !looping {
         e.insert(SfxSound);
     }
@@ -469,7 +530,7 @@ fn spawn_sounds(
             _ => Occlusion::NONE,
         };
         let shape = sound.occlusion.and(walls);
-        let entity = spawn_voice(&mut commands, handle, &placed, id, false, sound.volume, None, shape, None);
+        let entity = spawn_voice(&mut commands, handle, &placed, id, false, sound.volume, None, shape, None, audio.listening.hrtf);
         playing.push((entity, priority, id, sound.bank.clone()));
         if let Some(name) = &sound.bank {
             audio.bank_last.insert(name.clone(), now);
@@ -528,7 +589,7 @@ fn drive_music_and_loops(
         let id = audio.next_voice;
         audio.next_voice += 1;
         let sound = Sound::new(&req.path).on(Channel::Music);
-        let e = spawn_voice(&mut commands, handle, &sound, id, true, start, None, Occlusion::NONE, None);
+        let e = spawn_voice(&mut commands, handle, &sound, id, true, start, None, Occlusion::NONE, None, false);
         commands.entity(e).insert(MusicTrack { level: start, target: 1.0, fade: req.fade });
         audio.log.line(format!("{now:.3} music id={id} path={} fade={:.2}", req.path, req.fade));
     }
@@ -613,7 +674,7 @@ fn drive_music_and_loops(
             (Some(o), Some(p), true) => o.between(audio.listener_at, p),
             _ => Occlusion::NONE,
         };
-        let e = spawn_voice(&mut commands, handle, &placed, voice_id, true, sound.volume, from, sound.occlusion.and(walls), Some(id));
+        let e = spawn_voice(&mut commands, handle, &placed, voice_id, true, sound.volume, from, sound.occlusion.and(walls), Some(id), audio.listening.hrtf);
         commands.entity(e).insert(LoopSound { id, level: 1.0 });
         audio.log.line(format!(
             "{now:.3} loop id={voice_id} loop={id} path={} ch={} vol={:.2} pitch={:.2}{}",
@@ -630,11 +691,14 @@ fn drive_music_and_loops(
 fn shape_voices(
     audio: Res<GoboAudio>,
     time: Res<Time<Real>>,
-    mut voices: Query<(&mut VoiceShape, &GlobalTransform, Option<&SampleEffects>), Without<Dropping>>,
+    mut voices: Query<(Entity, &mut VoiceShape, &GlobalTransform, Option<&SampleEffects>), Without<Dropping>>,
     mut nodes: Query<&mut SpatialBasicNode>,
+    mut heads: Query<&mut HrtfNode>,
+    mut walls_db: Query<&mut VolumeNode>,
+    hrtf: Query<(), With<HrtfVoice>>,
 ) {
     let k = (time.delta_secs() / 0.35).min(1.0);
-    for (mut shape, at, effects) in &mut voices {
+    for (entity, mut shape, at, effects) in &mut voices {
         if shape.fresh {
             // the transform of a new voice is not propagated yet: the start already used what the world said
             shape.fresh = false;
@@ -655,6 +719,21 @@ fn shape_voices(
         let hz_now = (now.hz.ln() + (want_hz.ln() - now.hz.ln()) * k).exp().clamp(20.0, OPEN_HZ);
         shape.now = Occlusion { db: db_now, hz: hz_now };
         let Some(effects) = effects else { continue };
+        if hrtf.contains(entity) {
+            if let Some(mut node) = heads.iter_effects_mut(effects).matched().next()
+                && (node.muffle_cutoff_hz - hz_now).abs() > hz_now * 0.01
+            {
+                node.muffle_cutoff_hz = hz_now;
+            }
+            // the second volume node of the voice is the walls' (the first is the voice's own)
+            if let Some(mut wall) = walls_db.iter_effects_mut(effects).matched().nth(1) {
+                let v = db(db_now);
+                if wall.volume != v && (db_now - now.db).abs() > 0.01 {
+                    wall.volume = v;
+                }
+            }
+            continue;
+        }
         if let Some(mut node) = nodes.iter_effects_mut(effects).matched().next() {
             if (node.muffle_cutoff_hz - hz_now).abs() > hz_now * 0.01 {
                 node.muffle_cutoff_hz = hz_now;
@@ -688,6 +767,15 @@ fn finish_dropped(
     }
 }
 
+/// Is the window in front? (the primary window's word, when there is a window)
+fn watch_focus(windows: Query<&bevy::window::Window, With<bevy::window::PrimaryWindow>>, mut audio: ResMut<GoboAudio>) {
+    if let Ok(w) = windows.single()
+        && audio.focused != w.focused
+    {
+        audio.focused = w.focused;
+    }
+}
+
 /// The buses, the mix state and the echo.
 fn apply_mix(
     mut audio: ResMut<GoboAudio>,
@@ -706,9 +794,13 @@ fn apply_mix(
             m.enabled = audio.channel_meters_on;
         }
     }
-    // master is the main bus; the other two are their own joints (a muted master is silence there too)
-    let own = |b: Bus| if audio.muted[b as usize] { 0.0 } else { audio.volume[b as usize] };
-    let (master, sfx, music) = (own(Bus::Master), own(Bus::Sfx), own(Bus::Music));
+    // master is the main bus (and goes silent with the window when the player asked for that); music has its own joint; the other buses are the volume of their channels
+    let mut own = [0.0f32; Bus::COUNT];
+    for b in Bus::ALL {
+        own[b as usize] = if audio.muted[b as usize] { 0.0 } else { audio.volume[b as usize] };
+    }
+    let hush = audio.listening.mute_unfocused && !audio.focused;
+    let (master, music) = (if hush { 0.0 } else { own[Bus::Master as usize] }, own[Bus::Music as usize]);
     let set = |volumes: &mut Query<&mut VolumeNode>, e: Entity, v: Volume| {
         if let Ok(mut n) = volumes.get_mut(e)
             && n.volume != v
@@ -717,7 +809,7 @@ fn apply_mix(
         }
     };
     set(&mut volumes, nodes.main, amp(master));
-    set(&mut volumes, nodes.sfx_bus, amp(sfx));
+    set(&mut volumes, nodes.sfx_bus, Volume::UNITY_GAIN);
     set(&mut volumes, nodes.music_bus, amp(music));
     // the mix state
     let run = &mut audio.mix;
@@ -725,9 +817,47 @@ fn apply_mix(
     let t = if run.fade <= 0.0 { 1.0 } else { run.at / run.fade };
     run.now = run.from.lerp(&run.to, t);
     let now = run.now.clone();
+    // the ducks: each goes down while it is triggered (or while its channel plays) and comes back after the hold
+    let playing: [bool; Channel::COUNT] = {
+        let mut p = [false; Channel::COUNT];
+        for v in &audio.voices {
+            p[v.channel.index()] = true;
+        }
+        p
+    };
+    let mut ducked = [0.0f32; Channel::COUNT];
+    for run in audio.ducks.values_mut() {
+        if let Some(c) = run.spec.while_playing
+            && playing[c.index()]
+        {
+            run.hold_left = run.hold_left.max(run.spec.hold + run.spec.attack);
+        }
+        let down = run.hold_left > 0.0;
+        run.hold_left = (run.hold_left - dt).max(0.0);
+        let rate = if down { 1.0 / run.spec.attack.max(0.005) } else { -1.0 / run.spec.release.max(0.005) };
+        run.level = (run.level + rate * dt).clamp(0.0, 1.0);
+        if run.level > 0.0 {
+            for (c, db) in &run.spec.channels {
+                ducked[c.index()] += db * run.level;
+            }
+        }
+    }
+    for d in &mut ducked {
+        *d = d.max(-60.0);
+    }
+    audio.duck_db = ducked;
     for c in Channel::ALL {
         let silenced = audio.channel_muted[c.index()] || audio.channel_solo.is_some_and(|only| only != c);
-        set(&mut volumes, nodes.pools[c.index()], if silenced { Volume::SILENT } else { db(now.channel_db[c.index()]) });
+        let bus = if c.bus() == Bus::Music { 1.0 } else { own[c.bus() as usize] };
+        let level = if silenced || bus <= 0.0 {
+            Volume::SILENT
+        } else {
+            db(now.channel_db[c.index()] + ducked[c.index()] + 20.0 * bus.log10())
+        };
+        set(&mut volumes, nodes.pools[c.index()], level);
+        if let Some(second) = nodes.hrtf_pools[c.index()] {
+            set(&mut volumes, second, level);
+        }
     }
     for g in Group::ALL {
         if let Ok(mut f) = filters.get_mut(nodes.filters[g as usize]) {
@@ -842,6 +972,7 @@ fn update_listener(
     }
     if let Some(r) = rotation {
         t.rotation = r;
+        audio.listener_rot = r;
     }
     *g = GlobalTransform::from(*t);
 }
@@ -890,7 +1021,7 @@ pub(crate) fn build(app: &mut App, backend: AudioBackend) {
     app.add_systems(PreStartup, build_graph.in_set(SeedlingStartupSystems::GraphSetup));
     app.add_systems(
         Update,
-        (load_preloads, spawn_sounds, drive_music_and_loops, shape_voices, finish_dropped, apply_mix, apply_loudness, read_meters, probe_latency)
+        (load_preloads, spawn_sounds, drive_music_and_loops, shape_voices, finish_dropped, watch_focus, apply_mix, apply_loudness, read_meters, probe_latency)
             .chain()
             .run_if(resource_exists::<AudioNodes>)
             .after(crate::ScriptSet::Update),
