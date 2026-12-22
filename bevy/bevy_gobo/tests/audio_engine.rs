@@ -188,7 +188,7 @@ fn a_sound_has_a_side_and_falls_6_db_for_each_doubling_of_distance() {
     audio(&mut app).set_listener(ListenerRig { head: Some(head), facing: Some(head), offset: Vec3::ZERO });
     seconds(&mut app, 0.1);
     let play = |app: &mut App, at: Vec3| {
-        audio(app).play_sound(Sound::new("audio/tone.wav").on(Channel::Impacts).at(at).spatial(Spatial { min: 2.0, max: 60.0, rolloff: 1.0 }));
+        audio(app).play_sound(Sound::new("audio/tone.wav").on(Channel::Impacts).at(at).spatial(Spatial { min: 2.0, max: 60.0, rolloff: 1.0, muffle: 0.5 }));
         seconds(app, 0.2);
         let out = capture(app, 1.0);
         seconds(app, 2.5);
@@ -209,7 +209,7 @@ fn a_sound_has_a_side_and_falls_6_db_for_each_doubling_of_distance() {
     assert!((drop + 6.0).abs() < 1.0, "doubling the distance (4 m to 8 m) is -6 dB, got {drop}");
     // out of earshot: not played
     let before = audio(&mut app).stats.dropped;
-    audio(&mut app).play_sound(Sound::new("audio/tone.wav").on(Channel::Impacts).at(Vec3::new(0.0, 0.0, -200.0)).spatial(Spatial { min: 2.0, max: 60.0, rolloff: 1.0 }));
+    audio(&mut app).play_sound(Sound::new("audio/tone.wav").on(Channel::Impacts).at(Vec3::new(0.0, 0.0, -200.0)).spatial(Spatial { min: 2.0, max: 60.0, rolloff: 1.0, muffle: 0.5 }));
     seconds(&mut app, 0.1);
     assert_eq!(audio(&mut app).stats.dropped, before + 1);
 }
@@ -466,4 +466,75 @@ fn a_channel_has_its_own_meter_and_can_be_muted_or_heard_alone() {
     step(&mut app, 4);
     let at = audio(&mut app).voices.iter().filter_map(|v| v.at).find(|p| p.x > 1.0);
     assert_eq!(at, Some(Vec3::new(3.0, 0.0, 4.0)));
+}
+
+/// A wall that holds back everything that is on the right (x > 0) of the listener.
+struct Wall(std::sync::Mutex<Occlusion>);
+
+impl Occluder for Wall {
+    fn between(&self, _listener: Vec3, source: Vec3) -> Occlusion {
+        if source.x > 0.0 { *self.0.lock().unwrap() } else { Occlusion::NONE }
+    }
+}
+
+#[test]
+fn a_loop_on_a_world_channel_follows_its_volume() {
+    // the beds are a world channel (with a place in the engine): their loops used to keep the level they started at
+    let mut app = rig(&[("hum", sine(220.0, 0.37, 0.5))]);
+    let id = audio(&mut app).loop_sound(Sound::new("audio/hum.wav").on(Channel::Beds).volume(1.0));
+    seconds(&mut app, 0.5);
+    let full = rms(&capture(&mut app, 1.0));
+    assert!(full > 0.05, "the bed plays: {full}");
+    audio(&mut app).set_loop(id, 0.25, 1.0);
+    seconds(&mut app, 0.3);
+    let quarter = rms(&capture(&mut app, 1.0));
+    assert!((db(quarter) - db(full) + 12.0).abs() < 1.5, "a quarter of the volume is 12 dB less: {} dB against {} dB", db(quarter), db(full));
+}
+
+#[test]
+fn a_loop_that_starts_silent_comes_up_when_it_is_given_a_volume() {
+    let mut app = rig(&[("hum", sine(220.0, 0.37, 0.5))]);
+    let id = audio(&mut app).loop_sound(Sound::new("audio/hum.wav").on(Channel::Beds).volume(0.0));
+    seconds(&mut app, 0.5);
+    assert!(rms(&capture(&mut app, 0.5)) < 0.001, "it is silent");
+    audio(&mut app).set_loop(id, 1.0, 1.0);
+    seconds(&mut app, 0.3);
+    assert!(rms(&capture(&mut app, 0.5)) > 0.05, "and it comes up");
+}
+
+#[test]
+fn walls_between_the_listener_and_a_sound_take_its_level_and_its_highs_and_a_loop_follows_them() {
+    let mut app = rig(&[("high", sine(4000.0, 0.5, 0.5))]);
+    let wall = std::sync::Arc::new(Wall(std::sync::Mutex::new(Occlusion::NONE)));
+    audio(&mut app).set_occluder(wall.clone());
+    let place = Vec3::new(3.0, 0.0, 0.0);
+    let id = audio(&mut app).loop_sound(Sound::new("audio/high.wav").on(Channel::Beds).at(place).occludable(true));
+    seconds(&mut app, 0.5);
+    let open = rms(&capture(&mut app, 1.0));
+    assert!(open > 0.01, "heard in the open: {open}");
+    // a wall comes up: 12 dB less and nothing above 800 Hz (the tone is at 4 kHz)
+    *wall.0.lock().unwrap() = Occlusion::new(-12.0, 800.0);
+    seconds(&mut app, 1.0);
+    let behind = rms(&capture(&mut app, 1.0));
+    assert!(db(behind) < db(open) - 25.0, "behind the wall: {} dB against {} dB", db(behind), db(open));
+    let shaped = audio(&mut app).voices.iter().find(|v| v.path.ends_with("high.wav")).map(|v| v.shaped).unwrap();
+    assert!((shaped.db + 12.0).abs() < 0.5 && (shaped.hz - 800.0).abs() < 20.0, "the voice says what holds it back: {shaped:?}");
+    // the game puts its own on a loop (a room: -6 dB) and takes the wall away
+    *wall.0.lock().unwrap() = Occlusion::NONE;
+    audio(&mut app).set_loop_shape(id, Occlusion::new(-6.0, OPEN_HZ), OPEN_HZ);
+    seconds(&mut app, 1.0);
+    let held = rms(&capture(&mut app, 1.0));
+    assert!((db(held) - db(open) + 6.0).abs() < 1.5, "-6 dB: {} dB against {} dB", db(held), db(open));
+    // and its own cut-off
+    audio(&mut app).set_loop_shape(id, Occlusion::NONE, 800.0);
+    seconds(&mut app, 1.0);
+    assert!(db(rms(&capture(&mut app, 1.0))) < db(open) - 10.0, "a low cut-off takes the highs (the filter is a gentle one)");
+    // a sound that is not `occludable` is not asked of the walls
+    let free = audio(&mut app).loop_sound(Sound::new("audio/high.wav").on(Channel::Beds).at(place));
+    *wall.0.lock().unwrap() = Occlusion::new(-30.0, 300.0);
+    audio(&mut app).stop_loop(id, 0.05);
+    seconds(&mut app, 1.0);
+    let still = rms(&capture(&mut app, 1.0));
+    assert!(db(still) > db(open) - 3.0, "no walls for it: {} dB against {} dB", db(still), db(open));
+    let _ = free;
 }

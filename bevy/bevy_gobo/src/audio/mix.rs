@@ -127,7 +127,7 @@ impl Channel {
             Channel::Steps => 8,
             Channel::Voices => 10,
             Channel::Craft => 4,
-            Channel::Beds => 6,
+            Channel::Beds => 10,
             Channel::Spots => 8,
             Channel::Hero => 6,
             Channel::Music => 8,

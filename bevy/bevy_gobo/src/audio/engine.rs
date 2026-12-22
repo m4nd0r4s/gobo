@@ -29,6 +29,18 @@ pub struct GoboVoice {
     pub bank: Option<String>,
 }
 
+/// What holds a voice with a place back: what the game put on it, what the walls between it and the listener do, and its own cut-off.
+/// The numbers glide to their targets (a third of a second) so that walking through a door is a change of tone and not a click.
+#[derive(Component)]
+pub(crate) struct VoiceShape {
+    loop_id: Option<u64>,
+    explicit: Occlusion,
+    cutoff_hz: f32,
+    occludable: bool,
+    now: Occlusion,
+    fresh: bool,
+}
+
 /// A voice that was dropped: it fades out over `left` seconds and goes.
 #[derive(Component)]
 struct Dropping {
@@ -117,8 +129,11 @@ fn spawn_pool(commands: &mut Commands, channel: Channel) -> Entity {
 
 /// The volume of one voice: it changes fast, so it smooths over 20 ms (a fade of a dropped voice is two of them).
 fn voice_volume(linear: f32) -> VolumeNode {
-    VolumeNode { volume: amp(linear), smooth_seconds: 0.02, ..default() }
+    VolumeNode { volume: amp(linear.max(LOOP_FLOOR)), smooth_seconds: 0.02, ..default() }
 }
+
+/// The least a loop's volume node is given (-70 dB, not heard): a voice that starts or goes fully silent in a node stays silent when the level comes back.
+const LOOP_FLOOR: f32 = 0.0003;
 
 /// Build the graph described at the top of the `mix` module.
 fn build_graph(mut commands: Commands) {
@@ -230,6 +245,12 @@ fn attenuation_db(distance: f32, s: &Spatial) -> f32 {
     20.0 * gain.max(1e-6).log10()
 }
 
+/// The cut-off a source has at its `max` distance for a `muffle` from 0 to 1: none at 0, about 3.5 kHz at 0.5, 600 Hz at 1.
+fn far_cutoff(muffle: f32) -> f32 {
+    let m = muffle.clamp(0.0, 1.0);
+    if m <= 0.0 { OPEN_HZ } else { OPEN_HZ * (600.0 / OPEN_HZ).powf(m) }
+}
+
 fn place_text(place: Place, at: Option<Vec3>) -> String {
     match (place, at) {
         (Place::None, _) => "-".into(),
@@ -248,6 +269,8 @@ fn spawn_voice(
     looping: bool,
     volume: f32,
     start_at: Option<f64>,
+    shape: Occlusion,
+    loop_id: Option<u64>,
 ) -> Entity {
     let channel = sound.channel;
     let priority = sound.priority.unwrap_or(channel.priority());
@@ -268,8 +291,10 @@ fn spawn_voice(
         distance_gain_factor: sound.spatial.rolloff,
         max_distance: sound.spatial.max,
         max_muffle_distance: sound.spatial.max,
+        max_distance_muffle_cutoff_hz: far_cutoff(sound.spatial.muffle),
         ..default()
     };
+    let cutoff = shape.hz.min(sound.cutoff_hz);
     let at = match sound.place {
         Place::At(p) => p,
         _ => Vec3::ZERO,
@@ -278,7 +303,8 @@ fn spawn_voice(
         commands.spawn((
             base,
             Transform::from_translation(at),
-            sample_effects![node, SpatialBasicNode { distance_attenuation: attenuation, ..default() }],
+            sample_effects![node, SpatialBasicNode { distance_attenuation: attenuation, volume: db(shape.db), muffle_cutoff_hz: cutoff, ..default() }],
+            VoiceShape { loop_id, explicit: sound.occlusion, cutoff_hz: sound.cutoff_hz, occludable: sound.occludable, now: Occlusion::new(shape.db, cutoff), fresh: true },
         ))
     } else {
         commands.spawn((base, sample_effects![node]))
@@ -345,16 +371,16 @@ fn spawn_sounds(
     mut audio: ResMut<GoboAudio>,
     server: Res<AssetServer>,
     positions: Query<&GlobalTransform>,
-    live: Query<(Entity, &GoboVoice, Option<&GlobalTransform>), Without<Dropping>>,
+    live: Query<(Entity, &GoboVoice, Option<&GlobalTransform>, Option<&VoiceShape>), Without<Dropping>>,
     mut probe: ResMut<Probe>,
     time: Res<Time<Real>>,
 ) {
     let queue = std::mem::take(&mut audio.queue);
     let listener_at = audio.listener_at;
-    let list = |live: &Query<(Entity, &GoboVoice, Option<&GlobalTransform>), Without<Dropping>>| -> Vec<VoiceInfo> {
+    let list = |live: &Query<(Entity, &GoboVoice, Option<&GlobalTransform>, Option<&VoiceShape>), Without<Dropping>>| -> Vec<VoiceInfo> {
         let mut v: Vec<VoiceInfo> = live
             .iter()
-            .map(|(_, v, t)| VoiceInfo {
+            .map(|(_, v, t, shape)| VoiceInfo {
                 id: v.id,
                 bank: v.bank.clone(),
                 path: v.path.clone(),
@@ -362,6 +388,7 @@ fn spawn_sounds(
                 priority: v.priority,
                 distance: t.filter(|_| v.channel.spatial()).map(|t| t.translation().distance(listener_at)),
                 at: t.filter(|_| v.channel.spatial()).map(|t| t.translation()),
+                shaped: shape.map_or(Occlusion::NONE, |s| s.now),
             })
             .collect();
         v.sort_by_key(|i| i.id);
@@ -375,7 +402,7 @@ fn spawn_sounds(
         return;
     }
     // (entity, priority, id, bank) of what plays, oldest first
-    let mut playing: Vec<(Entity, i32, u64, Option<String>)> = live.iter().map(|(e, v, _)| (e, v.priority, v.id, v.bank.clone())).collect();
+    let mut playing: Vec<(Entity, i32, u64, Option<String>)> = live.iter().map(|(e, v, _, _)| (e, v.priority, v.id, v.bank.clone())).collect();
     playing.sort_by_key(|p| p.2);
     let now = time.elapsed_secs();
     for Pending { id, sound, asked } in queue {
@@ -437,7 +464,12 @@ fn spawn_sounds(
         }
         let handle = handle_of(&mut audio, &server, &sound.path);
         let placed = here(&sound, listener_at);
-        let entity = spawn_voice(&mut commands, handle, &placed, id, false, sound.volume, None);
+        let walls = match (&audio.occluder, at, sound.occludable) {
+            (Some(o), Some(p), true) => o.between(listener_at, p),
+            _ => Occlusion::NONE,
+        };
+        let shape = sound.occlusion.and(walls);
+        let entity = spawn_voice(&mut commands, handle, &placed, id, false, sound.volume, None, shape, None);
         playing.push((entity, priority, id, sound.bank.clone()));
         if let Some(name) = &sound.bank {
             audio.bank_last.insert(name.clone(), now);
@@ -496,7 +528,7 @@ fn drive_music_and_loops(
         let id = audio.next_voice;
         audio.next_voice += 1;
         let sound = Sound::new(&req.path).on(Channel::Music);
-        let e = spawn_voice(&mut commands, handle, &sound, id, true, start, None);
+        let e = spawn_voice(&mut commands, handle, &sound, id, true, start, None, Occlusion::NONE, None);
         commands.entity(e).insert(MusicTrack { level: start, target: 1.0, fade: req.fade });
         audio.log.line(format!("{now:.3} music id={id} path={} fade={:.2}", req.path, req.fade));
     }
@@ -511,7 +543,7 @@ fn drive_music_and_loops(
             continue;
         }
         if let Some(effects) = effects
-            && let Ok(mut v) = volumes.get_effect_mut(effects)
+            && let Some(mut v) = volumes.iter_effects_mut(effects).matched().next()
         {
             let want = amp(t.level);
             if v.volume != want {
@@ -550,9 +582,9 @@ fn drive_music_and_loops(
             continue;
         }
         if let Some(effects) = effects
-            && let Ok(mut v) = volumes.get_effect_mut(effects)
+            && let Some(mut v) = volumes.iter_effects_mut(effects).matched().next()
         {
-            let want = amp(state.sound.volume * l.level);
+            let want = amp((state.sound.volume * l.level).max(LOOP_FLOOR));
             if v.volume != want {
                 v.volume = want;
             }
@@ -573,7 +605,15 @@ fn drive_music_and_loops(
         let voice_id = audio.next_voice;
         audio.next_voice += 1;
         let placed = here(&sound, audio.listener_at);
-        let e = spawn_voice(&mut commands, handle, &placed, voice_id, true, sound.volume, from);
+        let at = match placed.place {
+            Place::At(p) => Some(p),
+            _ => None,
+        };
+        let walls = match (&audio.occluder, at, sound.occludable) {
+            (Some(o), Some(p), true) => o.between(audio.listener_at, p),
+            _ => Occlusion::NONE,
+        };
+        let e = spawn_voice(&mut commands, handle, &placed, voice_id, true, sound.volume, from, sound.occlusion.and(walls), Some(id));
         commands.entity(e).insert(LoopSound { id, level: 1.0 });
         audio.log.line(format!(
             "{now:.3} loop id={voice_id} loop={id} path={} ch={} vol={:.2} pitch={:.2}{}",
@@ -586,6 +626,47 @@ fn drive_music_and_loops(
     }
 }
 
+/// Hold back the voices with a place: what the game put on them and what the walls between them and the listener do, gliding to the target.
+fn shape_voices(
+    audio: Res<GoboAudio>,
+    time: Res<Time<Real>>,
+    mut voices: Query<(&mut VoiceShape, &GlobalTransform, Option<&SampleEffects>), Without<Dropping>>,
+    mut nodes: Query<&mut SpatialBasicNode>,
+) {
+    let k = (time.delta_secs() / 0.35).min(1.0);
+    for (mut shape, at, effects) in &mut voices {
+        if shape.fresh {
+            // the transform of a new voice is not propagated yet: the start already used what the world said
+            shape.fresh = false;
+            continue;
+        }
+        let (explicit, cutoff, occludable) = match shape.loop_id.and_then(|id| audio.loops.get(&id)) {
+            Some(l) => (l.sound.occlusion, l.sound.cutoff_hz, l.sound.occludable),
+            None => (shape.explicit, shape.cutoff_hz, shape.occludable),
+        };
+        let walls = match (&audio.occluder, occludable) {
+            (Some(o), true) => o.between(audio.listener_at, at.translation()),
+            _ => Occlusion::NONE,
+        };
+        let want = explicit.and(walls);
+        let want_hz = want.hz.min(cutoff);
+        let now = shape.now;
+        let db_now = now.db + (want.db - now.db) * k;
+        let hz_now = (now.hz.ln() + (want_hz.ln() - now.hz.ln()) * k).exp().clamp(20.0, OPEN_HZ);
+        shape.now = Occlusion { db: db_now, hz: hz_now };
+        let Some(effects) = effects else { continue };
+        if let Some(mut node) = nodes.iter_effects_mut(effects).matched().next() {
+            if (node.muffle_cutoff_hz - hz_now).abs() > hz_now * 0.01 {
+                node.muffle_cutoff_hz = hz_now;
+            }
+            let v = db(db_now);
+            if node.volume != v && (db_now - now.db).abs() > 0.01 {
+                node.volume = v;
+            }
+        }
+    }
+}
+
 /// Fade out and end the voices that were dropped.
 fn finish_dropped(
     mut commands: Commands,
@@ -595,7 +676,7 @@ fn finish_dropped(
 ) {
     for (e, mut d, effects) in &mut dropping {
         if let Some(effects) = effects
-            && let Ok(mut v) = volumes.get_effect_mut(effects)
+            && let Some(mut v) = volumes.iter_effects_mut(effects).matched().next()
             && v.volume != Volume::SILENT
         {
             v.volume = Volume::SILENT;
@@ -809,7 +890,7 @@ pub(crate) fn build(app: &mut App, backend: AudioBackend) {
     app.add_systems(PreStartup, build_graph.in_set(SeedlingStartupSystems::GraphSetup));
     app.add_systems(
         Update,
-        (load_preloads, spawn_sounds, drive_music_and_loops, finish_dropped, apply_mix, apply_loudness, read_meters, probe_latency)
+        (load_preloads, spawn_sounds, drive_music_and_loops, shape_voices, finish_dropped, apply_mix, apply_loudness, read_meters, probe_latency)
             .chain()
             .run_if(resource_exists::<AudioNodes>)
             .after(crate::ScriptSet::Update),

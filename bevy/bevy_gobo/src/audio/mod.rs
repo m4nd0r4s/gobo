@@ -136,12 +136,47 @@ pub struct Spatial {
     pub min: f32,
     pub max: f32,
     pub rolloff: f32,
+    /// How much of the highs a source loses at `max`, 0 to 1 (0: none, 0.5: down to about 3.5 kHz, 1: down to 600 Hz).
+    pub muffle: f32,
 }
 
 impl Default for Spatial {
     fn default() -> Self {
-        Spatial { min: 2.0, max: 40.0, rolloff: 1.0 }
+        Spatial { min: 2.0, max: 40.0, rolloff: 1.0, muffle: 0.5 }
     }
+}
+
+/// What a wall, a door or a roof does to a sound on its way to the listener: a loss in dB and a low-pass cut-off in Hz.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Occlusion {
+    pub db: f32,
+    pub hz: f32,
+}
+
+impl Occlusion {
+    /// Nothing in the way.
+    pub const NONE: Occlusion = Occlusion { db: 0.0, hz: OPEN_HZ };
+    pub fn new(db: f32, hz: f32) -> Occlusion {
+        Occlusion { db, hz: hz.clamp(20.0, OPEN_HZ) }
+    }
+    /// Two things in the way: the losses add up and the lower cut-off wins.
+    pub fn and(self, other: Occlusion) -> Occlusion {
+        Occlusion { db: self.db + other.db, hz: self.hz.min(other.hz) }
+    }
+    pub fn is_none(&self) -> bool {
+        self.db == 0.0 && self.hz >= OPEN_HZ
+    }
+}
+
+impl Default for Occlusion {
+    fn default() -> Self {
+        Occlusion::NONE
+    }
+}
+
+/// What stands between the listener and a source (the game's spaces, its walls): asked when a sound with a place starts and, for a loop, all the time.
+pub trait Occluder: Send + Sync + 'static {
+    fn between(&self, listener: Vec3, source: Vec3) -> Occlusion;
 }
 
 /// A sound with everything a game can say about it. `audio::play` is
@@ -164,6 +199,12 @@ pub struct Sound {
     pub detail: String,
     /// How many of the bank may sound at once and how often (set by the bank).
     pub limit: Option<VoiceLimit>,
+    /// A loss and a cut-off the game puts on this sound by hand (a bed heard from inside a house). A loop can change it with [`GoboAudio::set_loop_shape`].
+    pub occlusion: Occlusion,
+    /// A low-pass cut-off by a parameter of the bank (rain that is heavier is brighter): `OPEN_HZ` is none.
+    pub cutoff_hz: f32,
+    /// The walls the game's [`Occluder`] knows hold this sound back.
+    pub occludable: bool,
 }
 
 /// What a sound bank says about its own voices.
@@ -189,6 +230,8 @@ pub struct VoiceInfo {
     pub distance: Option<f32>,
     /// Where it sounds from, for a sound that has a place (the debug tools draw it).
     pub at: Option<Vec3>,
+    /// What holds it back now (the walls between it and the listener, what the game put on it).
+    pub shaped: Occlusion,
 }
 
 impl Sound {
@@ -205,7 +248,22 @@ impl Sound {
             bank: None,
             detail: String::new(),
             limit: None,
+            occlusion: Occlusion::NONE,
+            cutoff_hz: OPEN_HZ,
+            occludable: false,
         }
+    }
+    pub fn occlusion(mut self, o: Occlusion) -> Sound {
+        self.occlusion = o;
+        self
+    }
+    pub fn cutoff(mut self, hz: f32) -> Sound {
+        self.cutoff_hz = hz.clamp(20.0, OPEN_HZ);
+        self
+    }
+    pub fn occludable(mut self, yes: bool) -> Sound {
+        self.occludable = yes;
+        self
     }
     pub fn volume(mut self, v: f32) -> Sound {
         self.volume = v.max(0.0);
@@ -398,6 +456,8 @@ pub struct GoboAudio {
     /// Channels silenced by hand, and the one channel heard alone (the debug panel; the mix state is left as it is).
     pub channel_muted: [bool; Channel::COUNT],
     pub channel_solo: Option<Channel>,
+    /// What the game's walls do to a sound (see [`Occluder`]).
+    pub(crate) occluder: Option<std::sync::Arc<dyn Occluder>>,
 }
 
 impl Default for GoboAudio {
@@ -449,6 +509,7 @@ impl Default for GoboAudio {
             loop_moves: Vec::new(),
             bank_last: HashMap::new(),
             voices: Vec::new(),
+            occluder: None,
         }
     }
 }
@@ -584,6 +645,21 @@ impl GoboAudio {
                 l.sound.pitch = clean_pitch(pitch);
             }
         }
+    }
+
+    /// Change what a loop is held back by (a loss, a cut-off) and its own cut-off. Both glide: the change is heard over a third of a second.
+    pub fn set_loop_shape(&mut self, id: u64, occlusion: Occlusion, cutoff_hz: f32) {
+        if let Some(l) = self.loops.get_mut(&id)
+            && l.target > 0.0
+        {
+            l.sound.occlusion = occlusion;
+            l.sound.cutoff_hz = cutoff_hz.clamp(20.0, OPEN_HZ);
+        }
+    }
+
+    /// Say what stands between the listener and a source: a sound that is `occludable` and has a place asks it when it starts, a loop all the time.
+    pub fn set_occluder(&mut self, occluder: std::sync::Arc<dyn Occluder>) {
+        self.occluder = Some(occluder);
     }
 
     /// Move a looping sound that has a place.
