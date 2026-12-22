@@ -518,6 +518,12 @@ pub struct GoboAudio {
     /// The ducks (by name), how far down each channel is by them now (dB), and the settings the player can change.
     pub(crate) ducks: HashMap<String, DuckRun>,
     pub duck_db: [f32; Channel::COUNT],
+    /// How much of each world channel goes to the echo (dB; `None`: none). Starts as `Channel::echo_send_db`.
+    pub(crate) sends: [Option<f32>; Channel::COUNT],
+    /// A fixed gain per channel (dB) added to every mix state: the balance of the game, which no state has to repeat.
+    pub(crate) trim_db: [f32; Channel::COUNT],
+    /// The volumes a game starts a player with and the version of that choice (`set_default_volumes`); applied once, by `save.rs` or by the engine when there is no save.
+    pub(crate) defaults: Option<(u32, Vec<(Bus, f32)>)>,
     pub(crate) listening: Listening,
     /// Is the game window in front? (Read from the primary window; a test sets it by hand.)
     pub(crate) focused: bool,
@@ -538,6 +544,15 @@ impl Default for GoboAudio {
             channel_solo: None,
             ducks: HashMap::new(),
             duck_db: [0.0; Channel::COUNT],
+            sends: {
+                let mut sends = [None; Channel::COUNT];
+                for c in Channel::ALL {
+                    sends[c.index()] = c.echo_send_db();
+                }
+                sends
+            },
+            trim_db: [0.0; Channel::COUNT],
+            defaults: None,
             listening: Listening { hrtf: false, mute_unfocused: false },
             focused: true,
             queue: Vec::new(),
@@ -629,6 +644,29 @@ impl GoboAudio {
     /// What the volume of a channel is multiplied by: its bus times master, zero when either is muted (the debug mute and solo are apart).
     pub fn channel_gain(&self, c: Channel) -> f32 {
         self.gain(c.bus())
+    }
+    /// How much of a world channel goes to the echo of the place (dB; `None` or below -80: none). A close sound is sent little, so that the echo colours the place and
+    /// does not make a room of it.
+    pub fn define_send(&mut self, channel: Channel, db: Option<f32>) {
+        if channel.group() == Group::World {
+            self.sends[channel.index()] = db.filter(|d| *d > SILENT_DB);
+        }
+    }
+    /// A fixed gain for a channel (dB), on top of every mix state and duck.
+    pub fn define_trim(&mut self, channel: Channel, db: f32) {
+        self.trim_db[channel.index()] = db.clamp(-40.0, 24.0);
+    }
+    pub fn trim(&self, channel: Channel) -> f32 {
+        self.trim_db[channel.index()]
+    }
+    /// The echo send of a channel (dB).
+    pub fn send_db(&self, channel: Channel) -> Option<f32> {
+        self.sends[channel.index()]
+    }
+    /// The volumes a player starts with (`version` goes up when the choice changes). A bus a player never moved takes its default; one saved at the old default
+    /// (full, 1.0) under an older version takes the new one; one the player moved to something else is left. Applied once the save is read (see `save.rs`).
+    pub fn set_default_volumes(&mut self, version: u32, volumes: &[(Bus, f32)]) {
+        self.defaults = Some((version, volumes.to_vec()));
     }
     /// Define a duck (see [`DuckSpec`]); the same name again replaces it.
     pub fn define_duck(&mut self, name: &str, spec: DuckSpec) {
@@ -1025,6 +1063,11 @@ fn bus_of(v: &Value) -> Option<Bus> {
 /// plugin of a bare headless app keeps the books only).
 pub(crate) fn build(app: &mut App) {
     app.init_resource::<GoboAudio>();
+    // the default volumes of a game: with a save file `save.rs` applies them once the saved preferences are in; without one they are just the starting volumes
+    app.add_systems(
+        Update,
+        crate::save::apply_default_volumes_unsaved.run_if(not(resource_exists::<crate::save::PrefsSaved>)).run_if(|a: Res<GoboAudio>| a.defaults.is_some()),
+    );
     let backend = app
         .world()
         .get_resource::<AudioBackend>()

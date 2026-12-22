@@ -75,6 +75,8 @@ pub(crate) struct AudioNodes {
     loudness: Option<Entity>,
     echo: Entity,
     echo_return: Entity,
+    /// The send of each world channel to the echo.
+    sends: [Option<Entity>; Channel::COUNT],
 }
 
 macro_rules! pool_labels {
@@ -221,19 +223,20 @@ fn build_graph(mut commands: Commands) {
     let mut pools = [Entity::PLACEHOLDER; Channel::COUNT];
     let mut channel_meters = [Entity::PLACEHOLDER; Channel::COUNT];
     let mut hrtf_pools = [None; Channel::COUNT];
+    let mut send_nodes = [None; Channel::COUNT];
     for c in Channel::ALL {
         let pool = spawn_pool(&mut commands, c);
         let filter = filters[c.group() as usize];
-        // the pool goes through its own meter, then on to the echo send or the group
-        let after = match c.echo_send_db() {
-            Some(db) => {
-                let send = commands
-                    .spawn((SendNode::new(Volume::Decibels(db), echo), Name::new(format!("send {}", c.name()))))
-                    .connect(filter)
-                    .head();
-                send
-            }
-            None => filter,
+        // the pool goes through its own meter, then on to the echo send (every world channel has one, its level is the mix's) or the group
+        let after = if c.group() == Group::World {
+            let send = commands
+                .spawn((SendNode::new(c.echo_send_db().map_or(Volume::SILENT, Volume::Decibels), echo), Name::new(format!("send {}", c.name()))))
+                .connect(filter)
+                .head();
+            send_nodes[c.index()] = Some(send);
+            send
+        } else {
+            filter
         };
         let meter = commands
             .spawn((PeakMeterNode::<2> { enabled: false }, Name::new(format!("meter {}", c.name()))))
@@ -249,7 +252,7 @@ fn build_graph(mut commands: Commands) {
         pools[c.index()] = pool;
     }
     commands.spawn((GoboListener, SpatialListener3D, Transform::default(), Name::new("listener")));
-    commands.insert_resource(AudioNodes { pools, hrtf_pools, filters, meters, channel_meters, sfx_bus, music_bus, main, limiter, loudness: None, echo, echo_return });
+    commands.insert_resource(AudioNodes { pools, hrtf_pools, filters, meters, channel_meters, sfx_bus, music_bus, main, limiter, loudness: None, echo, echo_return, sends: send_nodes });
 }
 
 /// A volume from an amplitude (1.0 is unity): Firewheel's `Volume::Linear` squares what it is given.
@@ -796,6 +799,7 @@ fn apply_mix(
     mut filters: Query<&mut FastLowpassNode<2>>,
     mut reverbs: Query<&mut FreeverbNode>,
     mut channel_meters: Query<&mut PeakMeterNode<2>>,
+    mut sends: Query<&mut SendNode>,
 ) {
     let dt = time.delta_secs();
     for c in Channel::ALL {
@@ -863,7 +867,7 @@ fn apply_mix(
         let level = if silenced || bus <= 0.0 {
             Volume::SILENT
         } else {
-            db(now.channel_db[c.index()] + ducked[c.index()] + 20.0 * bus.log10())
+            db(now.channel_db[c.index()] + audio.trim_db[c.index()] + ducked[c.index()] + 20.0 * bus.log10())
         };
         set(&mut volumes, nodes.pools[c.index()], level);
         if let Some(second) = nodes.hrtf_pools[c.index()] {
@@ -875,6 +879,17 @@ fn apply_mix(
             let hz = now.cutoff_hz[g as usize].clamp(20.0, OPEN_HZ);
             if (f.cutoff_hz - hz).abs() > 0.5 {
                 f.cutoff_hz = hz;
+            }
+        }
+    }
+    // how much of each channel goes to the echo
+    for c in Channel::ALL {
+        if let Some(e) = nodes.sends[c.index()]
+            && let Ok(mut send) = sends.get_mut(e)
+        {
+            let want = audio.sends[c.index()].map_or(Volume::SILENT, Volume::Decibels);
+            if send.send_volume != want {
+                send.send_volume = want;
             }
         }
     }

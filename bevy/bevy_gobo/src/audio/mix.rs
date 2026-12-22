@@ -159,15 +159,16 @@ impl Channel {
             Channel::Stingers => 10,
         }
     }
-    /// How much of the channel goes to the echo of the place (dB; `None` is no send).
+    /// How much of the channel goes to the echo of the place at the start (dB; `None` is no send). A game gives its own with `GoboAudio::define_send`
+    /// (`prism.sound` reads them from the mix data): near, close sounds are sent little, so that the echo only colours the place.
     pub fn echo_send_db(self) -> Option<f32> {
         match self {
-            Channel::Impacts => Some(-12.0),
-            Channel::Steps => Some(-14.0),
-            Channel::Voices => Some(-10.0),
-            Channel::Craft => Some(-12.0),
-            Channel::Beds => Some(-20.0),
-            Channel::Spots => Some(-10.0),
+            Channel::Impacts => Some(-16.0),
+            Channel::Steps => Some(-20.0),
+            Channel::Voices => Some(-14.0),
+            Channel::Craft => Some(-14.0),
+            Channel::Beds => Some(-40.0),
+            Channel::Spots => Some(-16.0),
             _ => None,
         }
     }
@@ -277,7 +278,6 @@ pub fn default_states() -> Vec<(&'static str, MixState)> {
         (
             "scene",
             MixState::default()
-                .with_channel(Channel::Music, 2.0)
                 .with_channel(Channel::Voices, 2.0)
                 .with_channel(Channel::Beds, -4.0),
         ),
