@@ -678,3 +678,57 @@ fn the_window_behind_silences_the_game_only_when_the_player_asked_for_it() {
     seconds(&mut app, 0.3);
     assert!((rms(&capture(&mut app, 0.3)) / full - 1.0).abs() < 0.05, "back in front: back");
 }
+
+#[test]
+fn a_channel_heard_from_the_camera_is_as_far_as_the_camera_is_and_not_as_far_as_the_ears() {
+    let mut app = rig(&[("tone", sine(300.0, 3.0, 0.5))]);
+    // the hero: the ears 1.6 m over the feet. The camera is behind and above, looking at him (down -Z), and turns the listener
+    let hero = app.world_mut().spawn(Transform::from_xyz(0.0, 0.0, 0.0)).id();
+    app.world_mut().spawn((Camera::default(), Transform::from_xyz(0.0, 3.0, 6.0).looking_at(Vec3::new(0.0, 1.0, 0.0), Vec3::Y)));
+    audio(&mut app).set_listener(ListenerRig { head: Some(hero), offset: Vec3::new(0.0, 1.6, 0.0), facing: None });
+    seconds(&mut app, 0.1);
+    let cam = audio(&mut app).camera_at();
+    assert!((cam - Vec3::new(0.0, 3.0, 6.0)).length() < 1e-3, "the engine knows where the camera is: {cam}");
+    let spatial = Spatial { min: 2.0, max: 40.0, rolloff: 1.0, muffle: 0.0 };
+    let play = |app: &mut App, at: Vec3| {
+        audio(app).play_sound(Sound::new("audio/tone.wav").on(Channel::Steps).at(at).spatial(spatial));
+        seconds(app, 0.2);
+        let out = capture(app, 0.8);
+        let voices = audio(app).voices.clone();
+        seconds(app, 2.5);
+        (out, voices)
+    };
+    // the feet, heard from the ears: inside the minimum distance, no loss
+    let (ears, _) = play(&mut app, Vec3::ZERO);
+    audio(&mut app).define_vantage(Channel::Steps, Vantage::Camera(1000.0));
+    let (camera, voices) = play(&mut app, Vec3::ZERO);
+    let drop = db(rms(&camera)) - db(rms(&ears));
+    let want = -20.0 * (Vec3::new(0.0, 3.0, 6.0).length() / 2.0).log10();
+    assert!((drop - want).abs() < 1.5, "from the camera the feet are {:.1} m away: {want:.1} dB under what the ears give, got {drop:.1}", Vec3::new(0.0, 3.0, 6.0).length());
+    // the voice list says where the sound is (the feet), and how far it is from where it is heard
+    let v = voices.first().expect("the step is in the voice list");
+    assert!(v.at.unwrap().length() < 1e-3, "the voice is at the feet: {:?}", v.at);
+    // the side is the camera's: a step to the right of the camera's view is on the right
+    let (right, _) = play(&mut app, Vec3::new(4.0, 0.0, 0.0));
+    let (l, r) = rms_lr(&right);
+    assert!(r > l * 1.5, "to the right of the camera it is on the right: {l} vs {r}");
+}
+
+#[test]
+fn a_far_camera_is_held_at_the_pull_so_that_the_feet_are_not_out_of_earshot() {
+    let mut app = rig(&[("tone", sine(300.0, 3.0, 0.5))]);
+    let hero = app.world_mut().spawn(Transform::from_xyz(0.0, 0.0, 0.0)).id();
+    // an orthographic camera 70 m off along the view
+    app.world_mut().spawn((Camera::default(), Transform::from_translation(Vec3::new(0.0, 51.0, 47.6)).looking_at(Vec3::new(0.0, 1.0, 0.0), Vec3::Y)));
+    audio(&mut app).set_listener(ListenerRig { head: Some(hero), offset: Vec3::new(0.0, 1.6, 0.0), facing: None });
+    audio(&mut app).define_vantage(Channel::Steps, Vantage::Camera(3.5));
+    seconds(&mut app, 0.1);
+    let point = audio(&mut app).vantage_point(Channel::Steps);
+    let from_ears = (point - audio(&mut app).listener_at()).length();
+    assert!((from_ears - 3.5).abs() < 1e-3, "the point is 3.5 m from the ears towards the camera: {from_ears}");
+    let spatial = Spatial { min: 2.0, max: 26.0, rolloff: 1.0, muffle: 0.0 };
+    audio(&mut app).play_sound(Sound::new("audio/tone.wav").on(Channel::Steps).at(Vec3::ZERO).spatial(spatial));
+    seconds(&mut app, 0.2);
+    let d = audio(&mut app).voices.first().and_then(|v| v.distance).expect("the step plays, not out of earshot");
+    assert!(d > 3.0 && d < 6.0, "the feet are some metres from where the step is heard: {d}");
+}

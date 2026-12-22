@@ -157,6 +157,16 @@ impl Default for Spatial {
     }
 }
 
+/// From where a channel's sounds are judged: the distance, the loss of level and the side. `Ears` is the listener (the hero's head). `Camera(pull)` is a point on the way from
+/// the ears to the active camera, `pull` metres out (or the camera itself when it is nearer): in third person a footfall at the hero's feet is as far as that point is from the
+/// feet, and not a hand's breadth from the ears. A far camera (the game's is an orthographic one, 70 m off) is why the point is held at `pull` and not at the camera.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub enum Vantage {
+    #[default]
+    Ears,
+    Camera(f32),
+}
+
 /// What a wall, a door or a roof does to a sound on its way to the listener: a loss in dB and a low-pass cut-off in Hz.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Occlusion {
@@ -522,6 +532,10 @@ pub struct GoboAudio {
     pub(crate) sends: [Option<f32>; Channel::COUNT],
     /// A fixed gain per channel (dB) added to every mix state: the balance of the game, which no state has to repeat.
     pub(crate) trim_db: [f32; Channel::COUNT],
+    /// From where each channel is judged (`define_vantage`).
+    pub(crate) vantage: [Vantage; Channel::COUNT],
+    /// Where the active camera is (the listener's place when there is no camera).
+    pub(crate) camera_at: Vec3,
     /// The volumes a game starts a player with and the version of that choice (`set_default_volumes`); applied once, by `save.rs` or by the engine when there is no save.
     pub(crate) defaults: Option<(u32, Vec<(Bus, f32)>)>,
     pub(crate) listening: Listening,
@@ -552,6 +566,8 @@ impl Default for GoboAudio {
                 sends
             },
             trim_db: [0.0; Channel::COUNT],
+            vantage: [Vantage::Ears; Channel::COUNT],
+            camera_at: Vec3::ZERO,
             defaults: None,
             listening: Listening { hrtf: false, mute_unfocused: false },
             focused: true,
@@ -658,6 +674,30 @@ impl GoboAudio {
     }
     pub fn trim(&self, channel: Channel) -> f32 {
         self.trim_db[channel.index()]
+    }
+    /// From where the sounds of a world channel with a place are judged (`Vantage::Camera`: the distance, the level and the side are a point towards the camera's, whatever the listener is).
+    pub fn define_vantage(&mut self, channel: Channel, vantage: Vantage) {
+        if channel.group() == Group::World {
+            self.vantage[channel.index()] = vantage;
+        }
+    }
+    pub fn vantage(&self, channel: Channel) -> Vantage {
+        self.vantage[channel.index()]
+    }
+    /// The point a channel is judged from: the ears, or `pull` metres from them towards the camera.
+    pub fn vantage_point(&self, channel: Channel) -> Vec3 {
+        match self.vantage[channel.index()] {
+            Vantage::Ears => self.listener_at,
+            Vantage::Camera(pull) => {
+                let to = self.camera_at - self.listener_at;
+                let d = to.length();
+                if d <= pull.max(0.0) || d < 1e-3 { self.camera_at } else { self.listener_at + to / d * pull.max(0.0) }
+            }
+        }
+    }
+    /// Where the active camera is.
+    pub fn camera_at(&self) -> Vec3 {
+        self.camera_at
     }
     /// The echo send of a channel (dB).
     pub fn send_db(&self, channel: Channel) -> Option<f32> {

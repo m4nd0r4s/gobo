@@ -39,6 +39,8 @@ pub(crate) struct VoiceShape {
     occludable: bool,
     now: Occlusion,
     fresh: bool,
+    /// Where the sound really is, when the voice was moved to be heard from the camera (`Vantage::Camera`): the walls are asked about this point.
+    real: Option<Vec3>,
 }
 
 /// A voice that is heard through a head model (HRTF).
@@ -320,6 +322,7 @@ fn spawn_voice(
     shape: Occlusion,
     loop_id: Option<u64>,
     hrtf: bool,
+    real: Option<Vec3>,
 ) -> Entity {
     let channel = sound.channel;
     let priority = sound.priority.unwrap_or(channel.priority());
@@ -357,14 +360,14 @@ fn spawn_voice(
             Transform::from_translation(at),
             sample_effects![node, wall, node_hrtf],
             HrtfVoice,
-            VoiceShape { loop_id, explicit: sound.occlusion, cutoff_hz: sound.cutoff_hz, occludable: sound.occludable, now: Occlusion::new(shape.db, cutoff), fresh: true },
+            VoiceShape { loop_id, explicit: sound.occlusion, cutoff_hz: sound.cutoff_hz, occludable: sound.occludable, now: Occlusion::new(shape.db, cutoff), fresh: true, real },
         ))
     } else if channel.spatial() {
         commands.spawn((
             base,
             Transform::from_translation(at),
             sample_effects![node, SpatialBasicNode { distance_attenuation: attenuation, volume: db(shape.db), muffle_cutoff_hz: cutoff, ..default() }],
-            VoiceShape { loop_id, explicit: sound.occlusion, cutoff_hz: sound.cutoff_hz, occludable: sound.occludable, now: Occlusion::new(shape.db, cutoff), fresh: true },
+            VoiceShape { loop_id, explicit: sound.occlusion, cutoff_hz: sound.cutoff_hz, occludable: sound.occludable, now: Occlusion::new(shape.db, cutoff), fresh: true, real },
         ))
     } else {
         commands.spawn((base, sample_effects![node]))
@@ -451,7 +454,7 @@ fn spawn_sounds(
                 channel: v.channel,
                 priority: v.priority,
                 distance: t.filter(|_| v.channel.spatial()).map(|t| t.translation().distance(listener_at)),
-                at: t.filter(|_| v.channel.spatial()).map(|t| t.translation()),
+                at: t.filter(|_| v.channel.spatial()).map(|t| shape.and_then(|s| s.real).unwrap_or(t.translation())),
                 shaped: shape.map_or(Occlusion::NONE, |s| s.now),
             })
             .collect();
@@ -475,7 +478,11 @@ fn spawn_sounds(
             Place::At(p) => Some(p),
             Place::On(e) => positions.get(e).ok().map(|t| t.translation()),
         };
-        let distance = at.map(|p| p.distance(audio.listener_at));
+        // a channel judged from the camera: the sound is carried to where the ears would have it if they were the camera's (the same distance and side)
+        let from_camera = matches!(audio.vantage[sound.channel.index()], Vantage::Camera(_));
+        let ears = audio.vantage_point(sound.channel);
+        let carried = at.filter(|_| from_camera).map(|p| audio.listener_at + (p - ears));
+        let distance = at.map(|p| carried.unwrap_or(p).distance(audio.listener_at));
         let atten = distance.map(|d| attenuation_db(d, &sound.spatial));
         let priority = sound.priority.unwrap_or(sound.channel.priority());
         let bank = bank_text(&sound);
@@ -527,13 +534,16 @@ fn spawn_sounds(
             }
         }
         let handle = handle_of(&mut audio, &server, &sound.path);
-        let placed = here(&sound, listener_at);
+        let mut placed = here(&sound, listener_at);
+        if let (Some(c), Place::At(_)) = (carried, sound.place) {
+            placed.place = Place::At(c);
+        }
         let walls = match (&audio.occluder, at, sound.occludable) {
             (Some(o), Some(p), true) => o.between(listener_at, p),
             _ => Occlusion::NONE,
         };
         let shape = sound.occlusion.and(walls);
-        let entity = spawn_voice(&mut commands, handle, &placed, id, false, sound.volume, None, shape, None, audio.listening.hrtf);
+        let entity = spawn_voice(&mut commands, handle, &placed, id, false, sound.volume, None, shape, None, audio.listening.hrtf, carried.and(at));
         playing.push((entity, priority, id, sound.bank.clone()));
         if let Some(name) = &sound.bank {
             audio.bank_last.insert(name.clone(), now);
@@ -592,7 +602,7 @@ fn drive_music_and_loops(
         let id = audio.next_voice;
         audio.next_voice += 1;
         let sound = Sound::new(&req.path).on(Channel::Music);
-        let e = spawn_voice(&mut commands, handle, &sound, id, true, start, None, Occlusion::NONE, None, false);
+        let e = spawn_voice(&mut commands, handle, &sound, id, true, start, None, Occlusion::NONE, None, false, None);
         commands.entity(e).insert(MusicTrack { level: start, target: 1.0, fade: req.fade });
         audio.log.line(format!("{now:.3} music id={id} path={} fade={:.2}", req.path, req.fade));
     }
@@ -677,7 +687,7 @@ fn drive_music_and_loops(
             (Some(o), Some(p), true) => o.between(audio.listener_at, p),
             _ => Occlusion::NONE,
         };
-        let e = spawn_voice(&mut commands, handle, &placed, voice_id, true, sound.volume, from, sound.occlusion.and(walls), Some(id), audio.listening.hrtf);
+        let e = spawn_voice(&mut commands, handle, &placed, voice_id, true, sound.volume, from, sound.occlusion.and(walls), Some(id), audio.listening.hrtf, None);
         commands.entity(e).insert(LoopSound { id, level: 1.0 });
         audio.log.line(format!(
             "{now:.3} loop id={voice_id} loop={id} path={} ch={} vol={:.2} pitch={:.2}{}",
@@ -723,7 +733,7 @@ fn shape_voices(
             None => (shape.explicit, shape.cutoff_hz, shape.occludable),
         };
         let walls = match (&audio.occluder, occludable) {
-            (Some(o), true) => o.between(audio.listener_at, at.translation()),
+            (Some(o), true) => o.between(audio.listener_at, shape.real.unwrap_or(at.translation())),
             _ => Occlusion::NONE,
         };
         let want = explicit.and(walls);
@@ -996,6 +1006,7 @@ fn update_listener(
         t.translation = p;
         audio.listener_at = p;
     }
+    audio.camera_at = camera.map(|c| c.translation()).unwrap_or(audio.listener_at);
     if let Some(r) = rotation {
         t.rotation = r;
         audio.listener_rot = r;
