@@ -906,6 +906,11 @@ impl GoboAudio {
         self.channel_meters_on = on;
     }
 
+    /// Whether the loudness analyser is on.
+    pub fn loudness_is_on(&self) -> bool {
+        self.loudness_on
+    }
+
     /// Turn the loudness analyser (LUFS and true peak in [`GoboAudio::meters`]) on or off. It is off
     /// by default: it costs more CPU than 40 voices, so only a panel that shows it should ask.
     pub fn set_loudness(&mut self, on: bool) {

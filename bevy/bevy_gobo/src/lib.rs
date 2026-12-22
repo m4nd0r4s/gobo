@@ -69,6 +69,17 @@ pub enum ScriptSet {
     PostUpdate,
 }
 
+/// Only the audio engine of [`GoboPlugin`]: the `GoboAudio` resource, the graph, the voices and the backend (`GOBO_AUDIO`
+/// names it), with no scripts. For a tool that plays sounds (the Studio's sound editor); a game adds [`GoboPlugin`].
+pub struct GoboAudioPlugin;
+
+impl Plugin for GoboAudioPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<Time<Real>>();
+        audio::build(app);
+    }
+}
+
 pub struct GoboPlugin;
 
 impl Plugin for GoboPlugin {
