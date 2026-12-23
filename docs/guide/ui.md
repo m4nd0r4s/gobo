@@ -89,7 +89,7 @@ glyph the first font lacks (`Ã`, `ç`, `é`, `·` in a pixel font) is drawn fro
   `bevy_gobo_ui` scans the documents under the asset root, writes one `@module("ui") enum <controller>__nodes { id, .. }` per document with a
   controller into the `.goboi` (like `write_interface` does for components; the plugin writes it when the ids change) and the checker looks the id
   up: **an id the document does not have is `E0273`** with a did-you-mean (the language server shows it in the editor, a hot reload rejects the
-  script), **a controller with no document is `E0272`**. A dotted id (`hp.label`) is `hp__label` in the enum. Deviation from the brief's example
+  script), **a controller with no document is `E0272`**. A dotted id (`hp.label`) is `hp__label` in the enum. An id that starts with `_` is decoration (`_flame_3`): it is not in the enum (an enum has at most 255 variants; `ui::find("_flame_3")` still finds it). Deviation from the brief's example
   `var play: Button`: the field is an `Entity`, typed refs per widget kind are a follow-up.
 * **Events, two forms.** (1) The widget **names a method**: `on_click: "pause"`, `on_change: "volume_changed"` call `fn pause(var self)` of the
   controller (only `self`; read the widget with `ui::value_of(node)`, `ui::is_on(node)`, `ui::text_of(node)`). A name the controller does not

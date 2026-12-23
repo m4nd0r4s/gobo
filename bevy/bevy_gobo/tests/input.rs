@@ -42,7 +42,7 @@ use input::Action
     last_none: bool = false,
 }
 
-@resource struct Cmd { rebind: bool = false, ok: bool = false, listed: int = 0 }
+@resource struct Cmd { rebind: bool = false, ok: bool = false, listed: int = 0, keep: bool = false, kept: bool = false, kept_len: int = 0, defaults: int = 0, bad: bool = true }
 
 @system(Update)
 fn read(dt: float) {
@@ -72,6 +72,13 @@ fn rebinder(dt: float) {
         c.rebind = false
         c.ok = input::rebind(Action::Fire, "key:KeyF")
         c.listed = input::bindings(Action::Fire).len()
+    }
+    if c.keep {
+        c.keep = false
+        c.kept = input::set_bindings(Action::Fire, ["key:KeyH", "pad:West"])
+        c.kept_len = input::bindings(Action::Fire).len()
+        c.defaults = input::default_bindings(Action::Fire).len()
+        c.bad = input::set_bindings(Action::Fire, [])
     }
 }
 "#;
@@ -559,6 +566,23 @@ fn a_chord_needs_exactly_its_modifiers_and_takes_the_plain_key_from_the_other_bi
 }
 
 #[test]
+fn last_pressed_sees_a_key_that_went_down_between_two_polls_even_if_just_pressed_was_cleared() {
+    let mut app = chord_app();
+    app.update();
+    // a script pressed the key, and the frame's clear ran before this system: the key is held but not "just pressed"
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(KeyCode::KeyH);
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .clear_just_pressed(KeyCode::KeyH);
+    app.update();
+    assert_eq!(last(&app), "key:KeyH", "down now, not down last frame");
+    app.update();
+    assert_eq!(last(&app), "", "a key that is only held is not pressed again");
+}
+
+#[test]
 fn last_pressed_reports_a_chord_and_a_lone_modifier_on_release() {
     let mut app = chord_app();
     app.update();
@@ -704,4 +728,32 @@ fn a_pad_chord_needs_both_buttons_and_takes_the_plain_button_from_the_other_bind
         )
         .is_err()
     );
+}
+
+#[test]
+fn a_controls_screen_sets_the_whole_list_so_the_keyboard_and_the_pad_change_apart() {
+    let mut app = app();
+    app.world_mut()
+        .resource_mut::<GoboRuntime>()
+        .set_resource("Cmd", "(keep: true)")
+        .unwrap();
+    app.update();
+    let c = res_value(&app, "Cmd");
+    assert!(b(&c, "kept"), "{c:?}");
+    assert_eq!(i(&c, "kept_len"), 2);
+    assert_eq!(i(&c, "defaults"), 3, "the map's own list is still there to compare with");
+    assert!(!b(&c, "bad"), "an empty list changes nothing");
+    let input = app.world().resource::<GoboInput>();
+    assert_eq!(input.bindings("fire"), vec!["key:KeyH".to_string(), "pad:West".to_string()]);
+    assert_eq!(
+        input.default_bindings("fire"),
+        vec!["key:Space".to_string(), "mouse:Left".to_string(), "pad:South".to_string()]
+    );
+    // the change is counted, so the save module keeps it
+    assert!(input.rebound().iter().any(|(a, _)| a == "fire"));
+    // a bad spelling changes nothing
+    let mut input = app.world_mut().resource_mut::<GoboInput>();
+    assert!(input.set_bindings("fire", &["key:Nope".into()]).is_err());
+    assert!(input.set_bindings("nothing", &["key:KeyA".into()]).is_err());
+    assert_eq!(input.bindings("fire").len(), 2);
 }

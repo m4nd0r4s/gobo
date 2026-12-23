@@ -706,6 +706,32 @@ impl GoboInput {
         Ok(())
     }
 
+    /// Replace every binding of an action by these, in one go (`["key:KeyF", "pad:West"]`): a controls screen with
+    /// a column for the keyboard and one for the gamepad changes one without losing the other. Counts as a change
+    /// (the `save` module persists it). Nothing changes when a binding does not parse or the list is empty.
+    pub fn set_bindings(&mut self, action: &str, specs: &[String]) -> Result<(), String> {
+        if specs.is_empty() {
+            return Err("an action needs at least one binding".into());
+        }
+        let bs = specs
+            .iter()
+            .map(|s| Binding::parse(s))
+            .collect::<Result<Vec<_>, _>>()?;
+        let i = self
+            .index(action)
+            .ok_or_else(|| format!("no action `{action}`"))?;
+        self.actions[i].def.bindings = bs;
+        self.version += 1;
+        Ok(())
+    }
+
+    /// The bindings the action map's file gave an action (what `reset` goes back to), in the spelling `rebind` takes.
+    pub fn default_bindings(&self, action: &str) -> Vec<String> {
+        self.index(action)
+            .map(|i| self.actions[i].original.iter().map(Binding::spec).collect())
+            .unwrap_or_default()
+    }
+
     fn rebind_slot(&mut self, action: &str, slot: &str, spec: &str) -> Result<(), String> {
         let name = match Binding::parse(spec)? {
             Binding::Key(n) => n,
@@ -971,6 +997,7 @@ fn update_actions(
     scroll: Option<Res<AccumulatedMouseScroll>>,
     live: Option<ResMut<InputLive>>,
     mut chord_used: Local<bool>,
+    mut held_before: Local<Vec<KeyCode>>,
 ) {
     let global = input.deadzone;
     let mut dev = Devices {
@@ -1023,7 +1050,9 @@ fn update_actions(
         mouse.as_deref(),
         &dev.pads,
         &mut chord_used,
+        &held_before,
     );
+    *held_before = keys.as_deref().map_or_else(Vec::new, |k| k.get_pressed().copied().collect());
     if let Some(p) = window.iter().next().and_then(|w| w.cursor_position()) {
         input.mouse_position = p;
     }
@@ -1065,13 +1094,17 @@ fn just_pressed_spec(
     mouse: Option<&ButtonInput<MouseButton>>,
     pads: &[&Gamepad],
     chord_used: &mut bool,
+    held_before: &[KeyCode],
 ) -> String {
     if let Some(k) = keys {
         let held: Vec<&str> = (0..4)
             .filter(|&i| modifier_keys(i).iter().any(|&m| k.pressed(m)))
             .map(|i| MODIFIER_NAMES[i])
             .collect();
-        for key in k.get_just_pressed() {
+        // a key that is down now and was not last frame also counts: a key that a script presses between two polls
+        // (a hands-free test) is down for a frame without ever being `just_pressed` when this system runs
+        let fresh = k.get_pressed().filter(|key| !held_before.contains(key));
+        for key in k.get_just_pressed().chain(fresh) {
             if modifier_of_key(*key).is_some() {
                 continue;
             }
@@ -1345,6 +1378,26 @@ impl InputApi {
             .resource_mut::<GoboInput>()
             .rebind(&name, &binding)
             .is_ok()
+    }
+    /// Replace every binding of an action by these (`["key:KeyF", "pad:West"]`), and keep the change like a `rebind`.
+    /// A controls screen reads `bindings`, swaps the keyboard's or the gamepad's and sets the whole list, so the
+    /// other device keeps its buttons. False (and nothing changes) when a text is not a binding or the list is empty.
+    #[gobo(values, sig = "(action: Action, bindings: [string]) -> bool")]
+    pub fn set_bindings(ctx: &mut HostCtx, a: Value, bindings: Vec<String>) -> bool {
+        let Some(name) = action_name(ctx, &a) else {
+            return false;
+        };
+        ctx.world()
+            .resource_mut::<GoboInput>()
+            .set_bindings(&name, &bindings)
+            .is_ok()
+    }
+    /// The bindings the action map gave an action, in the spelling `bindings` uses: to tell what a player changed.
+    #[gobo(values, sig = "(action: Action) -> [string]")]
+    pub fn default_bindings(ctx: &mut HostCtx, a: Value) -> Vec<String> {
+        action_name(ctx, &a)
+            .map(|n| input(ctx).default_bindings(&n))
+            .unwrap_or_default()
     }
     /// Put an action's bindings back as the action map has them.
     #[gobo(values, sig = "(action: Action)")]

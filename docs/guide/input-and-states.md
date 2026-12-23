@@ -81,6 +81,8 @@ fn steer(dt: float) {
 | `rebind(a, "up=key:KeyI") -> bool` | rebind one direction of the WASD-style binding of `a` and keep the rest (`up`, `down`, `left`, `right`; `neg`, `pos` of a `KeyAxis`); persisted by the `save` module like any rebind |
 | `slot(a, "up") -> string` | the keys of one direction (`"KeyW,ArrowUp"`), for a controls screen |
 | `bindings(a) -> [string]`, `reset_bindings(a)` | what is bound now (for a controls screen); back to the map's |
+| `set_bindings(a, ["key:KeyF", "pad:West"]) -> bool` | replace the whole list in one go, so a controls screen with a keyboard column and a gamepad column changes one device and keeps the other (`rebind` leaves one binding); persisted like any rebind; false when a text is not a binding or the list is empty |
+| `default_bindings(a) -> [string]` | the map's own list (what `reset_bindings` goes back to), to tell what the player changed |
 | `enable_context(name)`, `disable_context(name)`, `context_enabled(name) -> bool` | switch the actions that name a `context` on and off (see below) |
 
 **Where it reads from.** Once a frame, after Bevy's own input systems (`InputActionSet`, in `PreUpdate`): `ButtonInput<KeyCode>`,

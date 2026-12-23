@@ -69,12 +69,13 @@ pub fn interface_for(files: &Files, root: &Path) -> String {
             continue;
         }
         seen.push(name.clone());
-        // an id that is not a plain Gobo name (a keyword such as `continue`, a dash) cannot be a variant: it is left
+        // an id that starts with `_` is decoration (the pixels of a flame, the ticks of a ruler): it is not a variant, so a big page
+        // stays under the 255 variants of an enum; an id that is not a plain Gobo name (a keyword such as `continue`, a dash) cannot be one: it is left
         // out (a script still finds it with `ui::find("continue")`), so that one document does not break every script
         let mut ids: Vec<String> = doc::widgets(&flat)
             .into_iter()
             .map(|w| w.id.replace('.', "__"))
-            .filter(|id| is_plain_name(id))
+            .filter(|id| is_plain_name(id) && !id.starts_with('_'))
             .collect();
         ids.sort();
         ids.dedup();
