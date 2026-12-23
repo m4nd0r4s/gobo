@@ -15,6 +15,11 @@ pub struct UiDisabled;
 #[derive(Component, Clone, Copy, Debug)]
 pub struct UiBase(pub Color);
 
+/// The border a widget has when nothing is hovering or pressing it (a style whose `hover`,
+/// `pressed` or `disabled` sets `border_color` changes it).
+#[derive(Component, Clone, Debug)]
+pub struct UiBaseBorder(pub BorderColor);
+
 /// Something in the interface was used: a button clicked, a toggle flipped, a slider moved. The sounds of the interface listen to this.
 #[derive(Message, Clone, Debug)]
 pub struct UiUsed {
@@ -66,12 +71,12 @@ pub struct UiFocus {
 }
 
 #[derive(Clone, Copy)]
-enum Fire {
+pub(crate) enum Fire {
     Click(Entity),
     Change(Entity, f32),
 }
 
-fn send(world: &mut World, node: Entity, fire: Fire) {
+pub(crate) fn send(world: &mut World, node: Entity, fire: Fire) {
     let Some(mut root) = crate::root_of(world, node) else {
         return;
     };
@@ -140,6 +145,56 @@ fn send(world: &mut World, node: Entity, fire: Fire) {
     let _ = world
         .resource_mut::<GoboRuntime>()
         .send_event(name, root, &value);
+}
+
+/// What a click does to a widget, done from the keyboard or a gamepad: a button is clicked, a toggle flips.
+pub(crate) fn activate(world: &mut World, node: Entity) {
+    match world.get::<UiWidget>(node).map(|w| w.kind) {
+        Some(UiKind::Button) => send(world, node, Fire::Click(node)),
+        Some(UiKind::Toggle) => {
+            if let Some(mut t) = world.get_mut::<UiToggle>(node) {
+                t.on = !t.on;
+                let v = if t.on { 1.0 } else { 0.0 };
+                send(world, node, Fire::Click(node));
+                send(world, node, Fire::Change(node, v));
+            }
+        }
+        _ => {}
+    }
+}
+
+/// A toggle set to a side (left is off, right is on); true when it changed.
+pub(crate) fn set_toggle(world: &mut World, node: Entity, on: bool) -> bool {
+    let Some(mut t) = world.get_mut::<UiToggle>(node) else {
+        return false;
+    };
+    if t.on == on {
+        return false;
+    }
+    t.on = on;
+    send(world, node, Fire::Change(node, if on { 1.0 } else { 0.0 }));
+    true
+}
+
+/// A slider moved one notch (`dir` is -1 or 1): its step, or a twentieth of its range. True when it moved.
+pub(crate) fn step_slider(world: &mut World, node: Entity, dir: f32) -> bool {
+    let Some(mut s) = world.get_mut::<UiSlider>(node) else {
+        return false;
+    };
+    let (lo, hi) = (s.min.min(s.max), s.max.max(s.min));
+    let notch = if s.step > 0.0 { s.step } else { (hi - lo) / 20.0 };
+    let v = (s.value + dir * notch).clamp(lo, hi);
+    let v = if s.step > 0.0 {
+        (lo + ((v - lo) / s.step).round() * s.step).clamp(lo, hi)
+    } else {
+        v
+    };
+    if (v - s.value).abs() < f32::EPSILON {
+        return false;
+    }
+    s.value = v;
+    send(world, node, Fire::Change(node, v));
+    true
 }
 
 fn quantize(min: f32, max: f32, step: f32, t: f32) -> f32 {
@@ -366,24 +421,124 @@ pub fn paint_states(
     mut q: Query<(
         &Interaction,
         Has<UiDisabled>,
+        Has<crate::focus::UiFocused>,
         &UiStates,
         &UiBase,
         &mut BackgroundColor,
     )>,
 ) {
-    for (i, disabled, st, base, mut bg) in &mut q {
+    for (i, disabled, focused, st, base, mut bg) in &mut q {
         let want = if disabled {
             st.disabled_bg
         } else {
             match i {
                 Interaction::Pressed => st.pressed_bg.or(st.hover_bg),
                 Interaction::Hovered => st.hover_bg,
+                Interaction::None if focused => st.hover_bg,
                 Interaction::None => None,
             }
         }
         .unwrap_or(base.0);
         if bg.0 != want {
             bg.0 = want;
+        }
+    }
+}
+
+/// The colour a widget's text takes while it is hovered, focused, pressed or disabled (the style's `hover: (color: ..)`), put back when the state ends.
+#[derive(Component, Clone, Copy, Debug)]
+pub struct UiBaseText(pub Color);
+
+/// Text colours of the states: every text inside the widget takes it (the label of a button).
+#[allow(clippy::type_complexity)]
+pub fn paint_text_states(
+    widgets: Query<
+        (
+            Entity,
+            &Interaction,
+            Has<UiDisabled>,
+            Has<crate::focus::UiFocused>,
+            &UiStates,
+        ),
+        Or<(Changed<Interaction>, Added<UiStates>, Changed<UiStates>)>,
+    >,
+    focus_changes: Query<Entity, Changed<crate::focus::UiFocused>>,
+    mut removed: RemovedComponents<crate::focus::UiFocused>,
+    all: Query<(Entity, &Interaction, Has<UiDisabled>, Has<crate::focus::UiFocused>, &UiStates)>,
+    children: Query<&Children>,
+    mut texts: Query<(&mut TextColor, Option<&UiBaseText>), With<Text>>,
+    mut commands: Commands,
+) {
+    let mut todo: Vec<Entity> = widgets.iter().map(|w| w.0).collect();
+    todo.extend(focus_changes.iter());
+    todo.extend(removed.read());
+    todo.sort();
+    todo.dedup();
+    for e in todo {
+        let Ok((_, i, disabled, focused, st)) = all.get(e) else {
+            continue;
+        };
+        if st.hover_text.is_none() && st.pressed_text.is_none() && st.disabled_text.is_none() {
+            continue;
+        }
+        let want = if disabled {
+            st.disabled_text
+        } else {
+            match i {
+                Interaction::Pressed => st.pressed_text.or(st.hover_text),
+                Interaction::Hovered => st.hover_text,
+                Interaction::None if focused => st.hover_text,
+                Interaction::None => None,
+            }
+        };
+        let mut stack: Vec<Entity> = children.get(e).map(|c| c.iter().collect()).unwrap_or_default();
+        if texts.contains(e) {
+            stack.push(e);
+        }
+        while let Some(t) = stack.pop() {
+            if let Ok((mut colour, base)) = texts.get_mut(t) {
+                let base = match base {
+                    Some(b) => b.0,
+                    None => {
+                        commands.entity(t).insert(UiBaseText(colour.0));
+                        colour.0
+                    }
+                };
+                let to = want.unwrap_or(base);
+                if colour.0 != to {
+                    colour.0 = to;
+                }
+            }
+            if let Ok(c) = children.get(t) {
+                stack.extend(c.iter());
+            }
+        }
+    }
+}
+
+/// The hover, pressed and disabled border colours (`hover: (border_color: ..)`).
+pub fn paint_border_states(
+    mut q: Query<(
+        &Interaction,
+        Has<UiDisabled>,
+        &UiStates,
+        &UiBaseBorder,
+        &mut BorderColor,
+    )>,
+) {
+    for (i, disabled, st, base, mut border) in &mut q {
+        let want = if disabled {
+            st.disabled_border
+        } else {
+            match i {
+                Interaction::Pressed => st.pressed_border.or(st.hover_border),
+                Interaction::Hovered => st.hover_border,
+                Interaction::None => None,
+            }
+        }
+        .map_or_else(|| base.0.clone(), BorderColor::all);
+        if *border != want {
+            *border = want;
         }
     }
 }

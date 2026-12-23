@@ -50,6 +50,15 @@ pub fn interface_for(files: &Files, root: &Path) -> String {
     for rel in documents(root) {
         let Ok(scene) = SceneLoader::load(files, &rel) else {
             continue;
+/// Can `id` be written as a Gobo name (one identifier token, not a keyword)?
+pub fn is_plain_name(id: &str) -> bool {
+    use gobo_core::syntax::{SyntaxKind, lexer::lex};
+    let mut diags = Vec::new();
+    let toks = lex(id, &mut diags);
+    diags.is_empty()
+        && matches!(&toks[..], [one, eof] if one.kind == SyntaxKind::Ident && eof.kind == SyntaxKind::Eof && one.span.len() as usize == id.len())
+}
+
         };
         let flat = resolve::resolve(&scene, files).scene;
         let Some((ctl, _)) = doc::controller(&flat) else {
@@ -73,4 +82,25 @@ pub fn interface_for(files: &Files, root: &Path) -> String {
         out.push_str("}\n");
     }
     out
+        // an id that is not a plain Gobo name (a keyword such as `continue`, a dash) cannot be a variant: it is left
+        // out (a script still finds it with `ui::find("continue")`), so that one document does not break every script
+}
+            .filter(|id| is_plain_name(id))
+
+#[cfg(test)]
+mod tests {
+    use super::is_plain_name;
+
+    #[test]
+    fn a_keyword_or_a_dashed_id_is_not_a_plain_name() {
+        assert!(is_plain_name("play"));
+        assert!(is_plain_name("card_soldier_label"));
+        assert!(is_plain_name("continue_run"));
+        assert!(!is_plain_name("continue"));
+        assert!(!is_plain_name("if"));
+        assert!(!is_plain_name("fn"));
+        assert!(!is_plain_name("main-menu"));
+        assert!(!is_plain_name("2nd"));
+        assert!(!is_plain_name(""));
+    }
 }

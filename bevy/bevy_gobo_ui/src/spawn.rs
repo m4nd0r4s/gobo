@@ -1,6 +1,6 @@
 //! Spawning documents, wiring their controllers, and reloading them when their files change.
 use super::*;
-use crate::widgets::{PartKind, UiBase, UiBinding, UiPart};
+use crate::widgets::{PartKind, UiBase, UiBaseBorder, UiBinding, UiPart};
 use bevy::asset::AssetServer;
 use prism_scene::reflect::{BuildCtx, insert_component};
 use prism_scene::sdm::ComponentData;
@@ -204,6 +204,12 @@ fn decorate(world: &mut World, e: Entity, se: &prism_scene::sdm::SceneEntity) {
     ) {
         world.entity_mut(e).insert(UiBase(bg));
     }
+    if let (Some(b), true) = (
+        world.get::<BorderColor>(e).cloned(),
+        world.get::<UiStates>(e).is_some(),
+    ) {
+        world.entity_mut(e).insert(UiBaseBorder(b));
+    }
     match kind {
         WidgetKind::Button | WidgetKind::Toggle | WidgetKind::TextInput => {
             world.entity_mut(e).insert(Interaction::default());
@@ -214,6 +220,10 @@ fn decorate(world: &mut World, e: Entity, se: &prism_scene::sdm::SceneEntity) {
                 .insert((Interaction::default(), RelativeCursorPosition::default()));
         }
         _ => {}
+    }
+    // a Progress written without its value (a hand-written document) still has one to set
+    if matches!(kind, WidgetKind::Progress) && world.get::<UiProgress>(e).is_none() {
+        world.entity_mut(e).insert(UiProgress::default());
     }
     match kind {
         WidgetKind::Slider | WidgetKind::Progress => {

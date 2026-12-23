@@ -84,6 +84,8 @@ fn run() {
     if op == 30 { save::flush() }
     if op == 31 { c.b = save::profile() == "ben" }
     if op == 32 { save::forget("highscore") }
+    if op == 33 { c.n = save::peek_int("default", "highscore", -1) }
+    if op == 34 { c.b = save::has_profile("default") and not save::has_profile("nobody") }
     if op == 40 { c.b = app::env("GOBO_G2_TEST_UNSET", "fallback") == "fallback" }
     if op == 41 { input::rebind(Action::Fire, "key:KeyF"); }
     if op == 42 { input::reset_bindings(Action::Fire) }
@@ -392,6 +394,11 @@ fn values_survive_a_restart_prefs_are_shared_and_profiles_are_separate() {
         );
         run_op(&mut app, 21);
         assert_eq!(val(&app, "n").as_i64(), Some(-1));
+        // the other profile can be read without switching to it
+        run_op(&mut app, 33);
+        assert_eq!(val(&app, "n").as_i64(), Some(1200), "peek reads another profile");
+        run_op(&mut app, 34);
+        assert!(matches!(val(&app, "b"), Value::Bool(true)), "has_profile tells who has progress");
         run_op(&mut app, 23);
         assert!((val(&app, "f").as_f64().unwrap() - 0.4).abs() < 1e-9);
         run_op(&mut app, 27);

@@ -120,6 +120,8 @@ let best = save::get_int("highscore", 0)
 if score > best { save::set_int("highscore", score) }
 save::set_float("prefs.audio.music", 0.4)         // a key under `prefs.` is shared by every profile
 save::use_profile("ana")                          // another player's progress; preferences stay
+let who = save::peek_string("slot-2", "character", "")   // a value of another profile, read without switching to it (peek_int, peek_float, peek_bool too)
+let any = save::has_profile("slot-2")             // has that profile progress saved? (one that was only switched to does not)
 ```
 
 Typed values (`int float bool string`) with a default on the way out, keys are free text, and everything not under `prefs.`
@@ -137,5 +139,6 @@ startup.
 
 `app::env(name, default)` reads an environment variable (empty counts as unset); `app::quit()` ends the game after the frame;
 `app::show_window()` shows a window that was created hidden (see the loading screen in [ui.md](ui.md)).
+`app::relaunch()` starts the game again (same program, arguments and environment) once this process is gone, and exits: a game whose state lives in memory, another save profile say, comes back clean. Call `save::flush()` first. The environment variable `GOBO_NO_RELAUNCH=1` makes it only exit (tests).
 
 See also [input and states](input-and-states.md), [host modules](host-modules.md) and the [G2 report](../language-g2.md).

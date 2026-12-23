@@ -164,6 +164,20 @@ impl GoboSave {
         }
     }
 
+    /// A value of another profile, read without switching to it (`prefs.*` keys are the shared ones).
+    pub fn peek(&self, profile: &str, key: &str) -> Option<&SaveValue> {
+        if is_pref(key) {
+            self.file.prefs.get(key)
+        } else {
+            self.file.profiles.get(profile)?.get(key)
+        }
+    }
+
+    /// Does this profile have any progress saved?
+    pub fn has_profile(&self, name: &str) -> bool {
+        self.file.profiles.contains_key(name)
+    }
+
     fn scope(&self, key: &str) -> Option<&BTreeMap<String, SaveValue>> {
         if is_pref(key) {
             Some(&self.file.prefs)
@@ -538,3 +552,37 @@ impl SaveApi {
         save(ctx).flush();
     }
 }
+    /// The `string` another profile saved under `key`, without switching to it (a title screen that shows every life).
+    pub fn peek_string(ctx: &mut HostCtx, profile: String, key: String, default: String) -> String {
+        match save(ctx).peek(&profile, &key) {
+            Some(SaveValue::Str(s)) => s.clone(),
+            _ => default,
+        }
+    }
+    /// The `float` another profile saved under `key`, or `default`.
+    pub fn peek_float(ctx: &mut HostCtx, profile: String, key: String, default: f64) -> f64 {
+        match save(ctx).peek(&profile, &key) {
+            Some(SaveValue::Float(f)) => *f,
+            Some(SaveValue::Int(i)) => *i as f64,
+            _ => default,
+        }
+    }
+    /// The `int` another profile saved under `key`, or `default`.
+    pub fn peek_int(ctx: &mut HostCtx, profile: String, key: String, default: i64) -> i64 {
+        match save(ctx).peek(&profile, &key) {
+            Some(SaveValue::Int(i)) => *i,
+            Some(SaveValue::Float(f)) => *f as i64,
+            _ => default,
+        }
+    }
+    /// The `bool` another profile saved under `key`, or `default`.
+    pub fn peek_bool(ctx: &mut HostCtx, profile: String, key: String, default: bool) -> bool {
+        match save(ctx).peek(&profile, &key) {
+            Some(SaveValue::Bool(b)) => *b,
+            _ => default,
+        }
+    }
+    /// Does this profile have progress saved (a profile that was only switched to does not)?
+    pub fn has_profile(ctx: &mut HostCtx, name: String) -> bool {
+        save(ctx).has_profile(&name)
+    }

@@ -61,14 +61,18 @@ use std::time::SystemTime;
 mod api;
 mod shaders;
 pub use shaders::ShaderWork;
+mod focus;
 mod iface;
 mod readable;
 mod spawn;
+mod tween;
 mod widgets;
 
-pub use iface::{interface_for, nodes_enum};
+pub use iface::{interface_for, is_plain_name, nodes_enum};
 pub use spawn::check_methods;
 pub use readable::{CardLine, CardRects, CardSpec, Diegetic, Readable, ReadableSet, TextRun};
+pub use focus::{UiFocusMoved, UiFocused, UiHold, UiNav, UiRectOverride};
+pub use tween::{Prop as TweenProp, UiCalm, UiTween};
 pub use widgets::{PartKind, UiBinding, UiDisabled, UiFocus, UiPart, UiUsed};
 
 type Stamp = Option<SystemTime>;
@@ -286,6 +290,9 @@ impl Plugin for GoboUiPlugin {
         app.add_message::<bevy::input::mouse::MouseWheel>();
         app.init_resource::<widgets::UiFocus>();
         app.add_message::<widgets::UiUsed>();
+        app.add_message::<focus::UiFocusMoved>();
+        app.init_resource::<focus::UiNav>();
+        app.init_resource::<tween::UiCalm>();
         app.insert_resource(ui);
         app.add_plugins(shaders::plugin);
         app.add_plugins(readable::plugin);
@@ -295,7 +302,7 @@ impl Plugin for GoboUiPlugin {
         // clicks and drags are read before the scripts run, so a method they call is in the same frame's stage
         app.add_systems(
             Update,
-            (widgets::keyboard, widgets::scroll, widgets::interact)
+            (widgets::keyboard, widgets::scroll, widgets::interact, focus::navigate)
                 .chain()
                 .before(ScriptSet::Update),
         );
@@ -304,7 +311,10 @@ impl Plugin for GoboUiPlugin {
             (
                 spawn::ui_stage,
                 widgets::bind,
+                tween::run,
                 widgets::paint_states,
+                widgets::paint_text_states,
+                widgets::paint_border_states,
                 widgets::sync_parts,
             )
                 .chain()

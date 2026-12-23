@@ -263,6 +263,39 @@ impl AppApi {
     pub fn quit(ctx: &mut HostCtx) {
         ctx.world().write_message(AppExit::Success);
     }
+    /// Start this game again (same program, same arguments and environment) once this process is gone, and exit. A game whose whole state lives in memory (another save profile, say) comes back clean this way. Call `save::flush()` first. A game run for a test (`GOBO_NO_RELAUNCH=1`) only exits.
+    pub fn relaunch(ctx: &mut HostCtx) {
+        if std::env::var_os("GOBO_NO_RELAUNCH").is_none()
+            && let Ok(exe) = std::env::current_exe()
+        {
+            let args: Vec<String> = std::env::args().skip(1).collect();
+            let started = relaunch_command(&exe, &args).spawn();
+            if let Err(e) = started {
+                bevy::log::warn!("app::relaunch: {e}");
+            }
+        }
+        ctx.world().write_message(AppExit::Success);
+    }
+}
+
+/// The command that waits for this process to end and then runs the game again.
+fn relaunch_command(exe: &std::path::Path, args: &[String]) -> std::process::Command {
+    #[cfg(unix)]
+    {
+        let mut c = std::process::Command::new("sh");
+        c.arg("-c")
+            .arg("while kill -0 \"$0\" 2>/dev/null; do sleep 0.1; done; exec \"$@\"")
+            .arg(std::process::id().to_string())
+            .arg(exe)
+            .args(args);
+        c
+    }
+    #[cfg(not(unix))]
+    {
+        let mut c = std::process::Command::new(exe);
+        c.args(args);
+        c
+    }
 }
 
 // ---- row functions -------------------------------------------------------------------------

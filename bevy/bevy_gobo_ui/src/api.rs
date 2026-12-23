@@ -239,6 +239,79 @@ impl UiApi {
         }
     }
 
+    /// The document the menu keys are for (`menu_up`, `menu_down`, `menu_left`, `menu_right`, `menu_confirm`, `menu_hold` of the input map): its buttons, sliders and toggles take the focus, which is styled like the pointer's `hover`. A dead entity ends it. The focus starts on the first widget; `ui::focus(node)` picks another.
+    #[gobo(values, sig = "(root: Entity)")]
+    pub fn focus_scope(ctx: &mut HostCtx, root: GValue) {
+        let GValue::Int(bits) = root else { return };
+        ctx.world().resource_mut::<crate::UiNav>().set_scope(Some(Entity::from_bits(bits as u64)));
+    }
+
+    /// The menu keys are for no document: nothing has the focus.
+    pub fn clear_focus_scope(ctx: &mut HostCtx) {
+        ctx.world().resource_mut::<crate::UiNav>().set_scope(None);
+    }
+
+    /// Gives the focus to this widget as soon as it is on the screen (inside the document of `focus_scope`).
+    pub fn focus(ctx: &mut HostCtx, node: EntityId) {
+        ctx.world().resource_mut::<crate::UiNav>().want(to_entity(node));
+    }
+
+    /// The widget that has the focus; a dead entity when none has.
+    #[gobo(values, sig = "() -> Entity")]
+    pub fn focused(ctx: &mut HostCtx) -> GValue {
+        opt_entity(ctx.world().resource::<crate::UiNav>().focused())
+    }
+
+    /// Does this widget have the focus?
+    pub fn is_focused(ctx: &mut HostCtx, node: EntityId) -> bool {
+        ctx.world().resource::<crate::UiNav>().focused() == Some(to_entity(node))
+    }
+
+    /// A widget that is confirmed by holding the `menu_hold` action for this many seconds (a melt, a reset). 0 takes it away: a plain confirm clicks it again.
+    pub fn set_hold(ctx: &mut HostCtx, node: EntityId, seconds: f64) {
+        if let Ok(mut em) = ctx.world().get_entity_mut(to_entity(node)) {
+            if seconds > 0.0 {
+                em.insert(crate::UiHold(seconds as f32));
+            } else {
+                em.remove::<crate::UiHold>();
+            }
+        }
+    }
+
+    /// How far the hold on the focused widget is: 0 to 1.
+    pub fn hold_progress(ctx: &mut HostCtx) -> f64 {
+        let w = ctx.world();
+        f64::from(w.resource::<crate::UiNav>().progress_of(w))
+    }
+
+    /// Inside an `on_change` method of a `< value >` button: which way the player pushed, -1 (left) or 1 (right).
+    pub fn nav_step(ctx: &mut HostCtx) -> i64 {
+        i64::from(ctx.world().resource::<crate::UiNav>().step())
+    }
+
+    /// A widget's `left`, `top`, `width`, `height` (pixels) or `opacity` (the alpha of its background, 0 to 1) moving from `from` to `to` over `seconds`, in `steps` whole steps (0 is smooth). A new glide of the same property replaces the running one.
+    pub fn glide(ctx: &mut HostCtx, node: EntityId, prop: String, from: f64, to: f64, seconds: f64, steps: i64) -> Result<(), String> {
+        let p = crate::TweenProp::parse(&prop).ok_or_else(|| format!("ui::glide: `{prop}` is not left, top, width, height or opacity"))?;
+        crate::tween::start_number(ctx.world(), to_entity(node), p, from as f32, to as f32, seconds as f32, steps.max(0) as u32);
+        Ok(())
+    }
+
+    /// A widget's `background`, text `color` or `border_color` moving between two colours (`"#rrggbb"` or `"#rrggbbaa"`), like `glide`.
+    pub fn glide_color(ctx: &mut HostCtx, node: EntityId, prop: String, from: String, to: String, seconds: f64, steps: i64) -> Result<(), String> {
+        let p = crate::TweenProp::parse(&prop).ok_or_else(|| format!("ui::glide_color: `{prop}` is not background, color or border_color"))?;
+        crate::tween::start_colour(ctx.world(), to_entity(node), p, &from, &to, seconds as f32, steps.max(0) as u32).map_err(|e| format!("ui::glide_color: {e}"))
+    }
+
+    /// Is this widget still moving?
+    pub fn gliding(ctx: &mut HostCtx, node: EntityId) -> bool {
+        ctx.world().get::<crate::UiTween>(to_entity(node)).is_some_and(|t| !t.is_empty())
+    }
+
+    /// "Calm menus": every tween jumps to its end at once.
+    pub fn set_calm(ctx: &mut HostCtx, on: bool) {
+        ctx.world().resource_mut::<crate::UiCalm>().0 = on;
+    }
+
     /// A disabled widget does not react to the pointer and shows its `disabled` style.
     pub fn set_enabled(ctx: &mut HostCtx, node: EntityId, enabled: bool) {
         let w = ctx.world();

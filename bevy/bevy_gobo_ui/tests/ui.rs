@@ -88,7 +88,8 @@ const HUD_UI: &str = r##"(
 )"##;
 
 const SHEET: &str = r##"(tokens: {"accent": "#ff0000"},
-    classes: {"primary": (background: "$accent")})"##;
+    classes: {"primary": (background: "$accent", border_color: "#000000",
+        hover: (border_color: "#00ff00"), pressed: (border_color: "#0000ff"))})"##;
 
 fn write(root: &Path, rel: &str, text: &str) {
     let p = root.join(rel);
@@ -263,6 +264,31 @@ fn the_controller_is_attached_to_the_root_and_its_nodes_are_filled() {
 }
 
 #[test]
+fn a_progress_written_without_its_value_still_takes_one() {
+    // a hand-written document names only the widget kind: set_value must still have a UiProgress to set
+    let ui = HUD_UI.replace(
+        r#"( id: "slot", name: "Slot", parent: "root", components: {
+            "UiWidget": ( kind: Panel ),
+        } ),"#,
+        r#"( id: "slot", name: "Slot", parent: "root", components: {
+            "UiWidget": ( kind: Panel ),
+        } ),
+        ( id: "bar", name: "Bar", parent: "root", components: {
+            "UiWidget": ( kind: Progress ),
+        } ),"#,
+    );
+    assert!(ui.contains("\"bar\""));
+    let d = fixture("progress", &ui);
+    let mut app = app_in(&d);
+    cmd(&mut app, 1);
+    let bar = widget(&app, "bar");
+    assert!(
+        app.world().get::<prism_scene::ui_components::UiProgress>(bar).is_some(),
+        "a Progress widget has its UiProgress"
+    );
+}
+
+#[test]
 fn despawning_a_document_takes_its_controller_with_it() {
     // the controller's instance must go with the document, not keep running (it once did: the entity was despawned while
     // the runtime was out of the world, so the instance was never dropped)
@@ -302,6 +328,25 @@ fn a_method_a_widget_names_that_the_controller_lacks_is_reported() {
     let mut app = app_in(&d);
     cmd(&mut app, 1);
     assert!(check_methods(app.world()).is_empty());
+}
+
+#[test]
+fn a_style_hover_and_pressed_set_the_border_colour() {
+    let d = fixture("border", HUD_UI);
+    let mut app = app_in(&d);
+    cmd(&mut app, 1);
+    let play = widget(&app, "play");
+    let border = |app: &mut App, i: Interaction| {
+        *app.world_mut().get_mut::<Interaction>(play).unwrap() = i;
+        app.update();
+        app.world().get::<BorderColor>(play).unwrap().top.to_srgba()
+    };
+    let g = border(&mut app, Interaction::Hovered);
+    assert!(g.green > 0.99 && g.red < 0.01, "{g:?}");
+    let b = border(&mut app, Interaction::Pressed);
+    assert!(b.blue > 0.99 && b.green < 0.01, "{b:?}");
+    let base = border(&mut app, Interaction::None);
+    assert!(base.red < 0.01 && base.green < 0.01 && base.blue < 0.01, "{base:?}");
 }
 
 #[test]
@@ -388,7 +433,13 @@ fn moving_a_slider_sends_its_new_value_to_the_game() {
 #[test]
 fn bindings_rewrite_the_text_only_when_a_value_changed() {
     let d = fixture("bind", HUD_UI);
+    // headless: no TextPlugin, so the font types are registered by hand (a game has them)
     let mut app = app_in(&d);
+    app.register_type::<TextFont>()
+        .register_type::<bevy::text::FontSource>()
+        .register_type::<Vec<bevy::text::FontSource>>()
+        .register_type::<Handle<Font>>()
+        .register_type_data::<Handle<Font>, ReflectDefault>();
     cmd(&mut app, 1);
     let title = widget(&app, "title");
     let text = |app: &App| app.world().get::<Text>(title).unwrap().0.clone();
@@ -575,4 +626,30 @@ fn the_readable_font_replaces_ui_text_but_never_the_worlds_own_writing() {
     app.update();
     assert!(!swapped(&app, plain));
     assert_eq!(size(&app, plain), bevy::text::FontSize::Px(18.0));
+}
+
+#[test]
+fn a_style_font_list_is_a_fallback_chain_on_the_text() {
+    let ui = HUD_UI.replace("( kind: Text )", "( kind: Text, class: \"pixel\" )");
+    let d = fixture("fontlist", &ui);
+    write(
+        &d,
+        "assets/ui/theme.style.ron",
+        r##"(classes: {"pixel": (font: ["fonts/pixel.ttf", "fonts/latin1.ttf"]),
+            "primary": (background: "#ff0000")})"##,
+    );
+    // headless: no TextPlugin, so the font types are registered by hand (a game has them)
+    let mut app = app_in(&d);
+    app.register_type::<TextFont>()
+        .register_type::<bevy::text::FontSource>()
+        .register_type::<Vec<bevy::text::FontSource>>()
+        .register_type::<Handle<Font>>()
+        .register_type_data::<Handle<Font>, ReflectDefault>();
+    cmd(&mut app, 1);
+    let title = widget(&app, "title");
+    let font = app.world().get::<TextFont>(title).expect("the class gives the text a TextFont");
+    match &font.font {
+        bevy::text::FontSource::List(list) => assert_eq!(list.len(), 2, "{list:?}"),
+        other => panic!("expected a fallback list, got {other:?}"),
+    }
 }

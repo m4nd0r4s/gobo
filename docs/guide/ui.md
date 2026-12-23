@@ -76,7 +76,11 @@ separated by `;`. The keys are the style props below plus `id`, `class`, `on_cli
 `width height min_width .. padding margin border gap direction wrap grow shrink align justify align_self position left right top bottom display
 columns overflow radius background color border_color font_size font text_align z hover pressed disabled`. A number is pixels, `"50%"`,
 `"auto"`, `"10vw"` are sizes, colours are `"#rrggbb[aa]"`, `"white"` or `"$token"`. `hover`, `pressed` and `disabled` take
-`(background: .., color: ..)` and are drawn while the widget is in that state.
+`(background: .., color: .., border_color: ..)` and are drawn while the widget is in that state.
+
+`font` is a path, or a **fallback chain** `font: ["fonts/m6x11.ttf", "fonts/NotoSans.ttf"]` (Bevy's `FontSource::List`): a
+glyph the first font lacks (`Ã`, `ç`, `é`, `·` in a pixel font) is drawn from the next font that has it, instead of a box.
+(The readable font, Shift over a panel, replaces the whole chain while it is shown.)
 
 ## Controllers and typed ids
 
@@ -163,8 +167,26 @@ Pixel fonts are hard to read in a dense panel. The UI layer has one standard for
   boxes back for hit-testing). Ask `wants()`/`reading_over(rect)` to know when.
 - `ui::fill` leaves a slot alone when the tree is the same as last time, so a panel a script rebuilds every frame keeps its widgets (and the swap).
 
+## Focus: keyboard and gamepad
+
+A menu answers to the arrows, WASD, a D-pad or an analog stick, and to confirm, as well as to the mouse. The game declares the actions in a `menu` context of its input map
+(`menu_up`, `menu_down`, `menu_left`, `menu_right`, `menu_confirm`, `menu_hold`, and `menu_stick`, a Vec2 that counts past half way) and switches the context on with the screen. Back is the game's to read.
+
+- `ui::focus_scope(root)` says which document is up for the keys (`ui::clear_focus_scope()` ends it); `ui::focus(node)` puts the focus on a widget as soon as it is drawn;
+  `ui::focused()` and `ui::is_focused(node)` read it. The widget with the focus is styled like one under the pointer (the style's `hover`; its texts follow), and the pointer takes the focus when it
+  moves onto another widget, so only one is lit.
+- Up, down, left and right move to the nearest widget that way on the screen. A slider takes left and right as a step, a toggle as off and on, and a button with an `on_change` method as a step of
+  it (`ui::nav_step()` is -1 or 1 inside: a `< value >` row). Held, they repeat. Confirm clicks the button or flips the toggle.
+- `ui::set_hold(node, seconds)` makes a widget confirm only after the `menu_hold` action is held that long (a melt, a reset); `ui::hold_progress()` says how far it is.
+- Each step of the focus sends the message `UiFocusMoved`, for the sound of a step (a game plays its own).
+
+## Glide and calm
+
+`ui::glide(node, "left" | "top" | "width" | "height" | "opacity", from, to, seconds, steps)` moves a number over time (`steps` of 0 is smooth, a whole number is that many jumps: a pixel game's way of
+moving); `ui::glide_color(node, "background" | "color" | "border_color", from, to, seconds, steps)` does the same for a colour; `ui::gliding(node)` says if it is still moving. A new glide of the same
+property replaces the running one. `ui::set_calm(true)` ("Calm menus" in a settings screen) makes every glide jump to its end at once.
+
 ## What is not there yet
 
 Typed `Button`/`Slider` node refs, a visual editor (U2), validating `on_click` names and the ids of `.ui.ron` files in the language server (the runtime
-warns), `@on(click(id))` sugar, bindings of non-text props, a grid/list polish, theming of a button's label colour on hover, focus navigation by keyboard
-or gamepad, and `Interaction` (Bevy 0.20 deprecated it for picking): the widgets will move to `Hovered` and `Pressed`.
+warns), `@on(click(id))` sugar, bindings of non-text props, a grid/list polish, and `Interaction` (Bevy 0.20 deprecated it for picking): the widgets will move to `Hovered` and `Pressed`.
