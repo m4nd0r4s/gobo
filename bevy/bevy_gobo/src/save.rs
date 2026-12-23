@@ -547,11 +547,6 @@ impl SaveApi {
     pub fn delete_profile(ctx: &mut HostCtx, name: String) {
         save(ctx).delete_profile(&name);
     }
-    /// Write the file now instead of at the next coalesced write.
-    pub fn flush(ctx: &mut HostCtx) {
-        save(ctx).flush();
-    }
-}
     /// The `string` another profile saved under `key`, without switching to it (a title screen that shows every life).
     pub fn peek_string(ctx: &mut HostCtx, profile: String, key: String, default: String) -> String {
         match save(ctx).peek(&profile, &key) {
@@ -586,3 +581,8 @@ impl SaveApi {
     pub fn has_profile(ctx: &mut HostCtx, name: String) -> bool {
         save(ctx).has_profile(&name)
     }
+    /// Write the file now instead of at the next coalesced write.
+    pub fn flush(ctx: &mut HostCtx) {
+        save(ctx).flush();
+    }
+}

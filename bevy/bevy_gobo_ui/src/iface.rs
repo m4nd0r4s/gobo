@@ -37,6 +37,15 @@ fn documents(root: &Path) -> Vec<String> {
     out
 }
 
+/// Can `id` be written as a Gobo name (one identifier token, not a keyword)?
+pub fn is_plain_name(id: &str) -> bool {
+    use gobo_core::syntax::{SyntaxKind, lexer::lex};
+    let mut diags = Vec::new();
+    let toks = lex(id, &mut diags);
+    diags.is_empty()
+        && matches!(&toks[..], [one, eof] if one.kind == SyntaxKind::Ident && eof.kind == SyntaxKind::Eof && one.span.len() as usize == id.len())
+}
+
 /// The name of the enum of a controller's widget ids: `hud::Hud` is `hud__Hud__nodes`.
 pub fn nodes_enum(controller: &str) -> String {
     format!("{}__nodes", controller.replace("::", "__"))
@@ -50,15 +59,6 @@ pub fn interface_for(files: &Files, root: &Path) -> String {
     for rel in documents(root) {
         let Ok(scene) = SceneLoader::load(files, &rel) else {
             continue;
-/// Can `id` be written as a Gobo name (one identifier token, not a keyword)?
-pub fn is_plain_name(id: &str) -> bool {
-    use gobo_core::syntax::{SyntaxKind, lexer::lex};
-    let mut diags = Vec::new();
-    let toks = lex(id, &mut diags);
-    diags.is_empty()
-        && matches!(&toks[..], [one, eof] if one.kind == SyntaxKind::Ident && eof.kind == SyntaxKind::Eof && one.span.len() as usize == id.len())
-}
-
         };
         let flat = resolve::resolve(&scene, files).scene;
         let Some((ctl, _)) = doc::controller(&flat) else {
@@ -69,9 +69,12 @@ pub fn is_plain_name(id: &str) -> bool {
             continue;
         }
         seen.push(name.clone());
+        // an id that is not a plain Gobo name (a keyword such as `continue`, a dash) cannot be a variant: it is left
+        // out (a script still finds it with `ui::find("continue")`), so that one document does not break every script
         let mut ids: Vec<String> = doc::widgets(&flat)
             .into_iter()
             .map(|w| w.id.replace('.', "__"))
+            .filter(|id| is_plain_name(id))
             .collect();
         ids.sort();
         ids.dedup();
@@ -82,10 +85,7 @@ pub fn is_plain_name(id: &str) -> bool {
         out.push_str("}\n");
     }
     out
-        // an id that is not a plain Gobo name (a keyword such as `continue`, a dash) cannot be a variant: it is left
-        // out (a script still finds it with `ui::find("continue")`), so that one document does not break every script
 }
-            .filter(|id| is_plain_name(id))
 
 #[cfg(test)]
 mod tests {
