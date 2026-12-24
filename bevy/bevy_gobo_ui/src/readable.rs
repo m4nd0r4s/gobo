@@ -195,6 +195,11 @@ impl Readable {
         ((px * self.scale / self.grid).round().max(1.0)) * self.grid
     }
 
+    /// Is the readable font loaded (a game may draw a card in it whether or not the player asked for it)?
+    pub fn has_font(&self) -> bool {
+        self.font.is_some()
+    }
+
     /// Is the readable font asked for at all right now (always, or Shift held)?
     pub fn wants(&self) -> bool {
         self.font.is_some() && (self.always || self.shift)
