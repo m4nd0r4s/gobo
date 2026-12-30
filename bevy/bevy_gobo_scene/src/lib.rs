@@ -175,6 +175,8 @@ pub struct GoboScenes {
     notify: Vec<i32>,
     binds: Vec<Binding>,
     preloaded: HashMap<String, UntypedHandle>,
+    /// The roots of the levels (`change`, `load`, `fade_to`): their members are the still world of the game, and their bounds are frozen once they are known.
+    levels: Vec<Entity>,
     /// The frame counter: it moves at the end of the scene stage.
     tick: u64,
     loaded_for: Option<u64>,
@@ -326,6 +328,7 @@ fn change_scene(world: &mut World, sc: &mut GoboScenes, path: &str) {
     sc.current = Some((path.to_string(), root));
     sc.loads += 1;
     sc.notify.push(ids.len() as i32);
+    sc.levels.push(root);
     sc.loaded_for = Some(sc.tick + 1);
     info!("scene {path}: {} entities", ids.len());
 }
@@ -348,6 +351,7 @@ fn instantiate(
             &[ROOT.to_string()],
             "Transform",
             &["translation".to_string()],
+    sc.levels.push(root);
         ),
         Value::Tuple(
             None,
@@ -592,6 +596,40 @@ fn scene_stage(world: &mut World) {
                 }
             }
         }
+/// Bevy looks at every mesh each frame to see whether its asset changed (`calculate_bounds`: an asset-change filter that costs about a
+/// microsecond a mesh, 2 ms of a frame for a city of seven thousand). The members of a level are the still world: their meshes are made
+/// once, so once a member has its bounds it is told not to compute them again (`NoAutoAabb`). Prefabs (`instantiate`) keep the automatic bounds:
+/// a creature's mesh can change.
+fn freeze_level_bounds(
+    mut commands: Commands,
+    mut scenes: ResMut<GoboScenes>,
+    members: Query<
+        (Entity, &SceneMember),
+        (
+            With<bevy::camera::primitives::Aabb>,
+            Without<bevy::camera::visibility::NoAutoAabb>,
+        ),
+    >,
+    alive: Query<(), With<SpawnedScene>>,
+    mut off: Local<Option<bool>>,
+) {
+    // `GOBO_AUTO_BOUNDS=1` keeps Bevy's automatic bounds on everything (to measure what freezing saves)
+    if *off.get_or_insert_with(|| std::env::var_os("GOBO_AUTO_BOUNDS").is_some()) || scenes.levels.is_empty() {
+        return;
+    }
+    for (e, member) in &members {
+        if scenes.levels.contains(&member.0) {
+            commands
+                .entity(e)
+                .try_insert(bevy::camera::visibility::NoAutoAabb);
+        }
+    }
+    // a level that was taken away is forgotten
+    if scenes.levels.iter().any(|root| !alive.contains(*root)) {
+        scenes.levels.retain(|root| alive.contains(*root));
+    }
+}
+
         // the fade
         if let Some(mut f) = sc.fade.take() {
             f.t += dt;
@@ -717,6 +755,7 @@ fn path_of(v: &GValue) -> Option<String> {
         GValue::Str(s) => Some(s.clone()),
         _ => None,
     }
+            levels: Vec::new(),
 }
 
 fn vec3_of(v: &GValue) -> Vec3 {
@@ -730,6 +769,10 @@ fn vec3_of(v: &GValue) -> Vec3 {
                 _ => 0.0,
             })
             .unwrap_or(0.0),
+        app.add_systems(
+            PostUpdate,
+            freeze_level_bounds.after(bevy::camera::visibility::VisibilitySystems::CalculateBounds),
+        );
         _ => 0.0,
     };
     match v {

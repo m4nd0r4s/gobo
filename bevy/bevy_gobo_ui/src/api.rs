@@ -136,6 +136,8 @@ impl UiApi {
         };
         let slot = Entity::from_bits(bits as u64);
         let owner = ctx.caller();
+        // a trace build of Bevy shows what the fills of a frame cost, and which of them rebuild
+        let _span = bevy::log::info_span!("ui_fill").entered();
         ctx.world()
             .resource_scope(|world, mut ui: Mut<GoboUi>| {
                 if world.get_entity(slot).is_err() {

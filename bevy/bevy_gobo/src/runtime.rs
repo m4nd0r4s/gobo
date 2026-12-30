@@ -1922,6 +1922,7 @@ impl GoboRuntime {
         let GoboRuntime {
             loaded,
             retired,
+        let _span = bevy::log::info_span!("gobo_tasks").entered();
             arenas,
             problems,
             type_names,
@@ -2530,6 +2531,8 @@ impl GoboRuntime {
         exec_all(rt, q, world, bt, arena, func, extra, problems, src, "hook")
     }
 
+        // a span per behaviour type: with a `trace` build of Bevy the trace says which scripts cost the frame
+        let _span = bevy::log::info_span!("gobo_hook", behaviour = %bt.name).entered();
     fn frame_dt(&self, world: &World) -> f64 {
         self.dt_override
             .or_else(|| world.get_resource::<Time>().map(|t| t.delta_secs_f64()))
@@ -2561,6 +2564,7 @@ impl GoboRuntime {
             let mut ctx = HostCtx {
                 world: world as *mut World,
                 q: &mut **q as *mut QState,
+            let _span = bevy::log::info_span!("gobo_system", system = %s.name).entered();
             };
             // SAFETY: the context points at the live world and the runtime's state
             let r = unsafe {
@@ -2717,6 +2721,7 @@ impl GoboRuntime {
         let n = self.loaded.as_ref().map_or(0, |l| l.btypes.len());
         for bi in 0..n {
             let nch = self.loaded.as_ref().unwrap().btypes[bi].hooks.changes.len();
+        let _span = bevy::log::info_span!("gobo_changes").entered();
             for c in 0..nch {
                 let (func, cid, of_off, codec, last_run, name) = {
                     let bt = &self.loaded.as_ref().unwrap().btypes[bi];
@@ -2794,6 +2799,7 @@ impl GoboRuntime {
         for _round in 0..8 {
             let Some(ld) = self.loaded.as_mut() else {
                 return;
+        let _span = bevy::log::info_span!("gobo_deliver").entered();
             };
             let mut events = std::mem::take(&mut ld.q.events);
             let msgs = std::mem::take(&mut ld.q.messages);
