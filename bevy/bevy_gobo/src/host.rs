@@ -37,6 +37,10 @@ impl HostCtx {
     pub fn despawn_later(&self, e: Entity) {
         self.q().despawns.push(e);
     }
+    /// The entity of the behaviour whose code is calling this host function: none when it is a system or a coroutine's task.
+    pub fn caller(&self) -> Option<Entity> {
+        self.q().caller
+    }
     #[allow(clippy::mut_from_ref)]
     pub(crate) fn q(&self) -> &mut QState {
         // SAFETY: as above, for the runtime's own state
@@ -183,6 +187,8 @@ pub(crate) struct QState {
     pub attach: Vec<(Entity, usize, Vec<u64>)>,
     /// The program's `@state enum`s: how each maps to its slot (see `state.rs`).
     pub states: Vec<Arc<crate::state::StateMap>>,
+    /// The behaviour instance whose hook, handler or method is running (none in a system or a task).
+    pub caller: Option<Entity>,
     pub dt: f64,
     pub elapsed: f64,
     pub last_run: Tick,

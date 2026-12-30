@@ -127,6 +127,7 @@ impl UiApi {
     }
 
     /// Build a widget tree inside a slot of an authored UI: what the slot held is removed first. Returns the root of the new part.
+    /// The behaviour that calls it also hears `ui::Clicked` and `ui::Changed` of the widgets it built, wherever it lives (the document's controller hears them as well).
     #[gobo(values, sig = "(slot: Entity, w: Widget) -> Entity")]
     pub fn fill(ctx: &mut HostCtx, slot: GValue, w: GValue) -> Result<GValue, String> {
         let h = handle_of(&w)?;
@@ -134,6 +135,7 @@ impl UiApi {
             return Err("ui::fill: the slot is not an entity".into());
         };
         let slot = Entity::from_bits(bits as u64);
+        let owner = ctx.caller();
         ctx.world()
             .resource_scope(|world, mut ui: Mut<GoboUi>| {
                 if world.get_entity(slot).is_err() {
@@ -148,7 +150,9 @@ impl UiApi {
                         .get::<ChildOf>(*root)
                         .is_some_and(|p| p.parent() == slot)
                 {
-                    return Ok(*root);
+                    let root = *root;
+                    ui.set_fill_owner(root, owner);
+                    return Ok(root);
                 }
                 if let Ok(mut em) = world.get_entity_mut(slot) {
                     em.despawn_related::<Children>();
@@ -160,6 +164,7 @@ impl UiApi {
                     Some(slot),
                 )?;
                 ui.fills.insert(slot, (scene, root));
+                ui.set_fill_owner(root, owner);
                 Ok(root)
             })
             .map(entity_value)
@@ -223,6 +228,29 @@ impl UiApi {
         text_entity(w, e)
             .and_then(|t| w.get::<Text>(t).map(|t| t.0.clone()))
             .unwrap_or_default()
+    }
+
+    /// How far a scroll box is scrolled, in pixels from the top (0 for a widget that does not scroll).
+    pub fn scroll_of(ctx: &mut HostCtx, node: EntityId) -> f64 {
+        ctx.world()
+            .get::<ScrollPosition>(to_entity(node))
+            .map_or(0.0, |p| f64::from(p.y))
+    }
+
+    /// Scrolls a scroll box to this many pixels from the top (what is beyond the end of its content is cut off by the layout).
+    /// A panel that is built again keeps its place with `let y = ui::scroll_of(box)`, the new tree, `ui::set_scroll(box, y)`: its content has no size until the frame after.
+    pub fn set_scroll(ctx: &mut HostCtx, node: EntityId, y: f64) {
+        if let Some(mut p) = ctx.world().get_mut::<ScrollPosition>(to_entity(node)) {
+            p.y = (y as f32).max(0.0);
+        }
+    }
+
+    /// Clicks a button (or flips a toggle) as the mouse would at the next frame: the method it names and `ui::Clicked` follow. For hands-free tests.
+    pub fn click(ctx: &mut HostCtx, node: EntityId) {
+        ctx.world()
+            .resource_mut::<GoboUi>()
+            .pending_clicks
+            .push(to_entity(node));
     }
 
     /// Show or hide a widget with everything in it. A hidden widget takes no room in the layout.

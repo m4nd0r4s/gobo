@@ -2420,6 +2420,8 @@ fn exec_all(
         q: q as *mut QState,
     };
     let stride = arena.stride;
+    let who = &arena.entities;
+    let caller = &mut q.caller as *mut Option<Entity>;
     let ran = rt
         .call_batch_isolated(
             &mut ctx,
@@ -2428,9 +2430,12 @@ fn exec_all(
             stride,
             extra,
             &arena.skip,
+            // SAFETY: the VM runs on this thread, between two calls of this closure nothing else touches `q`
+            &mut |i| unsafe { *caller = who.get(i).copied() },
             &mut |i, e| traps.push((i, e)),
         )
         .unwrap_or(0);
+    q.caller = None;
     let failed: Vec<usize> = traps.iter().map(|(i, _)| *i).collect();
     scatter(world, bt, arena, None, &failed);
     for (i, e) in &traps {
@@ -2471,9 +2476,20 @@ fn exec_subset(
         world: world as *mut World,
         q: q as *mut QState,
     };
-    let _ = rt.call_batch_isolated(&mut ctx, func, &mut tmp, stride, extra, &[], &mut |j, e| {
-        traps.push((j, e))
-    });
+    let who = &arena.entities;
+    let caller = &mut q.caller as *mut Option<Entity>;
+    let _ = rt.call_batch_isolated(
+        &mut ctx,
+        func,
+        &mut tmp,
+        stride,
+        extra,
+        &[],
+        // SAFETY: as in `exec_all`
+        &mut |j| unsafe { *caller = idxs.get(j).and_then(|&i| who.get(i).copied()) },
+        &mut |j, e| traps.push((j, e)),
+    );
+    q.caller = None;
     let failed_j: Vec<usize> = traps.iter().map(|(j, _)| *j).collect();
     for (j, &i) in idxs.iter().enumerate() {
         if !failed_j.contains(&j) {
@@ -3005,6 +3021,7 @@ impl GoboRuntime {
                 stride,
                 &[],
                 &[],
+                &mut |_| {},
                 &mut |_, e| trap = Some(e),
             );
             if let Some(e) = trap {

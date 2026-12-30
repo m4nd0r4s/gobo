@@ -811,6 +811,7 @@ impl<C> Runtime<C> {
         stride: usize,
         extra: &[u64],
         skip: &[bool],
+        before: &mut dyn FnMut(usize),
         on_trap: &mut dyn FnMut(usize, ScriptError),
     ) -> Result<usize, ScriptError> {
         unsafe {
@@ -821,6 +822,7 @@ impl<C> Runtime<C> {
                 stride,
                 extra,
                 skip,
+                before,
                 on_trap,
             )
         }

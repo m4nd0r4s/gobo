@@ -80,9 +80,16 @@ pub(crate) fn send(world: &mut World, node: Entity, fire: Fire) {
     let Some(mut root) = crate::root_of(world, node) else {
         return;
     };
-    // a tree a script built (`ui::fill`) has no controller of its own: it answers to the document it was filled into
+    // a tree a script built (`ui::fill`) has no controller of its own: it answers to the document it was filled into,
+    // and the behaviour that filled it hears it too
+    let mut owners: Vec<Entity> = Vec::new();
     loop {
         let has_controller = crate::spawn::controller_of(world.resource::<GoboUi>(), root).is_some();
+        if let Some(&owner) = world.resource::<GoboUi>().fill_owners.get(&root)
+            && !owners.contains(&owner)
+        {
+            owners.push(owner);
+        }
         let outer = world
             .get::<ChildOf>(root)
             .and_then(|c| crate::root_of(world, c.parent()));
@@ -142,9 +149,11 @@ pub(crate) fn send(world: &mut World, node: Entity, fire: Fire) {
         ),
     };
     // no handler declared anywhere is not an error
-    let _ = world
-        .resource_mut::<GoboRuntime>()
-        .send_event(name, root, &value);
+    let mut rt = world.resource_mut::<GoboRuntime>();
+    let _ = rt.send_event(name, root, &value);
+    for owner in owners.into_iter().filter(|o| *o != root) {
+        let _ = rt.send_event(name, owner, &value);
+    }
 }
 
 /// What a click does to a widget, done from the keyboard or a gamepad: a button is clicked, a toggle flips.
@@ -209,6 +218,9 @@ fn quantize(min: f32, max: f32, step: f32, t: f32) -> f32 {
 
 /// Presses, releases, dragging, and the changes typing made: methods and events go to the controller.
 pub fn interact(world: &mut World) {
+    for node in std::mem::take(&mut world.resource_mut::<GoboUi>().pending_clicks) {
+        activate(world, node);
+    }
     struct Row {
         e: Entity,
         pressed: bool,

@@ -55,6 +55,9 @@ that do not belong (a mesh, a light).
   `ui::spawn(path)` and `ui::spawn_node(widget)` give identical entities for the same tree (a test compares the two).
 * **Slots.** A part of an authored UI that a script fills: `ui::fill(slot, widget)` builds a tree inside the widget `slot` (what it
   held is removed), `ui::spawn_under(slot, path)` brings in a document as a child of it. Find the slot with a `@node` field or `ui::find(id)`.
+  **Who hears the clicks:** the document's controller hears `ui::Clicked` and `ui::Changed` of every widget in the document, the ones a script filled too, and so does the
+  **behaviour that called `ui::fill`**, wherever it lives (a panel on the player that fills a slot of the city screen needs no relay in the screen's controller). A `fill`
+  from a system or a `coro` has no owner: only the controller hears it.
 * **Finding and leaving.** `ui::find(id)` and `ui::find_in(root, id)` give the widget with that id; when there is none they give an entity for
   which `e.is_alive()` is false (the language's host signatures have no `Option`). `ui::despawn(root)` takes a document away with its controller.
 * **A loading screen.** `ui::is_drawn()` turns true once the UI is on screen: open a window that starts hidden with `app::show_window()`
@@ -166,6 +169,8 @@ Pixel fonts are hard to read in a dense panel. The UI layer has one standard for
   `Readable::runs(key, z, [TextRun])` (text at a point) and `Readable::card(key, CardSpec)` (a paper card with rows; `card_rects` gives the
   boxes back for hit-testing). Ask `wants()`/`reading_over(rect)` to know when.
 - `ui::fill` leaves a slot alone when the tree is the same as last time, so a panel a script rebuilds every frame keeps its widgets (and the swap).
+- A scroll box (`ui::scroll`) keeps its place with `ui::scroll_of(box)` and `ui::set_scroll(box, y)`: a panel that is filled again reads the place first and puts it back after, for a few frames (the new tree has no height until the frame after, and the layout would cut the place to the top).
+- `ui::click(node)` clicks a button (flips a toggle) at the next frame as the mouse would, for hands-free tests: the method it names and `ui::Clicked` follow.
 
 ## Focus: keyboard and gamepad
 

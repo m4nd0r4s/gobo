@@ -711,7 +711,8 @@ impl Vm {
     /// As [`Vm::call_batch`], but a trap in one instance does not stop the others: the
     /// instance is **not** copied back (it keeps the state it had before the hook, so a failed
     /// hook leaves no half-written state) and `on_trap(index, error)` is told. `skip[i]` (when
-    /// `skip` is not empty) leaves instance `i` alone. Returns how many instances ran.
+    /// `skip` is not empty) leaves instance `i` alone. `before(i)` is told which instance is about to run
+    /// (a host function that needs to know who called it). Returns how many instances ran.
     ///
     /// # Safety
     /// As [`Vm::call`].
@@ -724,6 +725,7 @@ impl Vm {
         stride: usize,
         extra: &[u64],
         skip: &[bool],
+        before: &mut dyn FnMut(usize),
         on_trap: &mut dyn FnMut(usize, ScriptError),
     ) -> Result<usize, ScriptError> {
         self.check_entry(func, stride + extra.len(), 0)?;
@@ -738,6 +740,7 @@ impl Vm {
                 if skip.get(i).copied().unwrap_or(false) {
                     continue;
                 }
+                before(i);
                 // the stacks may have moved (a deeper call grew them)
                 let p = vm.p_ptr;
                 std::ptr::copy_nonoverlapping(extra.as_ptr(), p.add(stride), extra.len());

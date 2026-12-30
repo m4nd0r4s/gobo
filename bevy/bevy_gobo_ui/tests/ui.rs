@@ -18,7 +18,7 @@ use ui::{@node, Clicked, Changed}
 use ecs::{@behaviour, @on, @resource, @system, res, Entity}
 
 @resource struct Cmd { op: int = 0 }
-@resource struct Seen { clicks: int = 0, changes: int = 0 }
+@resource struct Seen { clicks: int = 0, changes: int = 0, far_clicks: int = 0, far_changes: int = 0 }
 
 @behaviour
 struct Hud {
@@ -40,6 +40,27 @@ impl Hud {
     }
 }
 
+/// A behaviour on an entity of its own: it fills a slot of the document and hears the clicks of what it built.
+@behaviour
+struct Far { var armed: bool = true }
+
+impl Far {
+    @on(update) fn frame(var self, dt: float) {
+        let slot = ui::find("slot")
+        if self.armed and slot.is_alive() {
+            let _e = ui::fill(slot, ui::column("id: far", [ui::button("Far", "id: far_button"), ui::toggle("Far", "id: far_toggle")]))
+        }
+    }
+    @on(event) fn clicked(var self, e: Clicked) {
+        var s = res<mut Seen>()
+        if e.node == ui::find("far_button") { s.far_clicks += 1 }
+    }
+    @on(event) fn changed(var self, e: Changed) {
+        var s = res<mut Seen>()
+        if e.node == ui::find("far_toggle") { s.far_changes += 1 }
+    }
+}
+
 @system(Update)
 fn run() {
     var c = res<mut Cmd>()
@@ -53,6 +74,9 @@ fn run() {
             ui::text("Score: \{score}", "id: score"),
             ui::button("Pause", "id: pause; on_click: pause"),
         ]))
+    }
+    if op == 6 {
+        ui::click(ui::find("far_button"))
     }
     if op == 4 {
         let root = ui::find("root")
@@ -652,4 +676,40 @@ fn a_style_font_list_is_a_fallback_chain_on_the_text() {
         bevy::text::FontSource::List(list) => assert_eq!(list.len(), 2, "{list:?}"),
         other => panic!("expected a fallback list, got {other:?}"),
     }
+}
+
+#[test]
+fn a_behaviour_hears_the_clicks_of_the_widgets_it_filled_wherever_it_lives() {
+    let d = fixture("far-owner", HUD_UI);
+    let mut app = app_in(&d);
+    cmd(&mut app, 1);
+    let far = app.world_mut().spawn_empty().id();
+    app.world_mut().add_behaviour(far, "hud::Far", None).unwrap();
+    app.update();
+    app.update();
+    let button = find_under(app.world(), the_root(&app), "far_button").expect("the far behaviour filled the slot");
+    let press = |app: &mut App, i: Interaction| {
+        *app.world_mut().get_mut::<Interaction>(button).unwrap() = i;
+        app.update();
+    };
+    press(&mut app, Interaction::Hovered);
+    press(&mut app, Interaction::Pressed);
+    press(&mut app, Interaction::Hovered);
+    app.update();
+    assert_eq!(seen(&app, "far_clicks"), 1, "the behaviour that built the button heard the click");
+    assert_eq!(seen(&app, "clicks"), 0, "the controller's own button was not clicked");
+}
+
+#[test]
+fn ui_click_clicks_a_button_as_the_mouse_would() {
+    let d = fixture("click-by-script", HUD_UI);
+    let mut app = app_in(&d);
+    cmd(&mut app, 1);
+    let far = app.world_mut().spawn_empty().id();
+    app.world_mut().add_behaviour(far, "hud::Far", None).unwrap();
+    app.update();
+    app.update();
+    cmd(&mut app, 6);
+    app.update();
+    assert_eq!(seen(&app, "far_clicks"), 1, "the script's click reached the behaviour that built the button");
 }

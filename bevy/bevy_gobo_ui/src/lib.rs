@@ -117,6 +117,10 @@ pub struct GoboUi {
     builder: Builder,
     /// What `ui::fill` last built in each slot: the same tree again is left alone, so its widgets keep their state (hover, a readable font) from frame to frame.
     fills: HashMap<Entity, (Scene, Entity)>,
+    /// The behaviour that called `ui::fill` for the tree whose root is the key: it hears the clicks and changes of that tree as well as the document's controller.
+    fill_owners: HashMap<Entity, Entity>,
+    /// Widgets `ui::click` asked to click: done at the next `interact`.
+    pending_clicks: Vec<Entity>,
     docs: Vec<Doc>,
     interface_path: Option<PathBuf>,
     next_watch: f64,
@@ -129,6 +133,18 @@ pub struct GoboUi {
 }
 
 impl GoboUi {
+    /// Remembers which behaviour built the tree at `root` (none when a system or a task did: the controller alone hears it then).
+    pub(crate) fn set_fill_owner(&mut self, root: Entity, owner: Option<Entity>) {
+        match owner {
+            Some(o) => {
+                self.fill_owners.insert(root, o);
+            }
+            None => {
+                self.fill_owners.remove(&root);
+            }
+        }
+    }
+
     fn new(root: PathBuf, sheets: Vec<String>) -> GoboUi {
         GoboUi {
             files: Files::new(&root),
@@ -137,6 +153,8 @@ impl GoboUi {
             sheet_cache: HashMap::new(),
             builder: Builder::new(),
             fills: HashMap::new(),
+            fill_owners: HashMap::new(),
+            pending_clicks: Vec::new(),
             docs: Vec::new(),
             interface_path: None,
             next_watch: 0.0,
