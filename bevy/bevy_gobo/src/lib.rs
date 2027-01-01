@@ -104,6 +104,7 @@ impl Plugin for GoboPlugin {
                 .in_set(ScriptSet::PostUpdate)
                 .after(bevy::transform::TransformSystems::Propagate),
         );
+        app.add_systems(Last, log_faults);
     }
 }
 
@@ -535,4 +536,18 @@ impl GoboRuntime {
         self.behaviour_cid(name)
             .ok_or_else(|| format!("no behaviour named `{name}` is loaded"))
     }
+}
+
+/// A behaviour or a system that trapped stops running. The Studio lists it; a game on its own
+/// has only the log, so every fault is written there once.
+fn log_faults(rt: Option<Res<GoboRuntime>>, mut told: Local<usize>) {
+    let Some(rt) = rt else { return };
+    // a reload or a resume took some off the list
+    *told = (*told).min(rt.problems.len());
+    for p in &rt.problems[*told..] {
+        if p.kind != ProblemKind::Reload {
+            error!(target: "gobo", "{} ({}) stopped: {}", p.subject, p.hook, p.message);
+        }
+    }
+    *told = rt.problems.len();
 }
