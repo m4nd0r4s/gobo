@@ -441,6 +441,7 @@ pub fn bind(world: &mut World) {
 }
 
 /// The hover, pressed and disabled colours.
+#[allow(clippy::type_complexity)]
 pub fn paint_states(
     mut q: Query<(
         &Interaction,
@@ -550,6 +551,7 @@ pub fn paint_text_states(
 }
 
 /// The hover, pressed and disabled border colours (`hover: (border_color: ..)`).
+#[allow(clippy::type_complexity)]
 pub fn paint_border_states(
     mut q: Query<(
         &Interaction,
@@ -571,7 +573,7 @@ pub fn paint_border_states(
                 Interaction::None => None,
             }
         }
-        .map_or_else(|| base.0.clone(), BorderColor::all);
+        .map_or_else(|| base.0, BorderColor::all);
         if *border != want {
             *border = want;
         }

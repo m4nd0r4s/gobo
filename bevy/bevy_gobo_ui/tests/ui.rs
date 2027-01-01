@@ -659,7 +659,7 @@ fn the_readable_font_replaces_ui_text_but_never_the_worlds_own_writing() {
         r.always = true;
     }
     app.update();
-    let size = |app: &App, e: Entity| app.world().get::<TextFont>(e).unwrap().font_size.clone();
+    let size = |app: &App, e: Entity| app.world().get::<TextFont>(e).unwrap().font_size;
     let swapped = |app: &App, e: Entity| {
         app.world().get::<TextFont>(e).unwrap().font_smoothing == bevy::text::FontSmoothing::None
     };

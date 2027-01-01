@@ -703,7 +703,7 @@ fn a_pad_chord_needs_both_buttons_and_takes_the_plain_button_from_the_other_bind
     app.insert_resource(ButtonInput::<KeyCode>::default());
     app.insert_resource(ButtonInput::<MouseButton>::default());
     let pad = app.world_mut().spawn(Gamepad::default()).id();
-    let mut hold = |app: &mut App, button: GamepadButton, down: bool| {
+    let hold = |app: &mut App, button: GamepadButton, down: bool| {
         let mut e = app.world_mut().entity_mut(pad);
         let mut g = e.get_mut::<Gamepad>().unwrap();
         if down {

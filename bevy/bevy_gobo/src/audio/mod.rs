@@ -926,11 +926,11 @@ impl GoboAudio {
 
     /// Change the volume and the pitch of a looping effect (an id that is gone does nothing).
     pub fn set_loop(&mut self, id: u64, volume: f32, pitch: f32) {
-        if let Some(l) = self.loops.get_mut(&id) {
-            if l.target > 0.0 {
-                l.sound.volume = volume.max(0.0);
-                l.sound.pitch = clean_pitch(pitch);
-            }
+        if let Some(l) = self.loops.get_mut(&id)
+            && l.target > 0.0
+        {
+            l.sound.volume = volume.max(0.0);
+            l.sound.pitch = clean_pitch(pitch);
         }
     }
 

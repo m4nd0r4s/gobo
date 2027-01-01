@@ -22,8 +22,11 @@ use std::sync::{OnceLock, RwLock};
 
 const MAGIC: &[u8; 8] = b"GOBOPACK";
 
-fn pack() -> &'static RwLock<Option<BTreeMap<String, Vec<u8>>>> {
-    static PACK: OnceLock<RwLock<Option<BTreeMap<String, Vec<u8>>>>> = OnceLock::new();
+/// The files of a pack: path to bytes.
+type Files = BTreeMap<String, Vec<u8>>;
+
+fn pack() -> &'static RwLock<Option<Files>> {
+    static PACK: OnceLock<RwLock<Option<Files>>> = OnceLock::new();
     PACK.get_or_init(|| RwLock::new(None))
 }
 

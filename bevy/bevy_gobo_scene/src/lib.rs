@@ -604,6 +604,7 @@ fn set_alpha(world: &mut World, e: Entity, a: f32) {
 /// microsecond a mesh, 2 ms of a frame for a city of seven thousand). The members of a level are the still world: their meshes are made
 /// once, so once a member has its bounds it is told not to compute them again (`NoAutoAabb`). Prefabs (`instantiate`) keep the automatic bounds:
 /// a creature's mesh can change.
+#[allow(clippy::type_complexity)]
 fn freeze_level_bounds(
     mut commands: Commands,
     mut scenes: ResMut<GoboScenes>,

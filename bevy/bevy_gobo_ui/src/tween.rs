@@ -155,6 +155,7 @@ pub fn stepped(time: f32, seconds: f32, steps: u32) -> f32 {
 
 /// Moves every tween on, writes what it gives, and drops the ones that arrived.
 #[allow(clippy::type_complexity)]
+#[allow(clippy::too_many_arguments)]
 pub fn run(
     time: Res<Time<Real>>,
     mut tweens: Query<(Entity, &mut UiTween)>,

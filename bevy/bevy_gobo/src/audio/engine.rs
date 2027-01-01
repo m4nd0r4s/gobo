@@ -419,7 +419,21 @@ fn place_text(place: Place, at: Option<Vec3>) -> String {
     }
 }
 
+/// The voices that are heard: not the ones on their way out.
+type LiveVoices<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static GoboVoice,
+        Option<&'static GlobalTransform>,
+        Option<&'static VoiceShape>,
+    ),
+    Without<Dropping>,
+>;
+
 /// Make the entity of a voice: the player in the pool of its channel, the volume and the place.
+#[allow(clippy::too_many_arguments)]
 fn spawn_voice(
     commands: &mut Commands,
     handle: Handle<AudioSample>,
@@ -585,30 +599,13 @@ fn spawn_sounds(
     mut audio: ResMut<GoboAudio>,
     server: Res<AssetServer>,
     positions: Query<&GlobalTransform>,
-    live: Query<
-        (
-            Entity,
-            &GoboVoice,
-            Option<&GlobalTransform>,
-            Option<&VoiceShape>,
-        ),
-        Without<Dropping>,
-    >,
+    live: LiveVoices,
     mut probe: ResMut<Probe>,
     time: Res<Time<Real>>,
 ) {
     let queue = std::mem::take(&mut audio.queue);
     let listener_at = audio.listener_at;
-    let list = |live: &Query<
-        (
-            Entity,
-            &GoboVoice,
-            Option<&GlobalTransform>,
-            Option<&VoiceShape>,
-        ),
-        Without<Dropping>,
-    >|
-     -> Vec<VoiceInfo> {
+    let list = |live: &LiveVoices| -> Vec<VoiceInfo> {
         let mut v: Vec<VoiceInfo> = live
             .iter()
             .map(|(_, v, t, shape)| VoiceInfo {
@@ -1088,6 +1085,7 @@ fn watch_focus(
 }
 
 /// The buses, the mix state and the echo.
+#[allow(clippy::too_many_arguments)]
 fn apply_mix(
     mut audio: ResMut<GoboAudio>,
     nodes: Res<AudioNodes>,

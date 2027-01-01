@@ -108,7 +108,7 @@ fn capture(app: &mut App, secs: f32) -> Vec<f32> {
 /// The level of the left and the right channels, as RMS.
 fn rms_lr(samples: &[f32]) -> (f32, f32) {
     let (mut l, mut r, mut n) = (0.0f32, 0.0f32, 0usize);
-    for f in samples.chunks_exact(2) {
+    for f in samples.as_chunks::<2>().0 {
         l += f[0] * f[0];
         r += f[1] * f[1];
         n += 1;

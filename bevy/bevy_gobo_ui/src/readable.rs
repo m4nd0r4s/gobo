@@ -339,6 +339,7 @@ fn diegetic_or_opted_out(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn swap_text(
     mut r: ResMut<Readable>,
     focus: Option<Res<UiFocus>>,
