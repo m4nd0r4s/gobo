@@ -388,7 +388,9 @@ pub(crate) struct PrefsSaved;
 /// The default volumes of a game (`GoboAudio::set_default_volumes`), once the saved preferences are in: a bus the player never moved takes the default, one saved at the
 /// old default (1.0) under an older version of the defaults takes the new one, one the player set to something else is left alone. The version is kept as `prefs.audio.defaults`.
 fn apply_default_volumes(mut save: ResMut<GoboSave>, mut audio: ResMut<GoboAudio>) {
-    let Some((version, volumes)) = audio.defaults.take() else { return };
+    let Some((version, volumes)) = audio.defaults.take() else {
+        return;
+    };
     let seen = match save.get("prefs.audio.defaults") {
         Some(SaveValue::Int(n)) => *n as u32,
         _ => 0,
@@ -411,7 +413,9 @@ fn apply_default_volumes(mut save: ResMut<GoboSave>, mut audio: ResMut<GoboAudio
 
 /// With no save plugin the defaults are simply the starting volumes.
 pub(crate) fn apply_default_volumes_unsaved(mut audio: ResMut<GoboAudio>) {
-    let Some((_, volumes)) = audio.defaults.take() else { return };
+    let Some((_, volumes)) = audio.defaults.take() else {
+        return;
+    };
     for (bus, wanted) in volumes {
         audio.set_volume(bus, wanted);
     }
@@ -457,7 +461,10 @@ fn persist(
             save.set(&format!("{key}.muted"), SaveValue::Bool(audio.is_muted(b)));
         }
         save.set("prefs.audio.hrtf", SaveValue::Bool(audio.listening().hrtf));
-        save.set("prefs.audio.mute_unfocused", SaveValue::Bool(audio.listening().mute_unfocused));
+        save.set(
+            "prefs.audio.mute_unfocused",
+            SaveValue::Bool(audio.listening().mute_unfocused),
+        );
     }
     let now = time.elapsed_secs_f64();
     let exiting = exits.read().count() > 0;
@@ -487,7 +494,12 @@ impl Plugin for GoboSavePlugin {
         app.insert_resource(GoboSave::new(path));
         app.insert_resource(PrefsSaved);
         app.add_systems(Startup, restore_prefs);
-        app.add_systems(Update, apply_default_volumes.run_if(resource_exists::<GoboAudio>).run_if(|a: Res<GoboAudio>| a.defaults.is_some()));
+        app.add_systems(
+            Update,
+            apply_default_volumes
+                .run_if(resource_exists::<GoboAudio>)
+                .run_if(|a: Res<GoboAudio>| a.defaults.is_some()),
+        );
         app.add_systems(Update, persist.after(crate::ScriptSet::Update));
     }
 }

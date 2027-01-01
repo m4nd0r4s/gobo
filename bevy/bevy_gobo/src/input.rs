@@ -903,10 +903,9 @@ impl Devices<'_> {
             Binding::Mouse(n) => {
                 f32::from(parse_mouse(n).is_some_and(|m| self.mouse.is_some_and(|b| b.pressed(m))))
             }
-            Binding::Pad(n) => f32::from(
-                parse_pad(n)
-                    .is_some_and(|g| !self.taken_pad.contains(&g) && self.pads.iter().any(|p| p.pressed(g))),
-            ),
+            Binding::Pad(n) => f32::from(parse_pad(n).is_some_and(|g| {
+                !self.taken_pad.contains(&g) && self.pads.iter().any(|p| p.pressed(g))
+            })),
             Binding::PadChord { hold, button } => f32::from(self.pad_chord(hold, button)),
             Binding::PadAxis(n) => parse_pad_axis(n).map_or(0.0, |a| {
                 self.pads
@@ -1052,7 +1051,9 @@ fn update_actions(
         &mut chord_used,
         &held_before,
     );
-    *held_before = keys.as_deref().map_or_else(Vec::new, |k| k.get_pressed().copied().collect());
+    *held_before = keys
+        .as_deref()
+        .map_or_else(Vec::new, |k| k.get_pressed().copied().collect());
     if let Some(p) = window.iter().next().and_then(|w| w.cursor_position()) {
         input.mouse_position = p;
     }

@@ -72,29 +72,72 @@ impl UiTween {
 pub struct UiCalm(pub bool);
 
 /// Adds a tween of a number (pixels, or 0 to 1 for the opacity).
-pub fn start_number(world: &mut World, node: Entity, prop: Prop, from: f32, to: f32, seconds: f32, steps: u32) {
-    add(world, node, Item { prop, span: Span::Number(from, to), time: 0.0, seconds, steps });
+pub fn start_number(
+    world: &mut World,
+    node: Entity,
+    prop: Prop,
+    from: f32,
+    to: f32,
+    seconds: f32,
+    steps: u32,
+) {
+    add(
+        world,
+        node,
+        Item {
+            prop,
+            span: Span::Number(from, to),
+            time: 0.0,
+            seconds,
+            steps,
+        },
+    );
 }
 
 /// Adds a tween of a colour (`#rrggbb` or `#rrggbbaa`).
-pub fn start_colour(world: &mut World, node: Entity, prop: Prop, from: &str, to: &str, seconds: f32, steps: u32) -> Result<(), String> {
+pub fn start_colour(
+    world: &mut World,
+    node: Entity,
+    prop: Prop,
+    from: &str,
+    to: &str,
+    seconds: f32,
+    steps: u32,
+) -> Result<(), String> {
     if !prop.is_colour() {
         return Err("that property is not a colour".into());
     }
-    let parse = |t: &str| Srgba::hex(t.trim_start_matches('#')).map_err(|e| format!("`{t}` is not a colour: {e}"));
-    add(world, node, Item { prop, span: Span::Colour(parse(from)?, parse(to)?), time: 0.0, seconds, steps });
+    let parse = |t: &str| {
+        Srgba::hex(t.trim_start_matches('#')).map_err(|e| format!("`{t}` is not a colour: {e}"))
+    };
+    add(
+        world,
+        node,
+        Item {
+            prop,
+            span: Span::Colour(parse(from)?, parse(to)?),
+            time: 0.0,
+            seconds,
+            steps,
+        },
+    );
     Ok(())
 }
 
 fn add(world: &mut World, node: Entity, item: Item) {
     let calm = world.get_resource::<UiCalm>().is_some_and(|c| c.0);
-    let Ok(mut em) = world.get_entity_mut(node) else { return };
+    let Ok(mut em) = world.get_entity_mut(node) else {
+        return;
+    };
     if em.get::<UiTween>().is_none() {
         em.insert(UiTween::default());
     }
     let mut t = em.get_mut::<UiTween>().expect("just inserted");
     t.items.retain(|i| i.prop != item.prop);
-    t.items.push(Item { seconds: if calm { 0.0 } else { item.seconds }, ..item });
+    t.items.push(Item {
+        seconds: if calm { 0.0 } else { item.seconds },
+        ..item
+    });
 }
 
 /// The share of the way a tween has made after `time` of `seconds`, in `steps` steps.
@@ -161,7 +204,13 @@ pub fn run(
                 }
                 Span::Colour(a, b) => {
                     let mix = |x: f32, y: f32| x + (y - x) * k;
-                    let c: Color = Srgba::new(mix(a.red, b.red), mix(a.green, b.green), mix(a.blue, b.blue), mix(a.alpha, b.alpha)).into();
+                    let c: Color = Srgba::new(
+                        mix(a.red, b.red),
+                        mix(a.green, b.green),
+                        mix(a.blue, b.blue),
+                        mix(a.alpha, b.alpha),
+                    )
+                    .into();
                     match it.prop {
                         Prop::Background => {
                             if let Ok(mut bg) = backgrounds.get_mut(e)

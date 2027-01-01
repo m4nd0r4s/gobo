@@ -258,7 +258,12 @@ pub fn navigate(world: &mut World) {
         return;
     };
     // the direction asked for this frame: pressed now, or held long enough to repeat
-    let dirs = [("menu_up", 0, -1), ("menu_down", 0, 1), ("menu_left", -1, 0), ("menu_right", 1, 0)];
+    let dirs = [
+        ("menu_up", 0, -1),
+        ("menu_down", 0, 1),
+        ("menu_left", -1, 0),
+        ("menu_right", 1, 0),
+    ];
     let mut asked: Option<(i32, i32)> = None;
     let mut still: Option<(i32, i32)> = None;
     for (name, dx, dy) in dirs {
@@ -277,7 +282,11 @@ pub fn navigate(world: &mut World) {
     if still.is_none() {
         let v = action(world, "menu_stick").value;
         if v.x.abs().max(v.y.abs()) > 0.5 {
-            let dir = if v.x.abs() > v.y.abs() { (v.x.signum() as i32, 0) } else { (0, -(v.y.signum() as i32)) };
+            let dir = if v.x.abs() > v.y.abs() {
+                (v.x.signum() as i32, 0)
+            } else {
+                (0, -(v.y.signum() as i32))
+            };
             still = Some(dir);
             let mut nav = world.resource_mut::<UiNav>();
             if nav.held != still {
@@ -301,7 +310,9 @@ pub fn navigate(world: &mut World) {
         }
     }
     if let Some((dx, dy)) = asked {
-        let kind = world.get::<UiWidget>(f).map(|w| (w.kind, !w.on_change.is_empty()));
+        let kind = world
+            .get::<UiWidget>(f)
+            .map(|w| (w.kind, !w.on_change.is_empty()));
         let handled = match (kind, dx) {
             (Some((UiKind::Slider, _)), d) if d != 0 => {
                 widgets::step_slider(world, f, d as f32);
@@ -361,7 +372,11 @@ mod tests {
     use super::*;
 
     fn c(i: u32, x: f32, y: f32) -> Cand {
-        Cand { e: Entity::from_raw_u32(i).unwrap(), centre: Vec2::new(x, y), size: Vec2::new(200.0, 40.0) }
+        Cand {
+            e: Entity::from_raw_u32(i).unwrap(),
+            centre: Vec2::new(x, y),
+            size: Vec2::new(200.0, 40.0),
+        }
     }
 
     #[test]

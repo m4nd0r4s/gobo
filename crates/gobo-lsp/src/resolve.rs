@@ -1137,8 +1137,7 @@ impl Resolver<'_> {
                         if let Some(r) = rename {
                             self.add_ref(r.span, id, false);
                         }
-                        self.imports
-                            .insert(rename.unwrap_or(n).name.clone(), id);
+                        self.imports.insert(rename.unwrap_or(n).name.clone(), id);
                     } else if self.modules.contains(&module)
                         && let Some(&id) = self.globals.get(&n.name)
                         && matches!(self.defs[id].origin, Origin::Project(_))

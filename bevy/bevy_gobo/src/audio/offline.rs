@@ -73,22 +73,28 @@ impl OfflineAudio {
         let mut processor = self.processor.lock().expect("the audio processor");
         while left > 0 {
             let n = left.min(BLOCK);
-            let ins = InterleavedSlice::new(&input[..n * CHANNELS], CHANNELS, n).expect("input block");
-            let mut outs = InterleavedSlice::new_mut(&mut output[..n * CHANNELS], CHANNELS, n).expect("output block");
+            let ins =
+                InterleavedSlice::new(&input[..n * CHANNELS], CHANNELS, n).expect("input block");
+            let mut outs = InterleavedSlice::new_mut(&mut output[..n * CHANNELS], CHANNELS, n)
+                .expect("output block");
             processor.process(
                 &ins,
                 &mut outs,
                 BackendProcessInfo {
                     frames: n,
                     process_timestamp: None,
-                    duration_since_stream_start: std::time::Duration::from_secs_f64(self.frames as f64 / f64::from(OFFLINE_RATE)),
+                    duration_since_stream_start: std::time::Duration::from_secs_f64(
+                        self.frames as f64 / f64::from(OFFLINE_RATE),
+                    ),
                     input_stream_status: StreamStatus::empty(),
                     output_stream_status: StreamStatus::empty(),
                     dropped_frames: 0,
                     process_to_playback_delay: None,
                 },
             );
-            self.last_peak = output[..n * CHANNELS].iter().fold(0.0f32, |m, s| m.max(s.abs()));
+            self.last_peak = output[..n * CHANNELS]
+                .iter()
+                .fold(0.0f32, |m, s| m.max(s.abs()));
             if let Some(c) = &mut self.capture {
                 c.extend_from_slice(&output[..n * CHANNELS]);
             }
@@ -117,7 +123,9 @@ impl Plugin for OfflineBackendPlugin {
         )
         .add_systems(
             Last,
-            drive.after(SeedlingSystems::Flush).run_if(resource_exists::<OfflineAudio>),
+            drive
+                .after(SeedlingSystems::Flush)
+                .run_if(resource_exists::<OfflineAudio>),
         );
     }
 }
@@ -140,7 +148,10 @@ fn start_stream(mut context: ResMut<AudioContext>, mut commands: Commands) {
         capture: None,
         last_peak: 0.0,
     });
-    initialize_stream(SampleRate::new(NonZeroU32::new(OFFLINE_RATE).expect("rate")), commands);
+    initialize_stream(
+        SampleRate::new(NonZeroU32::new(OFFLINE_RATE).expect("rate")),
+        commands,
+    );
 }
 
 /// Run the audio for as long as the clock of the app moved.
@@ -181,7 +192,13 @@ pub fn level_db(samples: &[f32]) -> (f32, f32) {
     }
     let peak = samples.iter().fold(0.0f32, |m, s| m.max(s.abs()));
     let rms = (samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32).sqrt();
-    let db = |v: f32| if v <= 0.0 { f32::NEG_INFINITY } else { 20.0 * v.log10() };
+    let db = |v: f32| {
+        if v <= 0.0 {
+            f32::NEG_INFINITY
+        } else {
+            20.0 * v.log10()
+        }
+    };
     (db(peak), db(rms))
 }
 

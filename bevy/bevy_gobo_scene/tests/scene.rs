@@ -278,7 +278,10 @@ fn an_instance_belongs_to_the_current_scene_and_goes_with_it() {
     app.update();
     let e = find(&mut app, "instance");
     run_op(&mut app, 2);
-    assert!(app.world().get_entity(e).is_err(), "a unit summoned in level a is gone with it");
+    assert!(
+        app.world().get_entity(e).is_err(),
+        "a unit summoned in level a is gone with it"
+    );
     // one spawned in level b stays while b is the scene
     run_op(&mut app, 4);
     app.update();
@@ -462,7 +465,10 @@ fn a_reference_inside_a_prefab_is_the_part_of_that_instance() {
         let head = find(&mut app, &format!("{one}.head"));
         let root = find(&mut app, one);
         assert_eq!(target(&mut app, one), Value::Int(head.to_bits() as i64));
-        assert_eq!(target(&mut app, &format!("{one}.head")), Value::Int(root.to_bits() as i64));
+        assert_eq!(
+            target(&mut app, &format!("{one}.head")),
+            Value::Int(root.to_bits() as i64)
+        );
     }
 }
 
@@ -474,8 +480,17 @@ fn changing_is_true_from_the_change_until_it_is_done() {
     run_op(&mut app, 16);
     assert!(!cmd_b(&app), "nothing pending once a scene is up");
     run_op(&mut app, 15);
-    assert!(cmd_b(&app), "the frame of scene::change, the old scene is leaving");
+    assert!(
+        cmd_b(&app),
+        "the frame of scene::change, the old scene is leaving"
+    );
     run_op(&mut app, 16);
-    assert!(!cmd_b(&app), "the change was carried out at the end of that frame");
-    assert_eq!(app.world().resource::<GoboScenes>().current(), Some("levels/b.scene.ron"));
+    assert!(
+        !cmd_b(&app),
+        "the change was carried out at the end of that frame"
+    );
+    assert_eq!(
+        app.world().resource::<GoboScenes>().current(),
+        Some("levels/b.scene.ron")
+    );
 }

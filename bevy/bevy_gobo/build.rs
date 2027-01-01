@@ -7,7 +7,10 @@ fn main() {
     let wasm = std::env::var("CARGO_CFG_TARGET_ARCH").is_ok_and(|a| a == "wasm32");
     let bytes = match std::env::var_os("GOBO_PACK") {
         Some(p) if wasm => {
-            println!("cargo:rerun-if-changed={}", std::path::Path::new(&p).display());
+            println!(
+                "cargo:rerun-if-changed={}",
+                std::path::Path::new(&p).display()
+            );
             std::fs::read(&p).unwrap_or_else(|e| panic!("GOBO_PACK {}: {e}", p.to_string_lossy()))
         }
         _ => Vec::new(),

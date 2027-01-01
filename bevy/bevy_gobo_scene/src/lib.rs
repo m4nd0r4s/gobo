@@ -29,8 +29,8 @@
 //! `scene::just_loaded()` is true for the frame after a scene was loaded, and a `SceneLoaded` message
 //! is sent for the behaviours that handle it.
 use bevy::asset::{AssetServer, LoadState, UntypedHandle};
-use bevy_gobo::AudioSample;
 use bevy::prelude::*;
+use bevy_gobo::AudioSample;
 use bevy_gobo::{GoboAppExt, GoboRuntime, GoboWorld, HostCtx, ScriptSet};
 use gobo::{EntityId, GoboData};
 use gobo_core::schema::Value as GValue;
@@ -91,7 +91,8 @@ fn cached<T: Clone>(
     {
         return r.clone();
     }
-    let text = gobo_core::vfs::read_to_string(&files.root.join(path)).map_err(|e| format!("{path}: {e}"));
+    let text =
+        gobo_core::vfs::read_to_string(&files.root.join(path)).map_err(|e| format!("{path}: {e}"));
     let r = text.and_then(|t| read(&t).map_err(|e| format!("{path}: {e}")));
     c.insert(path.to_string(), (now, r.clone()));
     r
@@ -211,7 +212,10 @@ impl GoboScenes {
         self.requests
             .iter()
             .any(|r| matches!(r, Request::Change(_) | Request::Fade(..)))
-            || self.fade.as_ref().is_some_and(|f| matches!(f.phase, Phase::Out))
+            || self
+                .fade
+                .as_ref()
+                .is_some_and(|f| matches!(f.phase, Phase::Out))
     }
     /// Ask to bind a data asset to the resource its `type:` names.
     pub fn bind(&mut self, path: &str) {
@@ -614,7 +618,9 @@ fn freeze_level_bounds(
     mut off: Local<Option<bool>>,
 ) {
     // `GOBO_AUTO_BOUNDS=1` keeps Bevy's automatic bounds on everything (to measure what freezing saves)
-    if *off.get_or_insert_with(|| std::env::var_os("GOBO_AUTO_BOUNDS").is_some()) || scenes.levels.is_empty() {
+    if *off.get_or_insert_with(|| std::env::var_os("GOBO_AUTO_BOUNDS").is_some())
+        || scenes.levels.is_empty()
+    {
         return;
     }
     for (e, member) in &members {

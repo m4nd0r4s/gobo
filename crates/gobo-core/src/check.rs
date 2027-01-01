@@ -1514,10 +1514,21 @@ impl Checker<'_> {
         for _ in 0..4 {
             for (s, id) in decls.iter().zip(ids) {
                 let Some(sid) = *id else { continue };
-                let mut by_index: Vec<Option<HExpr>> = vec![None; self.structs[sid as usize].fields.len()];
+                let mut by_index: Vec<Option<HExpr>> =
+                    vec![None; self.structs[sid as usize].fields.len()];
                 for f in &s.fields {
-                    let Some(default) = f.default.as_ref() else { continue };
-                    let Some((at, ty)) = self.structs[sid as usize].fields.iter().enumerate().find(|(_, i)| i.name == f.name.name).map(|(at, i)| (at, i.ty)) else { continue };
+                    let Some(default) = f.default.as_ref() else {
+                        continue;
+                    };
+                    let Some((at, ty)) = self.structs[sid as usize]
+                        .fields
+                        .iter()
+                        .enumerate()
+                        .find(|(_, i)| i.name == f.name.name)
+                        .map(|(at, i)| (at, i.ty))
+                    else {
+                        continue;
+                    };
                     self.locals.clear();
                     self.chains.clear();
                     self.scope.clear();
@@ -1529,7 +1540,12 @@ impl Checker<'_> {
                 }
                 self.defaults[sid as usize] = by_index;
             }
-            let now = self.defaults.iter().flatten().filter(|d| d.is_some()).count();
+            let now = self
+                .defaults
+                .iter()
+                .flatten()
+                .filter(|d| d.is_some())
+                .count();
             if now == known {
                 break;
             }

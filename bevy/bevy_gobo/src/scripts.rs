@@ -19,10 +19,10 @@
 //! and behaviour state is kept (a type that moves between files keeps its state through
 //! `@was("old::Name")`).
 use crate::{GoboRuntime, GoboWorld, ScriptSet};
+use bevy::platform::time::Instant;
 use bevy::prelude::*;
 use gobo_core::project::{self, ProjectSource};
 use std::path::{Path, PathBuf};
-use bevy::platform::time::Instant;
 use std::time::{Duration, SystemTime};
 
 /// Loads a script root, optionally watches it, optionally writes the host interface.

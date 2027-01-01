@@ -70,7 +70,9 @@ impl UiApi {
 
     /// Does the player want the readable font everywhere ("Readable font always" in the settings)? Holding Shift over text shows it in the clear font either way.
     pub fn readable_always(ctx: &mut HostCtx) -> bool {
-        ctx.world().get_resource::<crate::Readable>().is_some_and(|r| r.always)
+        ctx.world()
+            .get_resource::<crate::Readable>()
+            .is_some_and(|r| r.always)
     }
 
     /// Asks for the readable font everywhere (the setting); text the world wrote (`diegetic`) is never changed. The script keeps the choice in `save::set_bool("prefs.readable_always", ..)`.
@@ -82,7 +84,9 @@ impl UiApi {
 
     /// Is some UI text showing in the readable font right now (always on, or Shift held over a text)?
     pub fn readable_now(ctx: &mut HostCtx) -> bool {
-        ctx.world().get_resource::<crate::Readable>().is_some_and(|r| r.showing())
+        ctx.world()
+            .get_resource::<crate::Readable>()
+            .is_some_and(|r| r.showing())
     }
 
     /// How many shader pipelines the renderer is still compiling. A loading screen stays until this is zero, or the things it hides appear one by one.
@@ -273,7 +277,9 @@ impl UiApi {
     #[gobo(values, sig = "(root: Entity)")]
     pub fn focus_scope(ctx: &mut HostCtx, root: GValue) {
         let GValue::Int(bits) = root else { return };
-        ctx.world().resource_mut::<crate::UiNav>().set_scope(Some(Entity::from_bits(bits as u64)));
+        ctx.world()
+            .resource_mut::<crate::UiNav>()
+            .set_scope(Some(Entity::from_bits(bits as u64)));
     }
 
     /// The menu keys are for no document: nothing has the focus.
@@ -283,7 +289,9 @@ impl UiApi {
 
     /// Gives the focus to this widget as soon as it is on the screen (inside the document of `focus_scope`).
     pub fn focus(ctx: &mut HostCtx, node: EntityId) {
-        ctx.world().resource_mut::<crate::UiNav>().want(to_entity(node));
+        ctx.world()
+            .resource_mut::<crate::UiNav>()
+            .want(to_entity(node));
     }
 
     /// The widget that has the focus; a dead entity when none has.
@@ -320,21 +328,60 @@ impl UiApi {
     }
 
     /// A widget's `left`, `top`, `width`, `height` (pixels) or `opacity` (the alpha of its background, 0 to 1) moving from `from` to `to` over `seconds`, in `steps` whole steps (0 is smooth). A new glide of the same property replaces the running one.
-    pub fn glide(ctx: &mut HostCtx, node: EntityId, prop: String, from: f64, to: f64, seconds: f64, steps: i64) -> Result<(), String> {
-        let p = crate::TweenProp::parse(&prop).ok_or_else(|| format!("ui::glide: `{prop}` is not left, top, width, height or opacity"))?;
-        crate::tween::start_number(ctx.world(), to_entity(node), p, from as f32, to as f32, seconds as f32, steps.max(0) as u32);
+    pub fn glide(
+        ctx: &mut HostCtx,
+        node: EntityId,
+        prop: String,
+        from: f64,
+        to: f64,
+        seconds: f64,
+        steps: i64,
+    ) -> Result<(), String> {
+        let p = crate::TweenProp::parse(&prop).ok_or_else(|| {
+            format!("ui::glide: `{prop}` is not left, top, width, height or opacity")
+        })?;
+        crate::tween::start_number(
+            ctx.world(),
+            to_entity(node),
+            p,
+            from as f32,
+            to as f32,
+            seconds as f32,
+            steps.max(0) as u32,
+        );
         Ok(())
     }
 
     /// A widget's `background`, text `color` or `border_color` moving between two colours (`"#rrggbb"` or `"#rrggbbaa"`), like `glide`.
-    pub fn glide_color(ctx: &mut HostCtx, node: EntityId, prop: String, from: String, to: String, seconds: f64, steps: i64) -> Result<(), String> {
-        let p = crate::TweenProp::parse(&prop).ok_or_else(|| format!("ui::glide_color: `{prop}` is not background, color or border_color"))?;
-        crate::tween::start_colour(ctx.world(), to_entity(node), p, &from, &to, seconds as f32, steps.max(0) as u32).map_err(|e| format!("ui::glide_color: {e}"))
+    pub fn glide_color(
+        ctx: &mut HostCtx,
+        node: EntityId,
+        prop: String,
+        from: String,
+        to: String,
+        seconds: f64,
+        steps: i64,
+    ) -> Result<(), String> {
+        let p = crate::TweenProp::parse(&prop).ok_or_else(|| {
+            format!("ui::glide_color: `{prop}` is not background, color or border_color")
+        })?;
+        crate::tween::start_colour(
+            ctx.world(),
+            to_entity(node),
+            p,
+            &from,
+            &to,
+            seconds as f32,
+            steps.max(0) as u32,
+        )
+        .map_err(|e| format!("ui::glide_color: {e}"))
     }
 
     /// Is this widget still moving?
     pub fn gliding(ctx: &mut HostCtx, node: EntityId) -> bool {
-        ctx.world().get::<crate::UiTween>(to_entity(node)).is_some_and(|t| !t.is_empty())
+        ctx.world()
+            .get::<crate::UiTween>(to_entity(node))
+            .is_some_and(|t| !t.is_empty())
     }
 
     /// "Calm menus": every tween jumps to its end at once.

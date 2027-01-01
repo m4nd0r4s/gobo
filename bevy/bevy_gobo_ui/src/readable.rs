@@ -258,7 +258,9 @@ fn read_input(
     // the game's action map may name the key (an action called `readable`, outside any context); without it, Shift
     r.shift = match actions.as_deref().and_then(|a| a.state("readable")) {
         Some(state) => state.pressed,
-        None => keys.is_some_and(|k| k.pressed(KeyCode::ShiftLeft) || k.pressed(KeyCode::ShiftRight)),
+        None => {
+            keys.is_some_and(|k| k.pressed(KeyCode::ShiftLeft) || k.pressed(KeyCode::ShiftRight))
+        }
     };
     let window = windows.single().ok();
     let (factor, screen) = match targets.iter().find(|t| t.physical_size().x > 0) {
@@ -469,7 +471,9 @@ fn swap_text(
         if plates.contains(e) {
             continue;
         }
-        let Ok(mut node) = boxes.get_mut(e) else { continue };
+        let Ok(mut node) = boxes.get_mut(e) else {
+            continue;
+        };
         commands.entity(e).try_insert(Plate {
             padding: node.padding,
             radius: node.border_radius,
@@ -488,7 +492,13 @@ fn swap_text(
 fn sync_cards(
     mut commands: Commands,
     mut r: ResMut<Readable>,
-    mut cards: Query<(Entity, &mut CardNode, &mut Node, &mut Visibility, &ComputedNode)>,
+    mut cards: Query<(
+        Entity,
+        &mut CardNode,
+        &mut Node,
+        &mut Visibility,
+        &ComputedNode,
+    )>,
 ) {
     let requested = std::mem::take(&mut r.cards);
     let font = r.font.clone();
@@ -506,14 +516,21 @@ fn sync_cards(
             Some((e, mut c, mut node, mut vis, computed)) => {
                 // kept whole on the screen, by the size it had last frame (hidden until it has one)
                 let size = computed.size() * computed.inverse_scale_factor();
-                *vis = if size.x > 1.0 { Visibility::Inherited } else { Visibility::Hidden };
+                *vis = if size.x > 1.0 {
+                    Visibility::Inherited
+                } else {
+                    Visibility::Hidden
+                };
                 let corner = spec.at - size * spec.pivot;
                 let left = corner.x.min(screen.x - size.x - 6.0).max(6.0);
                 let top = corner.y.min(screen.y - size.y - 6.0).max(6.0);
                 node.left = Val::Px(left);
                 node.top = Val::Px(top);
                 node.min_width = Val::Px(spec.min_width);
-                if c.shown.as_ref().is_some_and(|s| s.lines == spec.lines && s.size == spec.size) {
+                if c.shown
+                    .as_ref()
+                    .is_some_and(|s| s.lines == spec.lines && s.size == spec.size)
+                {
                     continue;
                 }
                 c.shown = Some(spec.clone());
@@ -667,7 +684,13 @@ fn sync_runs(
 
 fn measure_cards(
     mut r: ResMut<Readable>,
-    cards: Query<(&CardNode, &ComputedNode, &UiGlobalTransform, &Visibility, &Children)>,
+    cards: Query<(
+        &CardNode,
+        &ComputedNode,
+        &UiGlobalTransform,
+        &Visibility,
+        &Children,
+    )>,
     rows: Query<(&CardRow, &ComputedNode, &UiGlobalTransform)>,
 ) {
     let mut out = HashMap::new();
@@ -706,7 +729,9 @@ fn load_font(
     fonts: Option<ResMut<Assets<Font>>>,
     mut r: ResMut<Readable>,
 ) {
-    let (Some(file), Some(mut fonts)) = (file, fonts) else { return };
+    let (Some(file), Some(mut fonts)) = (file, fonts) else {
+        return;
+    };
     match gobo_core::vfs::read(&file.0) {
         Ok(bytes) => r.font = Some(fonts.add(Font::from_bytes(bytes))),
         Err(e) => warn!("ui: the readable font {}: {e}", file.0.display()),

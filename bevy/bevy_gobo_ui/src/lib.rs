@@ -51,8 +51,8 @@ use prism_scene::resolve::{self, SceneLoader};
 use prism_scene::sdm::Scene;
 use prism_scene::spawn::{SceneEntityId, SpawnOptions};
 use prism_scene::ui::{self as doc, Builder, StyleSheet, WidgetKind};
-use prism_scene::ui_components::{UiRoot, UiWidget};
 pub use prism_scene::ui_components::UiKind;
+use prism_scene::ui_components::{UiRoot, UiWidget};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -68,10 +68,10 @@ mod spawn;
 mod tween;
 mod widgets;
 
-pub use iface::{interface_for, is_plain_name, nodes_enum};
-pub use spawn::check_methods;
-pub use readable::{CardLine, CardRects, CardSpec, Diegetic, Readable, ReadableSet, TextRun};
 pub use focus::{UiFocusMoved, UiFocused, UiHold, UiNav, UiRectOverride};
+pub use iface::{interface_for, is_plain_name, nodes_enum};
+pub use readable::{CardLine, CardRects, CardSpec, Diegetic, Readable, ReadableSet, TextRun};
+pub use spawn::check_methods;
 pub use tween::{Prop as TweenProp, UiCalm, UiTween};
 pub use widgets::{PartKind, UiBinding, UiDisabled, UiFocus, UiPart, UiUsed};
 
@@ -320,7 +320,12 @@ impl Plugin for GoboUiPlugin {
         // clicks and drags are read before the scripts run, so a method they call is in the same frame's stage
         app.add_systems(
             Update,
-            (widgets::keyboard, widgets::scroll, widgets::interact, focus::navigate)
+            (
+                widgets::keyboard,
+                widgets::scroll,
+                widgets::interact,
+                focus::navigate,
+            )
                 .chain()
                 .before(ScriptSet::Update),
         );

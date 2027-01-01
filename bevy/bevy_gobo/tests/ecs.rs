@@ -593,13 +593,12 @@ use ecs::{query, @system, Flip}
         .id();
     frames(&mut app, 2);
     let f = app.world().get::<Flip>(e).unwrap();
-    assert_eq!((f.clip.as_str(), f.sheet.as_str(), f.frame), ("walk", "hero.png", 7));
-    let g = goboi_from_registry(app.world());
-    assert!(
-        g.text.contains("    clip: Str,"),
-        "{}",
-        g.text
+    assert_eq!(
+        (f.clip.as_str(), f.sheet.as_str(), f.frame),
+        ("walk", "hero.png", 7)
     );
+    let g = goboi_from_registry(app.world());
+    assert!(g.text.contains("    clip: Str,"), "{}", g.text);
 }
 
 #[test]

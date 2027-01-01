@@ -84,7 +84,8 @@ pub(crate) fn send(world: &mut World, node: Entity, fire: Fire) {
     // and the behaviour that filled it hears it too
     let mut owners: Vec<Entity> = Vec::new();
     loop {
-        let has_controller = crate::spawn::controller_of(world.resource::<GoboUi>(), root).is_some();
+        let has_controller =
+            crate::spawn::controller_of(world.resource::<GoboUi>(), root).is_some();
         if let Some(&owner) = world.resource::<GoboUi>().fill_owners.get(&root)
             && !owners.contains(&owner)
         {
@@ -111,7 +112,9 @@ pub(crate) fn send(world: &mut World, node: Entity, fire: Fire) {
     };
     let (kind, shown) = (w.kind, fire);
     let position = match (kind, world.get::<UiSlider>(node)) {
-        (UiKind::Slider, Some(s)) if (s.max - s.min).abs() > f32::EPSILON => (s.value - s.min) / (s.max - s.min),
+        (UiKind::Slider, Some(s)) if (s.max - s.min).abs() > f32::EPSILON => {
+            (s.value - s.min) / (s.max - s.min)
+        }
         _ => 0.0,
     };
     // a text field that changed is not a sound of the interface; a toggle sends a click and a change, and only the change counts
@@ -125,7 +128,12 @@ pub(crate) fn send(world: &mut World, node: Entity, fire: Fire) {
             (Fire::Change(..), UiKind::Slider) => position,
             _ => 0.0,
         };
-        world.write_message(UiUsed { entity: node, kind, method: method.clone(), value });
+        world.write_message(UiUsed {
+            entity: node,
+            kind,
+            method: method.clone(),
+            value,
+        });
     }
     let Some(ty) = ty else {
         return;
@@ -191,7 +199,11 @@ pub(crate) fn step_slider(world: &mut World, node: Entity, dir: f32) -> bool {
         return false;
     };
     let (lo, hi) = (s.min.min(s.max), s.max.max(s.min));
-    let notch = if s.step > 0.0 { s.step } else { (hi - lo) / 20.0 };
+    let notch = if s.step > 0.0 {
+        s.step
+    } else {
+        (hi - lo) / 20.0
+    };
     let v = (s.value + dir * notch).clamp(lo, hi);
     let v = if s.step > 0.0 {
         (lo + ((v - lo) / s.step).round() * s.step).clamp(lo, hi)
@@ -476,7 +488,13 @@ pub fn paint_text_states(
     >,
     focus_changes: Query<Entity, Changed<crate::focus::UiFocused>>,
     mut removed: RemovedComponents<crate::focus::UiFocused>,
-    all: Query<(Entity, &Interaction, Has<UiDisabled>, Has<crate::focus::UiFocused>, &UiStates)>,
+    all: Query<(
+        Entity,
+        &Interaction,
+        Has<UiDisabled>,
+        Has<crate::focus::UiFocused>,
+        &UiStates,
+    )>,
     children: Query<&Children>,
     mut texts: Query<(&mut TextColor, Option<&UiBaseText>), With<Text>>,
     mut commands: Commands,
@@ -503,7 +521,10 @@ pub fn paint_text_states(
                 Interaction::None => None,
             }
         };
-        let mut stack: Vec<Entity> = children.get(e).map(|c| c.iter().collect()).unwrap_or_default();
+        let mut stack: Vec<Entity> = children
+            .get(e)
+            .map(|c| c.iter().collect())
+            .unwrap_or_default();
         if texts.contains(e) {
             stack.push(e);
         }

@@ -142,7 +142,11 @@ pub fn is_file(path: &Path) -> bool {
 /// Whether `path` is a folder (a prefix of a packed file, or a folder on disk).
 pub fn is_dir(path: &Path) -> bool {
     from_pack(path, |f, k| {
-        let pre = if k.is_empty() { String::new() } else { format!("{k}/") };
+        let pre = if k.is_empty() {
+            String::new()
+        } else {
+            format!("{k}/")
+        };
         f.keys().any(|p| p.starts_with(&pre))
     })
     .unwrap_or(false)
@@ -153,7 +157,11 @@ pub fn is_dir(path: &Path) -> bool {
 /// from the disk (folders whose name starts with `.`, `target` and `node_modules` are skipped).
 pub fn list_files(dir: &Path) -> io::Result<Vec<PathBuf>> {
     if let Some(found) = from_pack(dir, |f, k| {
-        let pre = if k.is_empty() { String::new() } else { format!("{k}/") };
+        let pre = if k.is_empty() {
+            String::new()
+        } else {
+            format!("{k}/")
+        };
         f.keys()
             .filter(|p| p.starts_with(&pre))
             .map(|p| dir.join(&p[pre.len()..]))
@@ -223,8 +231,14 @@ mod tests {
         assert!(decode_pack(b"nope").is_err());
 
         assert_eq!(mount_pack(&blob).unwrap(), 2);
-        assert_eq!(read_to_string(Path::new("scripts/game.gobo")).unwrap(), "fn main() {}");
-        assert_eq!(read_to_string(Path::new("/scripts/game.gobo")).unwrap(), "fn main() {}");
+        assert_eq!(
+            read_to_string(Path::new("scripts/game.gobo")).unwrap(),
+            "fn main() {}"
+        );
+        assert_eq!(
+            read_to_string(Path::new("/scripts/game.gobo")).unwrap(),
+            "fn main() {}"
+        );
         assert!(is_file(Path::new("assets/ui/menu.ui.ron")));
         assert!(is_dir(Path::new("assets")));
         assert!(is_dir(Path::new("scripts")));

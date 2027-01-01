@@ -41,8 +41,7 @@ pub fn intern(s: &str) -> u64 {
         return id;
     }
     if let Ok(mut g) = TABLE.write() {
-        g.get_or_insert_with(HashMap::new)
-            .insert(id, s.to_string());
+        g.get_or_insert_with(HashMap::new).insert(id, s.to_string());
     }
     id
 }
@@ -85,4 +84,3 @@ impl StrApi {
         Value::Str(resolve(id_of(&s)))
     }
 }
-

@@ -3,16 +3,16 @@
 
 use super::*;
 use bevy::camera::Camera;
+use bevy::platform::time::Instant;
 use bevy::transform::TransformSystems;
+use bevy_seedling::SeedlingCorePlugin;
 use bevy_seedling::context::graph::SeedlingStartupSystems;
 use bevy_seedling::node::AudioState;
 use bevy_seedling::pool::Sampler;
 use bevy_seedling::pool::label::PoolLabel;
 use bevy_seedling::prelude::*;
-use bevy_seedling::SeedlingCorePlugin;
 use firewheel::dsp::distance_attenuation::DistanceAttenuation;
 use firewheel::nodes::peak_meter::PeakMeterState;
-use bevy::platform::time::Instant;
 
 /// The listener's entity.
 #[derive(Component)]
@@ -89,8 +89,24 @@ macro_rules! pool_labels {
         )*
     };
 }
-pool_labels!(ImpactsHrtfPool, StepsHrtfPool, VoicesHrtfPool, CraftHrtfPool);
-pool_labels!(ImpactsPool, StepsPool, VoicesPool, CraftPool, BedsPool, SpotsPool, HeroPool, MusicPool, StingerPool, InterfacePool);
+pool_labels!(
+    ImpactsHrtfPool,
+    StepsHrtfPool,
+    VoicesHrtfPool,
+    CraftHrtfPool
+);
+pool_labels!(
+    ImpactsPool,
+    StepsPool,
+    VoicesPool,
+    CraftPool,
+    BedsPool,
+    SpotsPool,
+    HeroPool,
+    MusicPool,
+    StingerPool,
+    InterfacePool
+);
 
 /// Put the pool label of a channel on a player.
 fn insert_pool(entity: &mut EntityCommands, channel: Channel) {
@@ -111,7 +127,10 @@ fn insert_pool(entity: &mut EntityCommands, channel: Channel) {
 
 /// The world's channels that can be heard through a head model: what is near and has a direction. The beds and the scattered sounds are diffuse and stay on the cheap panner.
 fn hrtf_channel(channel: Channel) -> bool {
-    matches!(channel, Channel::Impacts | Channel::Steps | Channel::Voices | Channel::Craft)
+    matches!(
+        channel,
+        Channel::Impacts | Channel::Steps | Channel::Voices | Channel::Craft
+    )
 }
 
 /// Put the HRTF pool label of a channel on a player.
@@ -130,7 +149,18 @@ fn spawn_hrtf_pool(commands: &mut Commands, channel: Channel) -> Entity {
     let name = Name::new(format!("pool {} (hrtf)", channel.name()));
     macro_rules! make {
         ($label:expr) => {
-            commands.spawn((SamplerPool($label), size, name, sample_effects![voice_volume(1.0), VolumeNode::default(), HrtfNode::default()])).id()
+            commands
+                .spawn((
+                    SamplerPool($label),
+                    size,
+                    name,
+                    sample_effects![
+                        voice_volume(1.0),
+                        VolumeNode::default(),
+                        HrtfNode::default()
+                    ],
+                ))
+                .id()
         };
     }
     match channel {
@@ -148,10 +178,22 @@ fn spawn_pool(commands: &mut Commands, channel: Channel) -> Entity {
         ($label:expr) => {
             if channel.spatial() {
                 commands
-                    .spawn((SamplerPool($label), size, name, sample_effects![voice_volume(1.0), SpatialBasicNode::default()]))
+                    .spawn((
+                        SamplerPool($label),
+                        size,
+                        name,
+                        sample_effects![voice_volume(1.0), SpatialBasicNode::default()],
+                    ))
                     .id()
             } else {
-                commands.spawn((SamplerPool($label), size, name, sample_effects![voice_volume(1.0)])).id()
+                commands
+                    .spawn((
+                        SamplerPool($label),
+                        size,
+                        name,
+                        sample_effects![voice_volume(1.0)],
+                    ))
+                    .id()
             }
         };
     }
@@ -172,7 +214,11 @@ fn spawn_pool(commands: &mut Commands, channel: Channel) -> Entity {
 
 /// The volume of one voice: it changes fast, so it smooths over 20 ms (a fade of a dropped voice is two of them).
 fn voice_volume(linear: f32) -> VolumeNode {
-    VolumeNode { volume: amp(linear.max(LOOP_FLOOR)), smooth_seconds: 0.02, ..default() }
+    VolumeNode {
+        volume: amp(linear.max(LOOP_FLOOR)),
+        smooth_seconds: 0.02,
+        ..default()
+    }
 }
 
 /// The least a loop's volume node is given (-70 dB, not heard): a voice that starts or goes fully silent in a node stays silent when the level comes back.
@@ -181,24 +227,43 @@ const LOOP_FLOOR: f32 = 0.0003;
 /// Build the graph described at the top of the `mix` module.
 fn build_graph(mut commands: Commands) {
     // the end of the chain: main -> limiter -> output (a loudness analyser is hung on the limiter while it is wanted)
-    let limiter = commands.spawn((LimiterNode::new(0.003, 0.15), Name::new("limiter"))).connect(AudioGraphOutput).head();
+    let limiter = commands
+        .spawn((LimiterNode::new(0.003, 0.15), Name::new("limiter")))
+        .connect(AudioGraphOutput)
+        .head();
     let main = commands
         .spawn((MainBus, VolumeNode::default(), Name::new("main bus")))
         .connect(limiter)
         .head();
-    let sfx_bus = commands.spawn((VolumeNode::default(), Name::new("sfx bus"))).connect(main).head();
-    let music_bus = commands.spawn((VolumeNode::default(), Name::new("music bus"))).connect(main).head();
+    let sfx_bus = commands
+        .spawn((VolumeNode::default(), Name::new("sfx bus")))
+        .connect(main)
+        .head();
+    let music_bus = commands
+        .spawn((VolumeNode::default(), Name::new("music bus")))
+        .connect(main)
+        .head();
     // the groups: low-pass filter, then peak meter, then the bus
     let mut filters = [Entity::PLACEHOLDER; Group::COUNT];
     let mut meters = [Entity::PLACEHOLDER; Group::COUNT];
     for g in Group::ALL {
-        let bus = if g == Group::Music { music_bus } else { sfx_bus };
+        let bus = if g == Group::Music {
+            music_bus
+        } else {
+            sfx_bus
+        };
         let meter = commands
-            .spawn((PeakMeterNode::<2> { enabled: true }, Name::new(format!("meter {}", g.name()))))
+            .spawn((
+                PeakMeterNode::<2> { enabled: true },
+                Name::new(format!("meter {}", g.name())),
+            ))
             .connect(bus)
             .head();
         let filter = commands
-            .spawn((FastLowpassNode::<2>::from_cutoff_hz(OPEN_HZ), Name::new(format!("filter {}", g.name()))))
+            .spawn((
+                FastLowpassNode::<2>::from_cutoff_hz(OPEN_HZ),
+                Name::new(format!("filter {}", g.name())),
+            ))
             .connect(meter)
             .head();
         filters[g as usize] = filter;
@@ -206,7 +271,13 @@ fn build_graph(mut commands: Commands) {
     }
     // the echo of the place: one reverb, back into the world's group
     let echo_return = commands
-        .spawn((VolumeNode { volume: Volume::SILENT, ..default() }, Name::new("echo return")))
+        .spawn((
+            VolumeNode {
+                volume: Volume::SILENT,
+                ..default()
+            },
+            Name::new("echo return"),
+        ))
         .connect(filters[Group::World as usize])
         .head();
     let echo = commands
@@ -232,7 +303,13 @@ fn build_graph(mut commands: Commands) {
         // the pool goes through its own meter, then on to the echo send (every world channel has one, its level is the mix's) or the group
         let after = if c.group() == Group::World {
             let send = commands
-                .spawn((SendNode::new(c.echo_send_db().map_or(Volume::SILENT, Volume::Decibels), echo), Name::new(format!("send {}", c.name()))))
+                .spawn((
+                    SendNode::new(
+                        c.echo_send_db().map_or(Volume::SILENT, Volume::Decibels),
+                        echo,
+                    ),
+                    Name::new(format!("send {}", c.name())),
+                ))
                 .connect(filter)
                 .head();
             send_nodes[c.index()] = Some(send);
@@ -241,7 +318,10 @@ fn build_graph(mut commands: Commands) {
             filter
         };
         let meter = commands
-            .spawn((PeakMeterNode::<2> { enabled: false }, Name::new(format!("meter {}", c.name()))))
+            .spawn((
+                PeakMeterNode::<2> { enabled: false },
+                Name::new(format!("meter {}", c.name())),
+            ))
             .connect(after)
             .head();
         commands.entity(pool).connect(meter);
@@ -253,8 +333,27 @@ fn build_graph(mut commands: Commands) {
         channel_meters[c.index()] = meter;
         pools[c.index()] = pool;
     }
-    commands.spawn((GoboListener, SpatialListener3D, Transform::default(), Name::new("listener")));
-    commands.insert_resource(AudioNodes { pools, hrtf_pools, filters, meters, channel_meters, sfx_bus, music_bus, main, limiter, loudness: None, echo, echo_return, sends: send_nodes });
+    commands.spawn((
+        GoboListener,
+        SpatialListener3D,
+        Transform::default(),
+        Name::new("listener"),
+    ));
+    commands.insert_resource(AudioNodes {
+        pools,
+        hrtf_pools,
+        filters,
+        meters,
+        channel_meters,
+        sfx_bus,
+        music_bus,
+        main,
+        limiter,
+        loudness: None,
+        echo,
+        echo_return,
+        sends: send_nodes,
+    });
 }
 
 /// A volume from an amplitude (1.0 is unity): Firewheel's `Volume::Linear` squares what it is given.
@@ -280,7 +379,9 @@ fn jitter() -> f64 {
     static SEED: AtomicU64 = AtomicU64::new(0x9E37_79B9_7F4A_7C15);
     // the web has no `SystemTime::now`: the seed still moves every call
     #[cfg(not(target_arch = "wasm32"))]
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.subsec_nanos() as u64 | 1);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(1, |d| d.subsec_nanos() as u64 | 1);
     #[cfg(target_arch = "wasm32")]
     let nanos = 1u64;
     let mut x = SEED.load(Ordering::Relaxed) ^ nanos.wrapping_mul(0xD1B5_4A32_D192_ED03);
@@ -302,7 +403,11 @@ fn attenuation_db(distance: f32, s: &Spatial) -> f32 {
 /// The cut-off a source has at its `max` distance for a `muffle` from 0 to 1: none at 0, about 3.5 kHz at 0.5, 600 Hz at 1.
 fn far_cutoff(muffle: f32) -> f32 {
     let m = muffle.clamp(0.0, 1.0);
-    if m <= 0.0 { OPEN_HZ } else { OPEN_HZ * (600.0 / OPEN_HZ).powf(m) }
+    if m <= 0.0 {
+        OPEN_HZ
+    } else {
+        OPEN_HZ * (600.0 / OPEN_HZ).powf(m)
+    }
 }
 
 fn place_text(place: Place, at: Option<Vec3>) -> String {
@@ -339,7 +444,13 @@ fn spawn_voice(
     if let Some(s) = start_at {
         settings = settings.with_play_from(PlayFrom::Seconds(s));
     }
-    let voice = GoboVoice { id, channel, priority, path: sound.path.clone(), bank: sound.bank.clone() };
+    let voice = GoboVoice {
+        id,
+        channel,
+        priority,
+        path: sound.path.clone(),
+        bank: sound.bank.clone(),
+    };
     let base = (voice, player, settings, SamplePriority(priority));
     let node = voice_volume(if looping { volume } else { 1.0 });
     let attenuation = DistanceAttenuation {
@@ -357,21 +468,53 @@ fn spawn_voice(
     };
     let hrtf = hrtf && hrtf_channel(channel);
     let mut e = if hrtf {
-        let node_hrtf = HrtfNode { distance_attenuation: attenuation, muffle_cutoff_hz: cutoff, ..default() };
-        let wall = VolumeNode { volume: db(shape.db), smooth_seconds: 0.02, ..default() };
+        let node_hrtf = HrtfNode {
+            distance_attenuation: attenuation,
+            muffle_cutoff_hz: cutoff,
+            ..default()
+        };
+        let wall = VolumeNode {
+            volume: db(shape.db),
+            smooth_seconds: 0.02,
+            ..default()
+        };
         commands.spawn((
             base,
             Transform::from_translation(at),
             sample_effects![node, wall, node_hrtf],
             HrtfVoice,
-            VoiceShape { loop_id, explicit: sound.occlusion, cutoff_hz: sound.cutoff_hz, occludable: sound.occludable, now: Occlusion::new(shape.db, cutoff), fresh: true, real },
+            VoiceShape {
+                loop_id,
+                explicit: sound.occlusion,
+                cutoff_hz: sound.cutoff_hz,
+                occludable: sound.occludable,
+                now: Occlusion::new(shape.db, cutoff),
+                fresh: true,
+                real,
+            },
         ))
     } else if channel.spatial() {
         commands.spawn((
             base,
             Transform::from_translation(at),
-            sample_effects![node, SpatialBasicNode { distance_attenuation: attenuation, volume: db(shape.db), muffle_cutoff_hz: cutoff, ..default() }],
-            VoiceShape { loop_id, explicit: sound.occlusion, cutoff_hz: sound.cutoff_hz, occludable: sound.occludable, now: Occlusion::new(shape.db, cutoff), fresh: true, real },
+            sample_effects![
+                node,
+                SpatialBasicNode {
+                    distance_attenuation: attenuation,
+                    volume: db(shape.db),
+                    muffle_cutoff_hz: cutoff,
+                    ..default()
+                }
+            ],
+            VoiceShape {
+                loop_id,
+                explicit: sound.occlusion,
+                cutoff_hz: sound.cutoff_hz,
+                occludable: sound.occludable,
+                now: Occlusion::new(shape.db, cutoff),
+                fresh: true,
+                real,
+            },
         ))
     } else {
         commands.spawn((base, sample_effects![node]))
@@ -442,13 +585,30 @@ fn spawn_sounds(
     mut audio: ResMut<GoboAudio>,
     server: Res<AssetServer>,
     positions: Query<&GlobalTransform>,
-    live: Query<(Entity, &GoboVoice, Option<&GlobalTransform>, Option<&VoiceShape>), Without<Dropping>>,
+    live: Query<
+        (
+            Entity,
+            &GoboVoice,
+            Option<&GlobalTransform>,
+            Option<&VoiceShape>,
+        ),
+        Without<Dropping>,
+    >,
     mut probe: ResMut<Probe>,
     time: Res<Time<Real>>,
 ) {
     let queue = std::mem::take(&mut audio.queue);
     let listener_at = audio.listener_at;
-    let list = |live: &Query<(Entity, &GoboVoice, Option<&GlobalTransform>, Option<&VoiceShape>), Without<Dropping>>| -> Vec<VoiceInfo> {
+    let list = |live: &Query<
+        (
+            Entity,
+            &GoboVoice,
+            Option<&GlobalTransform>,
+            Option<&VoiceShape>,
+        ),
+        Without<Dropping>,
+    >|
+     -> Vec<VoiceInfo> {
         let mut v: Vec<VoiceInfo> = live
             .iter()
             .map(|(_, v, t, shape)| VoiceInfo {
@@ -457,8 +617,12 @@ fn spawn_sounds(
                 path: v.path.clone(),
                 channel: v.channel,
                 priority: v.priority,
-                distance: t.filter(|_| v.channel.spatial()).map(|t| t.translation().distance(listener_at)),
-                at: t.filter(|_| v.channel.spatial()).map(|t| shape.and_then(|s| s.real).unwrap_or(t.translation())),
+                distance: t
+                    .filter(|_| v.channel.spatial())
+                    .map(|t| t.translation().distance(listener_at)),
+                at: t
+                    .filter(|_| v.channel.spatial())
+                    .map(|t| shape.and_then(|s| s.real).unwrap_or(t.translation())),
                 shaped: shape.map_or(Occlusion::NONE, |s| s.now),
             })
             .collect();
@@ -473,7 +637,10 @@ fn spawn_sounds(
         return;
     }
     // (entity, priority, id, bank) of what plays, oldest first
-    let mut playing: Vec<(Entity, i32, u64, Option<String>)> = live.iter().map(|(e, v, _, _)| (e, v.priority, v.id, v.bank.clone())).collect();
+    let mut playing: Vec<(Entity, i32, u64, Option<String>)> = live
+        .iter()
+        .map(|(e, v, _, _)| (e, v.priority, v.id, v.bank.clone()))
+        .collect();
     playing.sort_by_key(|p| p.2);
     let now = time.elapsed_secs();
     for Pending { id, sound, asked } in queue {
@@ -483,10 +650,14 @@ fn spawn_sounds(
             Place::On(e) => positions.get(e).ok().map(|t| t.translation()),
         };
         // a channel judged from the camera: the sound is carried to where the ears would have it if they were the camera's (the same distance and side)
-        let vantage = sound.vantage.unwrap_or(audio.vantage[sound.channel.index()]);
+        let vantage = sound
+            .vantage
+            .unwrap_or(audio.vantage[sound.channel.index()]);
         let from_camera = matches!(vantage, Vantage::Camera(_));
         let ears = audio.point_of(vantage);
-        let carried = at.filter(|_| from_camera).map(|p| audio.listener_at + (p - ears));
+        let carried = at
+            .filter(|_| from_camera)
+            .map(|p| audio.listener_at + (p - ears));
         let distance = at.map(|p| carried.unwrap_or(p).distance(audio.listener_at));
         let atten = distance.map(|d| attenuation_db(d, &sound.spatial));
         let priority = sound.priority.unwrap_or(sound.channel.priority());
@@ -494,18 +665,33 @@ fn spawn_sounds(
         // out of earshot
         if sound.channel.spatial() && distance.is_some_and(|d| d > sound.spatial.max) {
             audio.stats.dropped += 1;
-            audio.log.line(format!("{now:.3} out_of_earshot id={id} path={} ch={} dist={:.1}{bank}", sound.path, sound.channel.name(), distance.unwrap_or(0.0)));
+            audio.log.line(format!(
+                "{now:.3} out_of_earshot id={id} path={} ch={} dist={:.1}{bank}",
+                sound.path,
+                sound.channel.name(),
+                distance.unwrap_or(0.0)
+            ));
             continue;
         }
         // the bank's own rules: not again too soon, not too many at once
         if let (Some(name), Some(limit)) = (&sound.bank, sound.limit) {
-            if limit.min_interval > 0.0 && audio.bank_last.get(name).is_some_and(|last| now - last < limit.min_interval) {
+            if limit.min_interval > 0.0
+                && audio
+                    .bank_last
+                    .get(name)
+                    .is_some_and(|last| now - last < limit.min_interval)
+            {
                 audio.stats.limited += 1;
                 audio.log.line(format!("{now:.3} limited id={id} path={} ch={}{bank} (too soon: {:.2}s apart at least)", sound.path, sound.channel.name(), limit.min_interval));
                 continue;
             }
             if limit.max > 0 {
-                let same: Vec<usize> = playing.iter().enumerate().filter(|(_, p)| p.3.as_deref() == Some(name)).map(|(i, _)| i).collect();
+                let same: Vec<usize> = playing
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, p)| p.3.as_deref() == Some(name))
+                    .map(|(i, _)| i)
+                    .collect();
                 if same.len() >= limit.max {
                     if limit.steal_oldest {
                         let (entity, ..) = playing[same[0]].clone();
@@ -523,7 +709,11 @@ fn spawn_sounds(
         // 48 voices: the least important and oldest makes room, if there is one that matters no more
         let mut stolen = false;
         if playing.len() >= MAX_VOICES {
-            let victim = playing.iter().enumerate().min_by_key(|(_, p)| (p.1, p.2)).map(|(i, p)| (i, p.0, p.1));
+            let victim = playing
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, p)| (p.1, p.2))
+                .map(|(i, p)| (i, p.0, p.1));
             match victim {
                 Some((i, entity, vp)) if vp <= priority => {
                     commands.entity(entity).insert(Dropping { left: 0.04 });
@@ -549,7 +739,19 @@ fn spawn_sounds(
             _ => Occlusion::NONE,
         };
         let shape = sound.occlusion.and(walls);
-        let entity = spawn_voice(&mut commands, handle, &placed, id, false, sound.volume, None, shape, None, audio.listening.hrtf, carried.and(at));
+        let entity = spawn_voice(
+            &mut commands,
+            handle,
+            &placed,
+            id,
+            false,
+            sound.volume,
+            None,
+            shape,
+            None,
+            audio.listening.hrtf,
+            carried.and(at),
+        );
         playing.push((entity, priority, id, sound.bank.clone()));
         if let Some(name) = &sound.bank {
             audio.bank_last.insert(name.clone(), now);
@@ -585,7 +787,12 @@ fn drive_music_and_loops(
     samples: Res<Assets<AudioSample>>,
     time: Res<Time<Real>>,
     mut tracks: Query<(Entity, &mut MusicTrack, Option<&SampleEffects>)>,
-    mut loop_sounds: Query<(Entity, &mut LoopSound, Option<&SampleEffects>, &mut PlaybackSettings)>,
+    mut loop_sounds: Query<(
+        Entity,
+        &mut LoopSound,
+        Option<&SampleEffects>,
+        &mut PlaybackSettings,
+    )>,
     mut transforms: Query<&mut Transform>,
     mut volumes: Query<&mut VolumeNode>,
 ) {
@@ -608,15 +815,38 @@ fn drive_music_and_loops(
         let id = audio.next_voice;
         audio.next_voice += 1;
         let sound = Sound::new(&req.path).on(Channel::Music);
-        let e = spawn_voice(&mut commands, handle, &sound, id, true, start, None, Occlusion::NONE, None, false, None);
-        commands.entity(e).insert(MusicTrack { level: start, target: 1.0, fade: req.fade });
-        audio.log.line(format!("{now:.3} music id={id} path={} fade={:.2}", req.path, req.fade));
+        let e = spawn_voice(
+            &mut commands,
+            handle,
+            &sound,
+            id,
+            true,
+            start,
+            None,
+            Occlusion::NONE,
+            None,
+            false,
+            None,
+        );
+        commands.entity(e).insert(MusicTrack {
+            level: start,
+            target: 1.0,
+            fade: req.fade,
+        });
+        audio.log.line(format!(
+            "{now:.3} music id={id} path={} fade={:.2}",
+            req.path, req.fade
+        ));
     }
     // the fade of every track (the bus volume is the bus's own)
     for (e, mut t, effects) in &mut tracks {
         if t.level != t.target {
             let step = if t.fade <= 0.0 { 1.0 } else { dt / t.fade };
-            t.level = if t.level < t.target { (t.level + step).min(t.target) } else { (t.level - step).max(t.target) };
+            t.level = if t.level < t.target {
+                (t.level + step).min(t.target)
+            } else {
+                (t.level - step).max(t.target)
+            };
         }
         if t.level <= 0.0 && t.target <= 0.0 {
             commands.entity(e).despawn();
@@ -652,8 +882,16 @@ fn drive_music_and_loops(
             continue;
         };
         if l.level != state.target {
-            let step = if state.fade <= 0.0 { 1.0 } else { dt / state.fade };
-            l.level = if l.level < state.target { (l.level + step).min(state.target) } else { (l.level - step).max(state.target) };
+            let step = if state.fade <= 0.0 {
+                1.0
+            } else {
+                dt / state.fade
+            };
+            l.level = if l.level < state.target {
+                (l.level + step).min(state.target)
+            } else {
+                (l.level - step).max(state.target)
+            };
         }
         if l.level <= 0.0 && state.target <= 0.0 {
             let id = l.id;
@@ -674,14 +912,28 @@ fn drive_music_and_loops(
             settings.speed = speed;
         }
     }
-    let gone: Vec<u64> = audio.loops.iter().filter(|(id, l)| !have.contains(id) && l.target <= 0.0).map(|(id, _)| *id).collect();
+    let gone: Vec<u64> = audio
+        .loops
+        .iter()
+        .filter(|(id, l)| !have.contains(id) && l.target <= 0.0)
+        .map(|(id, _)| *id)
+        .collect();
     for id in gone {
         audio.loops.remove(&id);
     }
-    let starts: Vec<(u64, Sound)> = audio.loops.iter().filter(|(id, l)| !have.contains(id) && l.target > 0.0).map(|(id, l)| (*id, l.sound.clone())).collect();
+    let starts: Vec<(u64, Sound)> = audio
+        .loops
+        .iter()
+        .filter(|(id, l)| !have.contains(id) && l.target > 0.0)
+        .map(|(id, l)| (*id, l.sound.clone()))
+        .collect();
     for (id, sound) in starts {
         let handle = handle_of(&mut audio, &server, &sound.path);
-        let from = if sound.random_start { random_second(&audio, &samples, &sound.path) } else { None };
+        let from = if sound.random_start {
+            random_second(&audio, &samples, &sound.path)
+        } else {
+            None
+        };
         let voice_id = audio.next_voice;
         audio.next_voice += 1;
         let placed = here(&sound, audio.listener_at);
@@ -693,7 +945,19 @@ fn drive_music_and_loops(
             (Some(o), Some(p), true) => o.between(audio.listener_at, p),
             _ => Occlusion::NONE,
         };
-        let e = spawn_voice(&mut commands, handle, &placed, voice_id, true, sound.volume, from, sound.occlusion.and(walls), Some(id), audio.listening.hrtf, None);
+        let e = spawn_voice(
+            &mut commands,
+            handle,
+            &placed,
+            voice_id,
+            true,
+            sound.volume,
+            from,
+            sound.occlusion.and(walls),
+            Some(id),
+            audio.listening.hrtf,
+            None,
+        );
         commands.entity(e).insert(LoopSound { id, level: 1.0 });
         audio.log.line(format!(
             "{now:.3} loop id={voice_id} loop={id} path={} ch={} vol={:.2} pitch={:.2}{}",
@@ -721,7 +985,15 @@ fn read_playheads(mut audio: ResMut<GoboAudio>, loops: Query<(&LoopSound, &Sampl
 fn shape_voices(
     audio: Res<GoboAudio>,
     time: Res<Time<Real>>,
-    mut voices: Query<(Entity, &mut VoiceShape, &GlobalTransform, Option<&SampleEffects>), Without<Dropping>>,
+    mut voices: Query<
+        (
+            Entity,
+            &mut VoiceShape,
+            &GlobalTransform,
+            Option<&SampleEffects>,
+        ),
+        Without<Dropping>,
+    >,
     mut nodes: Query<&mut SpatialBasicNode>,
     mut heads: Query<&mut HrtfNode>,
     mut walls_db: Query<&mut VolumeNode>,
@@ -734,7 +1006,8 @@ fn shape_voices(
             shape.fresh = false;
             continue;
         }
-        let (explicit, cutoff, occludable) = match shape.loop_id.and_then(|id| audio.loops.get(&id)) {
+        let (explicit, cutoff, occludable) = match shape.loop_id.and_then(|id| audio.loops.get(&id))
+        {
             Some(l) => (l.sound.occlusion, l.sound.cutoff_hz, l.sound.occludable),
             None => (shape.explicit, shape.cutoff_hz, shape.occludable),
         };
@@ -746,8 +1019,13 @@ fn shape_voices(
         let want_hz = want.hz.min(cutoff);
         let now = shape.now;
         let db_now = now.db + (want.db - now.db) * k;
-        let hz_now = (now.hz.ln() + (want_hz.ln() - now.hz.ln()) * k).exp().clamp(20.0, OPEN_HZ);
-        shape.now = Occlusion { db: db_now, hz: hz_now };
+        let hz_now = (now.hz.ln() + (want_hz.ln() - now.hz.ln()) * k)
+            .exp()
+            .clamp(20.0, OPEN_HZ);
+        shape.now = Occlusion {
+            db: db_now,
+            hz: hz_now,
+        };
         let Some(effects) = effects else { continue };
         if hrtf.contains(entity) {
             if let Some(mut node) = heads.iter_effects_mut(effects).matched().next()
@@ -798,7 +1076,10 @@ fn finish_dropped(
 }
 
 /// Is the window in front? (the primary window's word, when there is a window)
-fn watch_focus(windows: Query<&bevy::window::Window, With<bevy::window::PrimaryWindow>>, mut audio: ResMut<GoboAudio>) {
+fn watch_focus(
+    windows: Query<&bevy::window::Window, With<bevy::window::PrimaryWindow>>,
+    mut audio: ResMut<GoboAudio>,
+) {
     if let Ok(w) = windows.single()
         && audio.focused != w.focused
     {
@@ -828,10 +1109,17 @@ fn apply_mix(
     // master is the main bus (and goes silent with the window when the player asked for that); music has its own joint; the other buses are the volume of their channels
     let mut own = [0.0f32; Bus::COUNT];
     for b in Bus::ALL {
-        own[b as usize] = if audio.muted[b as usize] { 0.0 } else { audio.volume[b as usize] };
+        own[b as usize] = if audio.muted[b as usize] {
+            0.0
+        } else {
+            audio.volume[b as usize]
+        };
     }
     let hush = audio.listening.mute_unfocused && !audio.focused;
-    let (master, music) = (if hush { 0.0 } else { own[Bus::Master as usize] }, own[Bus::Music as usize]);
+    let (master, music) = (
+        if hush { 0.0 } else { own[Bus::Master as usize] },
+        own[Bus::Music as usize],
+    );
     let set = |volumes: &mut Query<&mut VolumeNode>, e: Entity, v: Volume| {
         if let Ok(mut n) = volumes.get_mut(e)
             && n.volume != v
@@ -845,7 +1133,11 @@ fn apply_mix(
     // the mix state
     let run = &mut audio.mix;
     run.at = (run.at + dt).min(run.fade.max(0.0));
-    let t = if run.fade <= 0.0 { 1.0 } else { run.at / run.fade };
+    let t = if run.fade <= 0.0 {
+        1.0
+    } else {
+        run.at / run.fade
+    };
     run.now = run.from.lerp(&run.to, t);
     let now = run.now.clone();
     // the ducks: each goes down while it is triggered (or while its channel plays) and comes back after the hold
@@ -865,7 +1157,11 @@ fn apply_mix(
         }
         let down = run.hold_left > 0.0;
         run.hold_left = (run.hold_left - dt).max(0.0);
-        let rate = if down { 1.0 / run.spec.attack.max(0.005) } else { -1.0 / run.spec.release.max(0.005) };
+        let rate = if down {
+            1.0 / run.spec.attack.max(0.005)
+        } else {
+            -1.0 / run.spec.release.max(0.005)
+        };
         run.level = (run.level + rate * dt).clamp(0.0, 1.0);
         if run.level > 0.0 {
             for (c, db) in &run.spec.channels {
@@ -878,12 +1174,20 @@ fn apply_mix(
     }
     audio.duck_db = ducked;
     for c in Channel::ALL {
-        let silenced = audio.channel_muted[c.index()] || audio.channel_solo.is_some_and(|only| only != c);
-        let bus = if c.bus() == Bus::Music { 1.0 } else { own[c.bus() as usize] };
+        let silenced =
+            audio.channel_muted[c.index()] || audio.channel_solo.is_some_and(|only| only != c);
+        let bus = if c.bus() == Bus::Music {
+            1.0
+        } else {
+            own[c.bus() as usize]
+        };
         let level = if silenced || bus <= 0.0 {
             Volume::SILENT
         } else {
-            db(now.channel_db[c.index()] + audio.trim_db[c.index()] + ducked[c.index()] + 20.0 * bus.log10())
+            db(now.channel_db[c.index()]
+                + audio.trim_db[c.index()]
+                + ducked[c.index()]
+                + 20.0 * bus.log10())
         };
         set(&mut volumes, nodes.pools[c.index()], level);
         if let Some(second) = nodes.hrtf_pools[c.index()] {
@@ -912,10 +1216,18 @@ fn apply_mix(
     // the echo
     let echo = &mut audio.echo;
     echo.at = (echo.at + dt).min(echo.fade.max(0.0));
-    let t = if echo.fade <= 0.0 { 1.0 } else { echo.at / echo.fade };
+    let t = if echo.fade <= 0.0 {
+        1.0
+    } else {
+        echo.at / echo.fade
+    };
     echo.now = echo.from.lerp(&echo.to, t);
     let e = echo.now;
-    set(&mut volumes, nodes.echo_return, db(e.level_db + now.echo_db));
+    set(
+        &mut volumes,
+        nodes.echo_return,
+        db(e.level_db + now.echo_db),
+    );
     if let Ok(mut r) = reverbs.get_mut(nodes.echo)
         && (r.room_size != e.room_size || r.damping != e.damping || r.width != e.width)
     {
@@ -926,11 +1238,17 @@ fn apply_mix(
 }
 
 /// Hang the loudness analyser on the limiter while the meters want it, and take it away after.
-fn apply_loudness(mut commands: Commands, mut nodes: ResMut<AudioNodes>, mut audio: ResMut<GoboAudio>) {
+fn apply_loudness(
+    mut commands: Commands,
+    mut nodes: ResMut<AudioNodes>,
+    mut audio: ResMut<GoboAudio>,
+) {
     match (audio.loudness_on, nodes.loudness) {
         (true, None) => {
             let limiter = nodes.limiter;
-            let analyser = commands.spawn((LoudnessNode::default(), Name::new("loudness"))).id();
+            let analyser = commands
+                .spawn((LoudnessNode::default(), Name::new("loudness")))
+                .id();
             commands.entity(limiter).connect(analyser);
             nodes.loudness = Some(analyser);
         }
@@ -971,13 +1289,20 @@ fn read_meters(
 }
 
 /// Count the time from asking for a sound to its first block on the audio thread.
-fn probe_latency(mut audio: ResMut<GoboAudio>, mut probe: ResMut<Probe>, samplers: Query<&Sampler>) {
+fn probe_latency(
+    mut audio: ResMut<GoboAudio>,
+    mut probe: ResMut<Probe>,
+    samplers: Query<&Sampler>,
+) {
     let mut done = Vec::new();
     for (e, asked) in &probe.waiting {
         if let Ok(s) = samplers.get(*e)
             && s.is_playing()
         {
-            audio.stats.latency_ms.push(asked.elapsed().as_secs_f32() * 1000.0);
+            audio
+                .stats
+                .latency_ms
+                .push(asked.elapsed().as_secs_f32() * 1000.0);
             done.push(*e);
         }
     }
@@ -1001,11 +1326,23 @@ fn update_listener(
     cameras: Query<(&Camera, &GlobalTransform), Without<GoboListener>>,
     mut listener: Query<(&mut Transform, &mut GlobalTransform), With<GoboListener>>,
 ) {
-    let Ok((mut t, mut g)) = listener.single_mut() else { return };
-    let camera = cameras.iter().filter(|(c, _)| c.is_active).map(|(_, g)| *g).next();
+    let Ok((mut t, mut g)) = listener.single_mut() else {
+        return;
+    };
+    let camera = cameras
+        .iter()
+        .filter(|(c, _)| c.is_active)
+        .map(|(_, g)| *g)
+        .next();
     let rig = audio.listener;
-    let head = rig.head.and_then(|e| globals.get(e).ok()).map(|g| g.translation() + rig.offset);
-    let facing = rig.facing.and_then(|e| globals.get(e).ok()).map(|g| g.rotation());
+    let head = rig
+        .head
+        .and_then(|e| globals.get(e).ok())
+        .map(|g| g.translation() + rig.offset);
+    let facing = rig
+        .facing
+        .and_then(|e| globals.get(e).ok())
+        .map(|g| g.rotation());
     let position = head.or(camera.map(|c| c.translation()));
     let rotation = facing.or(camera.map(|c| c.rotation()));
     if let Some(p) = position {
@@ -1024,7 +1361,15 @@ fn update_listener(
 pub(crate) fn books_only(mut audio: ResMut<GoboAudio>, time: Option<Res<Time<Real>>>) {
     let now = time.map_or(0.0, |t| t.elapsed_secs());
     for p in std::mem::take(&mut audio.queue) {
-        audio.log.line(format!("{now:.3} play id={} path={} ch={} vol={:.2} pitch={:.2}{} (no engine)", p.id, p.sound.path, p.sound.channel.name(), p.sound.volume, p.sound.pitch, bank_text(&p.sound)));
+        audio.log.line(format!(
+            "{now:.3} play id={} path={} ch={} vol={:.2} pitch={:.2}{} (no engine)",
+            p.id,
+            p.sound.path,
+            p.sound.channel.name(),
+            p.sound.volume,
+            p.sound.pitch,
+            bank_text(&p.sound)
+        ));
     }
     audio.music = None;
     audio.stop_music = None;
@@ -1052,23 +1397,52 @@ pub(crate) fn build(app: &mut App, backend: AudioBackend) {
             use bevy_seedling::platform::cpal::{CpalConfig, CpalOutputConfig};
             // 512 frames is 10.7 ms at 48 kHz: half the default, and enough for 48 voices (measured in the verdict);
             // `GOBO_AUDIO_BLOCK=1024` goes back to the default, a game's own `AudioStreamConfig` wins over both
-            if !app.world().contains_resource::<AudioStreamConfig<CpalConfig>>() {
-                let frames = std::env::var("GOBO_AUDIO_BLOCK").ok().and_then(|v| v.parse().ok()).unwrap_or(DEVICE_BLOCK);
+            if !app
+                .world()
+                .contains_resource::<AudioStreamConfig<CpalConfig>>()
+            {
+                let frames = std::env::var("GOBO_AUDIO_BLOCK")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(DEVICE_BLOCK);
                 app.insert_resource(AudioStreamConfig(CpalConfig {
-                    output: CpalOutputConfig { desired_block_frames: Some(frames), ..default() },
+                    output: CpalOutputConfig {
+                        desired_block_frames: Some(frames),
+                        ..default()
+                    },
                     input: None,
                 }));
             }
             app.add_plugins(bevy_seedling::platform::cpal::CpalPlatformPlugin);
         }
     }
-    app.add_systems(PreStartup, build_graph.in_set(SeedlingStartupSystems::GraphSetup));
+    app.add_systems(
+        PreStartup,
+        build_graph.in_set(SeedlingStartupSystems::GraphSetup),
+    );
     app.add_systems(
         Update,
-        (load_preloads, spawn_sounds, drive_music_and_loops, read_playheads, shape_voices, finish_dropped, watch_focus, apply_mix, apply_loudness, read_meters, probe_latency)
+        (
+            load_preloads,
+            spawn_sounds,
+            drive_music_and_loops,
+            read_playheads,
+            shape_voices,
+            finish_dropped,
+            watch_focus,
+            apply_mix,
+            apply_loudness,
+            read_meters,
+            probe_latency,
+        )
             .chain()
             .run_if(resource_exists::<AudioNodes>)
             .after(crate::ScriptSet::Update),
     );
-    app.add_systems(PostUpdate, update_listener.after(TransformSystems::Propagate).run_if(resource_exists::<AudioNodes>));
+    app.add_systems(
+        PostUpdate,
+        update_listener
+            .after(TransformSystems::Propagate)
+            .run_if(resource_exists::<AudioNodes>),
+    );
 }

@@ -396,9 +396,16 @@ fn values_survive_a_restart_prefs_are_shared_and_profiles_are_separate() {
         assert_eq!(val(&app, "n").as_i64(), Some(-1));
         // the other profile can be read without switching to it
         run_op(&mut app, 33);
-        assert_eq!(val(&app, "n").as_i64(), Some(1200), "peek reads another profile");
+        assert_eq!(
+            val(&app, "n").as_i64(),
+            Some(1200),
+            "peek reads another profile"
+        );
         run_op(&mut app, 34);
-        assert!(matches!(val(&app, "b"), Value::Bool(true)), "has_profile tells who has progress");
+        assert!(
+            matches!(val(&app, "b"), Value::Bool(true)),
+            "has_profile tells who has progress"
+        );
         run_op(&mut app, 23);
         assert!((val(&app, "f").as_f64().unwrap() - 0.4).abs() < 1e-9);
         run_op(&mut app, 27);
@@ -489,14 +496,22 @@ fn input_rebinds_and_audio_volumes_are_saved_and_restored() {
 /// the defaults takes the new ones, a player who moved a slider keeps theirs, and the version is remembered so that a player who chose full later is not moved again.
 #[test]
 fn default_volumes_reach_new_players_and_old_saves_but_not_a_choice() {
-    fn session(file: &std::path::Path, defaults: Option<(u32, f32)>, set_music: Option<f32>) -> f32 {
+    fn session(
+        file: &std::path::Path,
+        defaults: Option<(u32, f32)>,
+        set_music: Option<f32>,
+    ) -> f32 {
         let mut app = app_with(Some(GoboSavePlugin::new("g2test").at(file)));
         if let Some((v, music)) = defaults {
-            app.world_mut().resource_mut::<GoboAudio>().set_default_volumes(v, &[(Bus::Music, music)]);
+            app.world_mut()
+                .resource_mut::<GoboAudio>()
+                .set_default_volumes(v, &[(Bus::Music, music)]);
         }
         app.update();
         if let Some(m) = set_music {
-            app.world_mut().resource_mut::<GoboAudio>().set_volume(Bus::Music, m);
+            app.world_mut()
+                .resource_mut::<GoboAudio>()
+                .set_volume(Bus::Music, m);
         }
         tick(&mut app, 1.0);
         tick(&mut app, 1.0);
@@ -506,21 +521,36 @@ fn default_volumes_reach_new_players_and_old_saves_but_not_a_choice() {
     let dir = tmp("defaults");
     // a new player
     let fresh = dir.join("fresh.ron");
-    assert!((session(&fresh, Some((1, 0.35)), None) - 0.35).abs() < 1e-6, "no save: the default");
+    assert!(
+        (session(&fresh, Some((1, 0.35)), None) - 0.35).abs() < 1e-6,
+        "no save: the default"
+    );
     // an old save at full volume, from before the defaults existed (saved because the player touched another thing, here the music slider left at 1.0)
     let old = dir.join("old.ron");
     assert!((session(&old, None, Some(0.9)) - 0.9).abs() < 1e-6);
     assert!((session(&old, None, Some(1.0)) - 1.0).abs() < 1e-6);
-    assert!((session(&old, Some((1, 0.35)), None) - 0.35).abs() < 1e-6, "saved at the old default under an older version: the new default");
+    assert!(
+        (session(&old, Some((1, 0.35)), None) - 0.35).abs() < 1e-6,
+        "saved at the old default under an older version: the new default"
+    );
     // the version is kept: the player turns it back to full on purpose and it stays
     assert!((session(&old, Some((1, 0.35)), Some(1.0)) - 1.0).abs() < 1e-6);
-    assert!((session(&old, Some((1, 0.35)), None) - 1.0).abs() < 1e-6, "the same version again: a choice of full is a choice");
+    assert!(
+        (session(&old, Some((1, 0.35)), None) - 1.0).abs() < 1e-6,
+        "the same version again: a choice of full is a choice"
+    );
     // a player who moved the slider before the defaults keeps theirs
     let moved = dir.join("moved.ron");
     assert!((session(&moved, None, Some(0.6)) - 0.6).abs() < 1e-6);
-    assert!((session(&moved, Some((1, 0.35)), None) - 0.6).abs() < 1e-6, "a moved slider is left alone");
+    assert!(
+        (session(&moved, Some((1, 0.35)), None) - 0.6).abs() < 1e-6,
+        "a moved slider is left alone"
+    );
     // a new version of the defaults moves a player who is still at the old default, and no one else
-    assert!((session(&old, Some((2, 0.3)), None) - 1.0).abs() < 1e-6 || (session(&old, Some((2, 0.3)), None) - 0.3).abs() < 1e-6);
+    assert!(
+        (session(&old, Some((2, 0.3)), None) - 1.0).abs() < 1e-6
+            || (session(&old, Some((2, 0.3)), None) - 0.3).abs() < 1e-6
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -540,9 +570,16 @@ fn defaults_sends_and_trims_without_a_save() {
     }
     app.update();
     let audio = app.world().resource::<GoboAudio>();
-    assert!((audio.volume(Bus::Music) - 0.4).abs() < 1e-6 && (audio.volume(Bus::Sfx) - 0.9).abs() < 1e-6);
+    assert!(
+        (audio.volume(Bus::Music) - 0.4).abs() < 1e-6
+            && (audio.volume(Bus::Sfx) - 0.9).abs() < 1e-6
+    );
     assert_eq!(audio.send_db(Channel::Steps), Some(-30.0));
     assert_eq!(audio.send_db(Channel::Beds), None, "no send is none");
-    assert_eq!(audio.send_db(Channel::Hero), None, "the hero's own channel never goes to the echo");
+    assert_eq!(
+        audio.send_db(Channel::Hero),
+        None,
+        "the hero's own channel never goes to the echo"
+    );
     assert_eq!(audio.trim(Channel::Impacts), 5.0);
 }

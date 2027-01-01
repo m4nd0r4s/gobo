@@ -119,7 +119,9 @@ impl Channel {
     pub fn bus(self) -> super::Bus {
         use super::Bus;
         match self {
-            Channel::Sfx | Channel::Impacts | Channel::Steps | Channel::Craft | Channel::Hero => Bus::Sfx,
+            Channel::Sfx | Channel::Impacts | Channel::Steps | Channel::Craft | Channel::Hero => {
+                Bus::Sfx
+            }
             Channel::Beds | Channel::Spots => Bus::Ambience,
             Channel::Voices => Bus::Voices,
             Channel::Interface => Bus::Interface,
@@ -232,7 +234,10 @@ impl MixState {
             out.channel_db[i] = self.channel_db[i] + (to.channel_db[i] - self.channel_db[i]) * t;
         }
         for i in 0..Group::COUNT {
-            let (a, b) = (self.cutoff_hz[i].max(20.0).ln(), to.cutoff_hz[i].max(20.0).ln());
+            let (a, b) = (
+                self.cutoff_hz[i].max(20.0).ln(),
+                to.cutoff_hz[i].max(20.0).ln(),
+            );
             out.cutoff_hz[i] = (a + (b - a) * t).exp().min(OPEN_HZ);
         }
         out.echo_db = self.echo_db + (to.echo_db - self.echo_db) * t;
@@ -353,7 +358,11 @@ mod tests {
 
     #[test]
     fn a_state_lerps_in_db_and_octaves() {
-        let notebook = default_states().into_iter().find(|(n, _)| *n == "notebook").unwrap().1;
+        let notebook = default_states()
+            .into_iter()
+            .find(|(n, _)| *n == "notebook")
+            .unwrap()
+            .1;
         let half = MixState::default().lerp(&notebook, 0.5);
         assert!((half.channel_db[Channel::Impacts.index()] + 3.0).abs() < 1e-5);
         // the cut-off goes half way in octaves, not in hertz

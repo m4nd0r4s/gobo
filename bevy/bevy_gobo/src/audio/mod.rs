@@ -59,9 +59,9 @@ use std::io::Write as _;
 
 pub use bevy_seedling::prelude::AudioSample;
 pub use engine::{GoboListener, GoboVoice};
-pub use mix::{default_states, Channel, EchoSettings, Group, MixState, OPEN_HZ, SILENT_DB};
-pub use offline::{level_db, write_wav, OfflineAudio, BLOCK, OFFLINE_RATE};
-pub use stream::{StreamedOgg, STEM_EXTENSION};
+pub use mix::{Channel, EchoSettings, Group, MixState, OPEN_HZ, SILENT_DB, default_states};
+pub use offline::{BLOCK, OFFLINE_RATE, OfflineAudio, level_db, write_wav};
+pub use stream::{STEM_EXTENSION, StreamedOgg};
 
 /// What a game's audio is played with (`GOBO_AUDIO` names it when the game does not).
 #[derive(Resource, Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -100,7 +100,14 @@ pub enum Bus {
 
 impl Bus {
     pub const COUNT: usize = 6;
-    pub const ALL: [Bus; 6] = [Bus::Master, Bus::Sfx, Bus::Music, Bus::Ambience, Bus::Voices, Bus::Interface];
+    pub const ALL: [Bus; 6] = [
+        Bus::Master,
+        Bus::Sfx,
+        Bus::Music,
+        Bus::Ambience,
+        Bus::Voices,
+        Bus::Interface,
+    ];
     pub fn name(self) -> &'static str {
         match self {
             Bus::Master => "Master",
@@ -153,7 +160,12 @@ pub struct Spatial {
 
 impl Default for Spatial {
     fn default() -> Self {
-        Spatial { min: 2.0, max: 40.0, rolloff: 1.0, muffle: 0.5 }
+        Spatial {
+            min: 2.0,
+            max: 40.0,
+            rolloff: 1.0,
+            muffle: 0.5,
+        }
     }
 }
 
@@ -176,13 +188,22 @@ pub struct Occlusion {
 
 impl Occlusion {
     /// Nothing in the way.
-    pub const NONE: Occlusion = Occlusion { db: 0.0, hz: OPEN_HZ };
+    pub const NONE: Occlusion = Occlusion {
+        db: 0.0,
+        hz: OPEN_HZ,
+    };
     pub fn new(db: f32, hz: f32) -> Occlusion {
-        Occlusion { db, hz: hz.clamp(20.0, OPEN_HZ) }
+        Occlusion {
+            db,
+            hz: hz.clamp(20.0, OPEN_HZ),
+        }
     }
     /// Two things in the way: the losses add up and the lower cut-off wins.
     pub fn and(self, other: Occlusion) -> Occlusion {
-        Occlusion { db: self.db + other.db, hz: self.hz.min(other.hz) }
+        Occlusion {
+            db: self.db + other.db,
+            hz: self.hz.min(other.hz),
+        }
     }
     pub fn is_none(&self) -> bool {
         self.db == 0.0 && self.hz >= OPEN_HZ
@@ -395,7 +416,11 @@ impl AudioStats {
         if self.latency_ms.is_empty() {
             return None;
         }
-        let min = self.latency_ms.iter().copied().fold(f32::INFINITY, f32::min);
+        let min = self
+            .latency_ms
+            .iter()
+            .copied()
+            .fold(f32::INFINITY, f32::min);
         let max = self.latency_ms.iter().copied().fold(0.0, f32::max);
         let mean = self.latency_ms.iter().sum::<f32>() / self.latency_ms.len() as f32;
         Some((min, mean, max))
@@ -458,7 +483,13 @@ pub struct DuckSpec {
 
 impl DuckSpec {
     pub fn new(attack: f32, hold: f32, release: f32) -> DuckSpec {
-        DuckSpec { channels: Vec::new(), attack, hold, release, while_playing: None }
+        DuckSpec {
+            channels: Vec::new(),
+            attack,
+            hold,
+            release,
+            while_playing: None,
+        }
     }
     pub fn lower(mut self, channel: Channel, db: f32) -> DuckSpec {
         self.channels.push((channel, db));
@@ -577,7 +608,10 @@ impl Default for GoboAudio {
             vantage: [Vantage::Ears; Channel::COUNT],
             camera_at: Vec3::ZERO,
             defaults: None,
-            listening: Listening { hrtf: false, mute_unfocused: false },
+            listening: Listening {
+                hrtf: false,
+                mute_unfocused: false,
+            },
             focused: true,
             queue: Vec::new(),
             music: None,
@@ -703,7 +737,11 @@ impl GoboAudio {
             Vantage::Camera(pull) => {
                 let to = self.camera_at - self.listener_at;
                 let d = to.length();
-                if d <= pull.max(0.0) || d < 1e-3 { self.camera_at } else { self.listener_at + to / d * pull.max(0.0) }
+                if d <= pull.max(0.0) || d < 1e-3 {
+                    self.camera_at
+                } else {
+                    self.listener_at + to / d * pull.max(0.0)
+                }
             }
         }
     }
@@ -725,7 +763,14 @@ impl GoboAudio {
         match self.ducks.get_mut(name) {
             Some(run) => run.spec = spec,
             None => {
-                self.ducks.insert(name.to_string(), DuckRun { spec, level: 0.0, hold_left: 0.0 });
+                self.ducks.insert(
+                    name.to_string(),
+                    DuckRun {
+                        spec,
+                        level: 0.0,
+                        hold_left: 0.0,
+                    },
+                );
             }
         }
     }
@@ -741,7 +786,12 @@ impl GoboAudio {
     }
     /// The ducks that are down or going down now: name and how far (0 to 1).
     pub fn ducking(&self) -> Vec<(String, f32)> {
-        let mut v: Vec<(String, f32)> = self.ducks.iter().filter(|(_, r)| r.level > 0.001 || r.hold_left > 0.0).map(|(n, r)| (n.clone(), r.level)).collect();
+        let mut v: Vec<(String, f32)> = self
+            .ducks
+            .iter()
+            .filter(|(_, r)| r.level > 0.001 || r.hold_left > 0.0)
+            .map(|(n, r)| (n.clone(), r.level))
+            .collect();
         v.sort_by(|a, b| a.0.cmp(&b.0));
         v
     }
@@ -796,13 +846,30 @@ impl GoboAudio {
             pitch: sound.pitch,
             music: false,
         });
-        self.queue.push(Pending { id, sound, asked: bevy::platform::time::Instant::now() });
+        self.queue.push(Pending {
+            id,
+            sound,
+            asked: bevy::platform::time::Instant::now(),
+        });
         id
     }
 
     /// Play a sound at a point of the world on `channel` (a blow, a footstep).
-    pub fn play_at(&mut self, path: &str, volume: f32, pitch: f32, channel: Channel, point: Vec3) -> u64 {
-        self.play_sound(Sound::new(path).volume(volume).pitch(pitch).on(channel).at(point))
+    pub fn play_at(
+        &mut self,
+        path: &str,
+        volume: f32,
+        pitch: f32,
+        channel: Channel,
+        point: Vec3,
+    ) -> u64 {
+        self.play_sound(
+            Sound::new(path)
+                .volume(volume)
+                .pitch(pitch)
+                .on(channel)
+                .at(point),
+        )
     }
 
     /// Start a music track (what `audio::play_music` does), from Rust. The same track again does
@@ -846,7 +913,14 @@ impl GoboAudio {
             pitch: sound.pitch,
             music: false,
         });
-        self.loops.insert(id, LoopState { sound, target: 1.0, fade: 0.0 });
+        self.loops.insert(
+            id,
+            LoopState {
+                sound,
+                target: 1.0,
+                fade: 0.0,
+            },
+        );
         id
     }
 
@@ -916,7 +990,9 @@ impl GoboAudio {
     /// Preload every sound (`wav`, `ogg`) in `dir` (a folder of the assets, e.g. `assets/audio`), as
     /// paths starting with `prefix` (`"audio"`). Gives how many.
     pub fn preload_dir(&mut self, dir: &std::path::Path, prefix: &str) -> usize {
-        let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return 0;
+        };
         let mut names: Vec<String> = entries
             .flatten()
             .filter_map(|e| e.file_name().into_string().ok())
@@ -931,12 +1007,17 @@ impl GoboAudio {
 
     /// Is this sound loaded (preloaded and ready to start in the same frame as others)?
     pub fn is_loaded(&self, path: &str, assets: &Assets<AudioSample>) -> bool {
-        self.handles.get(path).is_some_and(|h| assets.contains(h.id()))
+        self.handles
+            .get(path)
+            .is_some_and(|h| assets.contains(h.id()))
     }
 
     /// How many preloaded sounds are decoded and ready.
     pub fn preloaded(&self, assets: &Assets<AudioSample>) -> usize {
-        self.handles.values().filter(|h| assets.contains(h.id())).count()
+        self.handles
+            .values()
+            .filter(|h| assets.contains(h.id()))
+            .count()
     }
 
     /// Define (or replace) a mix state.
@@ -1052,7 +1133,11 @@ impl SoundLog {
             && !v.is_empty()
             && v != "0"
         {
-            let path = if v == "1" { "exporter/out/sound.log".to_string() } else { v };
+            let path = if v == "1" {
+                "exporter/out/sound.log".to_string()
+            } else {
+                v
+            };
             log.open(std::path::Path::new(&path));
         }
         log
@@ -1061,7 +1146,9 @@ impl SoundLog {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        self.file = std::fs::File::create(path).ok().map(std::io::BufWriter::new);
+        self.file = std::fs::File::create(path)
+            .ok()
+            .map(std::io::BufWriter::new);
     }
     pub(crate) fn line(&mut self, text: String) {
         if let Some(f) = &mut self.file {
@@ -1118,7 +1205,9 @@ pub(crate) fn build(app: &mut App) {
     // the default volumes of a game: with a save file `save.rs` applies them once the saved preferences are in; without one they are just the starting volumes
     app.add_systems(
         Update,
-        crate::save::apply_default_volumes_unsaved.run_if(not(resource_exists::<crate::save::PrefsSaved>)).run_if(|a: Res<GoboAudio>| a.defaults.is_some()),
+        crate::save::apply_default_volumes_unsaved
+            .run_if(not(resource_exists::<crate::save::PrefsSaved>))
+            .run_if(|a: Res<GoboAudio>| a.defaults.is_some()),
     );
     let backend = app
         .world()
@@ -1166,7 +1255,10 @@ impl AudioApi {
         audio(ctx).stop_music(fade as f32);
     }
     /// Start a sound effect that loops on the `Sfx` bus until `stop_loop` (a fire, a hum, a machine). Gives its id, which `set_loop` and `stop_loop` take; 0 when the value is not a sound asset.
-    #[gobo(values, sig = "(sound: Asset<Audio>, volume: float, pitch: float) -> int")]
+    #[gobo(
+        values,
+        sig = "(sound: Asset<Audio>, volume: float, pitch: float) -> int"
+    )]
     pub fn play_loop(ctx: &mut HostCtx, sound: Value, volume: f64, pitch: f64) -> i64 {
         match path_of(&sound) {
             Some(p) => audio(ctx).play_loop(&p, volume as f32, pitch as f32) as i64,

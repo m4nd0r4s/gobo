@@ -307,7 +307,9 @@ fn a_progress_written_without_its_value_still_takes_one() {
     cmd(&mut app, 1);
     let bar = widget(&app, "bar");
     assert!(
-        app.world().get::<prism_scene::ui_components::UiProgress>(bar).is_some(),
+        app.world()
+            .get::<prism_scene::ui_components::UiProgress>(bar)
+            .is_some(),
         "a Progress widget has its UiProgress"
     );
 }
@@ -370,7 +372,10 @@ fn a_style_hover_and_pressed_set_the_border_colour() {
     let b = border(&mut app, Interaction::Pressed);
     assert!(b.blue > 0.99 && b.green < 0.01, "{b:?}");
     let base = border(&mut app, Interaction::None);
-    assert!(base.red < 0.01 && base.green < 0.01 && base.blue < 0.01, "{base:?}");
+    assert!(
+        base.red < 0.01 && base.green < 0.01 && base.blue < 0.01,
+        "{base:?}"
+    );
 }
 
 #[test]
@@ -421,13 +426,21 @@ fn using_a_widget_sends_what_was_used_for_the_game_to_make_a_sound() {
     app.init_resource::<Used>().add_systems(Update, log_used);
     cmd(&mut app, 1);
     let play = widget(&app, "play");
-    for i in [Interaction::Hovered, Interaction::Pressed, Interaction::Hovered] {
+    for i in [
+        Interaction::Hovered,
+        Interaction::Pressed,
+        Interaction::Hovered,
+    ] {
         *app.world_mut().get_mut::<Interaction>(play).unwrap() = i;
         app.update();
     }
     app.update();
     let used = &app.world().resource::<Used>().0;
-    assert_eq!(used, &[("start".to_string(), 0.0)], "a click says its method, once");
+    assert_eq!(
+        used,
+        &[("start".to_string(), 0.0)],
+        "a click says its method, once"
+    );
 }
 
 #[test]
@@ -442,13 +455,20 @@ fn moving_a_slider_sends_its_new_value_to_the_game() {
     cmd(&mut app, 1);
     let volume = widget(&app, "volume");
     *app.world_mut().get_mut::<Interaction>(volume).unwrap() = Interaction::Pressed;
-    app.world_mut().get_mut::<bevy::ui::RelativeCursorPosition>(volume).unwrap().normalized = Some(Vec2::new(-0.25, 0.0));
+    app.world_mut()
+        .get_mut::<bevy::ui::RelativeCursorPosition>(volume)
+        .unwrap()
+        .normalized = Some(Vec2::new(-0.25, 0.0));
     app.update();
     app.update();
     let used = &app.world().resource::<Used>().0;
     assert_eq!(used.len(), 1, "{used:?}");
     assert_eq!(used[0].0, "start");
-    assert!((used[0].1 - 0.25).abs() < 0.001, "a quarter of the way: {}", used[0].1);
+    assert!(
+        (used[0].1 - 0.25).abs() < 0.001,
+        "a quarter of the way: {}",
+        used[0].1
+    );
     // the same place again is no change, and so says nothing
     app.update();
     assert_eq!(app.world().resource::<Used>().0.len(), 1);
@@ -616,7 +636,11 @@ fn the_readable_font_replaces_ui_text_but_never_the_worlds_own_writing() {
     let page = app.world_mut().spawn(Node::default()).insert(Diegetic).id();
     let written = app
         .world_mut()
-        .spawn((Text::new("letter"), TextFont::from_font_size(18.0), ChildOf(page)))
+        .spawn((
+            Text::new("letter"),
+            TextFont::from_font_size(18.0),
+            ChildOf(page),
+        ))
         .id();
     let flagged = app
         .world_mut()
@@ -640,7 +664,11 @@ fn the_readable_font_replaces_ui_text_but_never_the_worlds_own_writing() {
         app.world().get::<TextFont>(e).unwrap().font_smoothing == bevy::text::FontSmoothing::None
     };
     assert!(swapped(&app, plain), "UI text is swapped by default");
-    assert_eq!(size(&app, plain), bevy::text::FontSize::Px(25.0), "and snapped to the pixel grid");
+    assert_eq!(
+        size(&app, plain),
+        bevy::text::FontSize::Px(25.0),
+        "and snapped to the pixel grid"
+    );
     for e in [opted_out, written, flagged] {
         assert!(!swapped(&app, e), "{e:?} must keep its own font");
         assert_eq!(size(&app, e), bevy::text::FontSize::Px(18.0));
@@ -671,7 +699,10 @@ fn a_style_font_list_is_a_fallback_chain_on_the_text() {
         .register_type_data::<Handle<Font>, ReflectDefault>();
     cmd(&mut app, 1);
     let title = widget(&app, "title");
-    let font = app.world().get::<TextFont>(title).expect("the class gives the text a TextFont");
+    let font = app
+        .world()
+        .get::<TextFont>(title)
+        .expect("the class gives the text a TextFont");
     match &font.font {
         bevy::text::FontSource::List(list) => assert_eq!(list.len(), 2, "{list:?}"),
         other => panic!("expected a fallback list, got {other:?}"),
@@ -684,10 +715,13 @@ fn a_behaviour_hears_the_clicks_of_the_widgets_it_filled_wherever_it_lives() {
     let mut app = app_in(&d);
     cmd(&mut app, 1);
     let far = app.world_mut().spawn_empty().id();
-    app.world_mut().add_behaviour(far, "hud::Far", None).unwrap();
+    app.world_mut()
+        .add_behaviour(far, "hud::Far", None)
+        .unwrap();
     app.update();
     app.update();
-    let button = find_under(app.world(), the_root(&app), "far_button").expect("the far behaviour filled the slot");
+    let button = find_under(app.world(), the_root(&app), "far_button")
+        .expect("the far behaviour filled the slot");
     let press = |app: &mut App, i: Interaction| {
         *app.world_mut().get_mut::<Interaction>(button).unwrap() = i;
         app.update();
@@ -696,8 +730,16 @@ fn a_behaviour_hears_the_clicks_of_the_widgets_it_filled_wherever_it_lives() {
     press(&mut app, Interaction::Pressed);
     press(&mut app, Interaction::Hovered);
     app.update();
-    assert_eq!(seen(&app, "far_clicks"), 1, "the behaviour that built the button heard the click");
-    assert_eq!(seen(&app, "clicks"), 0, "the controller's own button was not clicked");
+    assert_eq!(
+        seen(&app, "far_clicks"),
+        1,
+        "the behaviour that built the button heard the click"
+    );
+    assert_eq!(
+        seen(&app, "clicks"),
+        0,
+        "the controller's own button was not clicked"
+    );
 }
 
 #[test]
@@ -706,10 +748,16 @@ fn ui_click_clicks_a_button_as_the_mouse_would() {
     let mut app = app_in(&d);
     cmd(&mut app, 1);
     let far = app.world_mut().spawn_empty().id();
-    app.world_mut().add_behaviour(far, "hud::Far", None).unwrap();
+    app.world_mut()
+        .add_behaviour(far, "hud::Far", None)
+        .unwrap();
     app.update();
     app.update();
     cmd(&mut app, 6);
     app.update();
-    assert_eq!(seen(&app, "far_clicks"), 1, "the script's click reached the behaviour that built the button");
+    assert_eq!(
+        seen(&app, "far_clicks"),
+        1,
+        "the script's click reached the behaviour that built the button"
+    );
 }

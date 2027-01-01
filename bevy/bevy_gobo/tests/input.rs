@@ -579,7 +579,11 @@ fn last_pressed_sees_a_key_that_went_down_between_two_polls_even_if_just_pressed
     app.update();
     assert_eq!(last(&app), "key:KeyH", "down now, not down last frame");
     app.update();
-    assert_eq!(last(&app), "", "a key that is only held is not pressed again");
+    assert_eq!(
+        last(&app),
+        "",
+        "a key that is only held is not pressed again"
+    );
 }
 
 #[test]
@@ -711,7 +715,10 @@ fn a_pad_chord_needs_both_buttons_and_takes_the_plain_button_from_the_other_bind
     };
     hold(&mut app, GamepadButton::DPadLeft, true);
     assert!(st(&app, "turn_left").pressed, "the D-pad alone turns");
-    assert!(!st(&app, "belt2").pressed, "the D-pad alone is not the chord");
+    assert!(
+        !st(&app, "belt2").pressed,
+        "the D-pad alone is not the chord"
+    );
     hold(&mut app, GamepadButton::LeftTrigger, true);
     assert!(st(&app, "belt2").pressed, "LB + D-pad left");
     assert!(
@@ -721,7 +728,10 @@ fn a_pad_chord_needs_both_buttons_and_takes_the_plain_button_from_the_other_bind
     hold(&mut app, GamepadButton::DPadLeft, false);
     assert!(!st(&app, "belt2").pressed);
     let g = GoboInput::from_ron(PAD_MAP).expect("reads");
-    assert_eq!(g.bindings("belt2"), vec!["key:2", "padchord:LeftTrigger+DPadLeft"]);
+    assert_eq!(
+        g.bindings("belt2"),
+        vec!["key:2", "padchord:LeftTrigger+DPadLeft"]
+    );
     assert!(
         GoboInput::from_ron(
             r#"(actions: [(name: "a", kind: Button, bindings: [PadChord(hold: "Nope", button: "South")])])"#
@@ -741,13 +751,24 @@ fn a_controls_screen_sets_the_whole_list_so_the_keyboard_and_the_pad_change_apar
     let c = res_value(&app, "Cmd");
     assert!(b(&c, "kept"), "{c:?}");
     assert_eq!(i(&c, "kept_len"), 2);
-    assert_eq!(i(&c, "defaults"), 3, "the map's own list is still there to compare with");
+    assert_eq!(
+        i(&c, "defaults"),
+        3,
+        "the map's own list is still there to compare with"
+    );
     assert!(!b(&c, "bad"), "an empty list changes nothing");
     let input = app.world().resource::<GoboInput>();
-    assert_eq!(input.bindings("fire"), vec!["key:KeyH".to_string(), "pad:West".to_string()]);
+    assert_eq!(
+        input.bindings("fire"),
+        vec!["key:KeyH".to_string(), "pad:West".to_string()]
+    );
     assert_eq!(
         input.default_bindings("fire"),
-        vec!["key:Space".to_string(), "mouse:Left".to_string(), "pad:South".to_string()]
+        vec![
+            "key:Space".to_string(),
+            "mouse:Left".to_string(),
+            "pad:South".to_string()
+        ]
     );
     // the change is counted, so the save module keeps it
     assert!(input.rebound().iter().any(|(a, _)| a == "fire"));

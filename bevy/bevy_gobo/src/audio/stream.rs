@@ -42,9 +42,22 @@ impl Reading {
         let stream = MediaSourceStream::new(Box::new(source), MediaSourceStreamOptions::default());
         let mut hint = Hint::new();
         hint.with_extension("ogg");
-        let reader = symphonia::default::get_probe().probe(&hint, stream, FormatOptions::default(), MetadataOptions::default()).map_err(|e| e.to_string())?;
-        let track = reader.default_track(TrackType::Audio).ok_or("no audio track")?;
-        let params = track.codec_params.as_ref().and_then(|p| p.audio()).ok_or("no audio parameters")?;
+        let reader = symphonia::default::get_probe()
+            .probe(
+                &hint,
+                stream,
+                FormatOptions::default(),
+                MetadataOptions::default(),
+            )
+            .map_err(|e| e.to_string())?;
+        let track = reader
+            .default_track(TrackType::Audio)
+            .ok_or("no audio track")?;
+        let params = track
+            .codec_params
+            .as_ref()
+            .and_then(|p| p.audio())
+            .ok_or("no audio parameters")?;
         let rate = params.sample_rate.ok_or("unknown sample rate")?;
         let channels = params.channels.as_ref().map(|c| c.count()).unwrap_or(2);
         let frames = track.num_frames;
@@ -52,7 +65,18 @@ impl Reading {
         let decoder = symphonia::default::get_codecs()
             .make_audio_decoder(params, &AudioDecoderOptions::default().gapless(true))
             .map_err(|e| e.to_string())?;
-        Ok((Reading { reader, decoder, track: id, queue: [Vec::new(), Vec::new()], first: 0 }, rate, channels, frames))
+        Ok((
+            Reading {
+                reader,
+                decoder,
+                track: id,
+                queue: [Vec::new(), Vec::new()],
+                first: 0,
+            },
+            rate,
+            channels,
+            frames,
+        ))
     }
 
     /// Decode one more packet into the queue. False when the file is over.
@@ -124,7 +148,14 @@ impl StreamedOgg {
         };
         let frames = (total as f64 * f64::from(rate.get()) / f64::from(source_rate)).round() as u64;
         // the decoder is made when the stem is first read: a stem that is loaded and not playing holds only its bytes
-        Ok(StreamedOgg { bytes, rate, source_rate, channels: channels.clamp(1, 2), frames, state: Mutex::new(None) })
+        Ok(StreamedOgg {
+            bytes,
+            rate,
+            source_rate,
+            channels: channels.clamp(1, 2),
+            frames,
+            state: Mutex::new(None),
+        })
     }
 
     /// The seconds the file lasts.
@@ -164,13 +195,19 @@ impl SampleResource for StreamedOgg {
             return 0;
         }
         let n = (range.len() as u64).min(self.frames - start_frame) as usize;
-        let Ok(mut guard) = self.state.lock() else { return 0 };
+        let Ok(mut guard) = self.state.lock() else {
+            return 0;
+        };
         // the next frame this decoder would give is where the sampler is, or the decoder starts again
         if !matches!(guard.as_ref(), Some((_, next)) if *next == start_frame) {
-            let Ok((fresh, ..)) = Reading::open(&self.bytes) else { return 0 };
+            let Ok((fresh, ..)) = Reading::open(&self.bytes) else {
+                return 0;
+            };
             *guard = Some((fresh, 0));
         }
-        let Some((reading, next)) = guard.as_mut() else { return 0 };
+        let Some((reading, next)) = guard.as_mut() else {
+            return 0;
+        };
         let ratio = f64::from(self.source_rate) / f64::from(self.rate.get());
         // read ahead to the last frame this block needs (and, for a start that is not the beginning, drop what comes before it)
         let first_src = (start_frame as f64 * ratio).floor() as u64;
@@ -211,11 +248,17 @@ impl AssetLoader for StemLoader {
     type Settings = ();
     type Error = std::io::Error;
 
-    async fn load(&self, reader: &mut dyn Reader, _: &(), load_context: &mut LoadContext<'_>) -> Result<AudioSample, std::io::Error> {
+    async fn load(
+        &self,
+        reader: &mut dyn Reader,
+        _: &(),
+        load_context: &mut LoadContext<'_>,
+    ) -> Result<AudioSample, std::io::Error> {
         let mut bytes = Vec::new();
         reader.read_to_end(&mut bytes).await?;
         let rate = self.rate.get();
-        let ogg = StreamedOgg::open(bytes, rate).map_err(|e| std::io::Error::other(format!("{}: {e}", load_context.path())))?;
+        let ogg = StreamedOgg::open(bytes, rate)
+            .map_err(|e| std::io::Error::other(format!("{}: {e}", load_context.path())))?;
         let original = NonZeroU32::new(ogg.source_rate).unwrap_or(rate);
         Ok(AudioSample::new(ogg, original))
     }
@@ -235,7 +278,11 @@ pub(crate) fn install(app: &mut App) {
 
 fn register(_: On<bevy_seedling::context::StreamStartEvent>, mut commands: Commands) {
     commands.queue(|world: &mut World| {
-        let Some(rate) = world.get_resource::<SampleRate>().cloned() else { return };
-        world.resource::<AssetServer>().register_loader(StemLoader { rate });
+        let Some(rate) = world.get_resource::<SampleRate>().cloned() else {
+            return;
+        };
+        world
+            .resource::<AssetServer>()
+            .register_loader(StemLoader { rate });
     });
 }

@@ -82,7 +82,9 @@ fn fixture(name: &str) -> PathBuf {
 fn app_in(d: &Path) -> App {
     let mut app = App::new();
     app.add_plugins(bevy::time::TimePlugin);
-    app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(50)));
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+        50,
+    )));
     app.register_type::<Transform>();
     app.add_plugins(GoboPlugin);
     app.add_plugins(GoboInputPlugin::from_text(MAP));
@@ -95,19 +97,33 @@ fn app_in(d: &Path) -> App {
 }
 
 fn name_of(app: &App, suffix: &str) -> String {
-    app.world().resource::<GoboRuntime>().resource_names().into_iter().find(|n| n.ends_with(suffix)).expect(suffix)
+    app.world()
+        .resource::<GoboRuntime>()
+        .resource_names()
+        .into_iter()
+        .find(|n| n.ends_with(suffix))
+        .expect(suffix)
 }
 
 fn cmd(app: &mut App, op: i64) {
     let name = name_of(app, "Cmd");
-    app.world_mut().resource_mut::<GoboRuntime>().set_resource(&name, &format!("(op: {op})")).unwrap();
+    app.world_mut()
+        .resource_mut::<GoboRuntime>()
+        .set_resource(&name, &format!("(op: {op})"))
+        .unwrap();
     app.update();
     app.update();
 }
 
 fn seen(app: &App, field: &str) -> Value {
     let name = name_of(app, "Seen");
-    app.world().resource::<GoboRuntime>().resource_value(&name).unwrap().field(field).cloned().unwrap_or_else(|| panic!("{field}"))
+    app.world()
+        .resource::<GoboRuntime>()
+        .resource_value(&name)
+        .unwrap()
+        .field(field)
+        .cloned()
+        .unwrap_or_else(|| panic!("{field}"))
 }
 
 fn int(app: &App, field: &str) -> i64 {
@@ -119,19 +135,31 @@ fn int(app: &App, field: &str) -> i64 {
 
 fn node(app: &App, id: &str) -> Entity {
     let ui = app.world().resource::<GoboUi>();
-    ui.node(ui.roots()[0], id).unwrap_or_else(|| panic!("no widget {id}"))
+    ui.node(ui.roots()[0], id)
+        .unwrap_or_else(|| panic!("no widget {id}"))
 }
 
 /// A column of widgets with no layout: each gets a place on the screen, 60 px apart.
 fn lay_out(app: &mut App) {
-    for (i, id) in ["a", "b", "c", "volume", "switch", "choice"].iter().enumerate() {
+    for (i, id) in ["a", "b", "c", "volume", "switch", "choice"]
+        .iter()
+        .enumerate()
+    {
         let e = node(app, id);
-        app.world_mut().entity_mut(e).insert((Node::default(), UiRectOverride { centre: Vec2::new(100.0, 40.0 + 60.0 * i as f32), size: Vec2::new(180.0, 40.0) }));
+        app.world_mut().entity_mut(e).insert((
+            Node::default(),
+            UiRectOverride {
+                centre: Vec2::new(100.0, 40.0 + 60.0 * i as f32),
+                size: Vec2::new(180.0, 40.0),
+            },
+        ));
     }
 }
 
 fn press(app: &mut App, action: &str) {
-    app.world_mut().resource_mut::<GoboInput>().inject(action, Vec2::X);
+    app.world_mut()
+        .resource_mut::<GoboInput>()
+        .inject(action, Vec2::X);
     app.update();
     app.world_mut().resource_mut::<GoboInput>().release(action);
     app.update();
@@ -154,10 +182,16 @@ fn open(name: &str) -> App {
 fn the_focus_starts_on_the_first_widget_and_the_arrows_walk_the_column() {
     let mut app = open("walk");
     assert!(focused_is(&app, "a"), "the first widget, top to bottom");
-    assert!(app.world().get::<UiFocused>(node(&app, "a")).is_some(), "the focused widget is marked");
+    assert!(
+        app.world().get::<UiFocused>(node(&app, "a")).is_some(),
+        "the focused widget is marked"
+    );
     press(&mut app, "menu_down");
     assert!(focused_is(&app, "b"));
-    assert!(app.world().get::<UiFocused>(node(&app, "a")).is_none(), "only one is marked");
+    assert!(
+        app.world().get::<UiFocused>(node(&app, "a")).is_none(),
+        "only one is marked"
+    );
     press(&mut app, "menu_down");
     assert!(focused_is(&app, "c"));
     press(&mut app, "menu_up");
@@ -182,7 +216,10 @@ fn a_disabled_widget_is_skipped() {
     let mut app = open("skip");
     cmd(&mut app, 6);
     press(&mut app, "menu_down");
-    assert!(focused_is(&app, "c"), "b is disabled: the focus steps over it");
+    assert!(
+        focused_is(&app, "c"),
+        "b is disabled: the focus steps over it"
+    );
 }
 
 #[test]
@@ -207,7 +244,11 @@ fn left_and_right_move_a_slider_flip_a_toggle_and_step_a_choice() {
     assert!(focused_is(&app, "switch"));
     press(&mut app, "menu_right");
     press(&mut app, "menu_right");
-    assert_eq!(int(&app, "flips"), 1, "right sets it on once, again changes nothing");
+    assert_eq!(
+        int(&app, "flips"),
+        1,
+        "right sets it on once, again changes nothing"
+    );
     press(&mut app, "menu_left");
     assert_eq!(int(&app, "flips"), 2, "left sets it off");
     press(&mut app, "menu_down");
@@ -215,7 +256,11 @@ fn left_and_right_move_a_slider_flip_a_toggle_and_step_a_choice() {
     press(&mut app, "menu_right");
     press(&mut app, "menu_right");
     press(&mut app, "menu_left");
-    assert_eq!(int(&app, "choice"), 1, "two steps up, one down: the method read ui::nav_step() each time");
+    assert_eq!(
+        int(&app, "choice"),
+        1,
+        "two steps up, one down: the method read ui::nav_step() each time"
+    );
 }
 
 #[test]
@@ -226,8 +271,14 @@ fn holding_the_hold_action_confirms_a_widget_that_asks_for_a_hold() {
     app.update();
     assert!(focused_is(&app, "c"), "ui::focus picks a widget");
     press(&mut app, "menu_confirm");
-    assert_eq!(int(&app, "c"), 0, "a plain confirm does not click a hold widget");
-    app.world_mut().resource_mut::<GoboInput>().inject("menu_hold", Vec2::X);
+    assert_eq!(
+        int(&app, "c"),
+        0,
+        "a plain confirm does not click a hold widget"
+    );
+    app.world_mut()
+        .resource_mut::<GoboInput>()
+        .inject("menu_hold", Vec2::X);
     for _ in 0..4 {
         app.update();
     }
@@ -240,7 +291,9 @@ fn holding_the_hold_action_confirms_a_widget_that_asks_for_a_hold() {
         app.update();
     }
     assert_eq!(int(&app, "c"), 1, "and only once while it stays held");
-    app.world_mut().resource_mut::<GoboInput>().release("menu_hold");
+    app.world_mut()
+        .resource_mut::<GoboInput>()
+        .release("menu_hold");
     app.update();
 }
 
@@ -264,12 +317,18 @@ fn a_tween_moves_in_steps_and_calm_menus_jump() {
     let left = |app: &App| app.world().get::<Node>(a).unwrap().left;
     app.update();
     let first = left(&app);
-    assert!(matches!(first, Val::Px(v) if v > 0.0 && v < 90.0), "{first:?}");
+    assert!(
+        matches!(first, Val::Px(v) if v > 0.0 && v < 90.0),
+        "{first:?}"
+    );
     for _ in 0..10 {
         app.update();
     }
     assert_eq!(left(&app), Val::Px(90.0));
-    assert!(app.world().get::<UiTween>(a).is_none(), "an arrived tween goes away");
+    assert!(
+        app.world().get::<UiTween>(a).is_none(),
+        "an arrived tween goes away"
+    );
     cmd(&mut app, 5);
     cmd(&mut app, 4);
     assert_eq!(left(&app), Val::Px(90.0));

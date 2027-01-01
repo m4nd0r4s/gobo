@@ -348,7 +348,10 @@ fn use_as_renames() {
         .filter_map(|i| if let Item::Use(u) = i { Some(u) } else { None })
         .collect();
     let r = |u: &UseDecl| -> Vec<Option<String>> {
-        u.renames.iter().map(|r| r.as_ref().map(|i| i.name.clone())).collect()
+        u.renames
+            .iter()
+            .map(|r| r.as_ref().map(|i| i.name.clone()))
+            .collect()
     };
     assert_eq!(uses[0].names[0].name, "lib");
     assert_eq!(r(uses[0]), vec![Some("fx".to_string())]);
