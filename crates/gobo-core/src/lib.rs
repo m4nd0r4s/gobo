@@ -496,7 +496,6 @@ pub fn link_parsed(
         }
     }
     let modules: std::collections::HashSet<&str> = files.iter().map(|f| f.module).collect();
-    diagnostics.extend(hostgate::duplicate_types(interface));
     let homes = hostgate::type_homes(interface);
     for (f, base) in files.iter().zip(&bases) {
         let mut gate = stdgate::check(f.parsed, &modules);
@@ -556,6 +555,8 @@ pub fn check_project(
         let ip = gobo_syntax::parse_interface(i);
         if parse_errors(&ip) {
             early = ip.diagnostics.clone();
+        } else {
+            early = hostgate::duplicate_types(&ip.module.items);
         }
         iface_items = ip.module.items;
     }

@@ -274,7 +274,8 @@ fn module_attr(attrs: &[gobo_syntax::ast::Attr]) -> Option<&str> {
 
 /// The types two host modules both declare. The types of the host share one namespace, so a game
 /// cannot have both; without this the checker would report it at a line of a script that has nothing to
-/// do with it. The fault is in no script: the span is the start of the first one.
+/// do with it. (An editor that puts several interface files together does not ask: a package's own file
+/// may describe more than the game has.) The fault is in no script: the span is the start of the first one.
 pub fn duplicate_types(interface: &[gobo_syntax::ast::Item]) -> Vec<Diagnostic> {
     use gobo_syntax::ast::Item;
     let mut seen: HashMap<&str, Option<&str>> = HashMap::new();
@@ -290,6 +291,10 @@ pub fn duplicate_types(interface: &[gobo_syntax::ast::Item]) -> Vec<Diagnostic> 
         let Some(first) = seen.insert(name, module) else {
             continue;
         };
+        // the same module twice is two copies of one interface, not two types
+        if first == module {
+            continue;
+        }
         let say = |m: Option<&str>| m.map_or("the game".to_string(), |m| format!("`{m}`"));
         out.push(
             Diagnostic::error(
