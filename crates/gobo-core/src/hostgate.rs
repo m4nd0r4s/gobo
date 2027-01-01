@@ -261,22 +261,62 @@ const BUILTIN_HOMES: [(&str, &str); 13] = [
     ("Entity", "ecs"),
 ];
 
+/// The module of a type of the host interface: its `@module("name")`.
+fn module_attr(attrs: &[gobo_syntax::ast::Attr]) -> Option<&str> {
+    attrs
+        .iter()
+        .find(|a| a.name.name == "module")
+        .and_then(|a| match a.args.first().map(|e| &e.kind) {
+            Some(gobo_syntax::ast::ExprKind::Str(s)) if !s.is_empty() => Some(s.as_str()),
+            _ => None,
+        })
+}
+
+/// The types two host modules both declare. The types of the host share one namespace, so a game
+/// cannot have both; without this the checker would report it at a line of a script that has nothing to
+/// do with it. The fault is in no script: the span is the start of the first one.
+pub fn duplicate_types(interface: &[gobo_syntax::ast::Item]) -> Vec<Diagnostic> {
+    use gobo_syntax::ast::Item;
+    let mut seen: HashMap<&str, Option<&str>> = HashMap::new();
+    let mut out = Vec::new();
+    for it in interface {
+        let (name, attrs) = match it {
+            Item::Struct(s) => (&s.name.name, &s.attrs),
+            Item::Ecs(d) => (&d.decl.name.name, &d.decl.attrs),
+            Item::Enum(e) => (&e.name.name, &e.attrs),
+            _ => continue,
+        };
+        let module = module_attr(attrs);
+        let Some(first) = seen.insert(name, module) else {
+            continue;
+        };
+        let say = |m: Option<&str>| m.map_or("the game".to_string(), |m| format!("`{m}`"));
+        out.push(
+            Diagnostic::error(
+                "E0120",
+                format!(
+                    "the host declares the type `{name}` twice: in {} and in {}",
+                    say(first),
+                    say(module)
+                ),
+                Span::new(0, 0),
+            )
+            .with_help(
+                "two packages use the same type name: give one of them another name, or remove one",
+            ),
+        );
+    }
+    out
+}
+
 /// The type homes of the language and of the host interface (`@module("name")` on a type).
 pub fn type_homes(interface: &[gobo_syntax::ast::Item]) -> TypeHomes {
-    use gobo_syntax::ast::{ExprKind, Item};
+    use gobo_syntax::ast::Item;
     let mut out: TypeHomes = BUILTIN_HOMES
         .iter()
         .map(|(t, m)| (t.to_string(), m.to_string()))
         .collect();
-    let module_of = |attrs: &[gobo_syntax::ast::Attr]| -> Option<String> {
-        attrs
-            .iter()
-            .find(|a| a.name.name == "module")
-            .and_then(|a| match a.args.first().map(|e| &e.kind) {
-                Some(ExprKind::Str(s)) if !s.is_empty() => Some(s.clone()),
-                _ => None,
-            })
-    };
+    let module_of = |attrs: &[gobo_syntax::ast::Attr]| module_attr(attrs).map(str::to_string);
     for it in interface {
         match it {
             Item::Struct(s) => {

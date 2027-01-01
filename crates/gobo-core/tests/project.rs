@@ -366,3 +366,23 @@ fn a_default_can_be_the_literal_of_a_struct_in_a_later_file() {
     ];
     assert_eq!(run_int(&files, "a::sum"), 8);
 }
+
+#[test]
+fn two_host_modules_with_a_type_of_the_same_name_are_both_named() {
+    let host = "@module(\"motion\") enum Layer { Full, UpperBody }\n@module(\"rapier\") enum Layer { Default, Solid }\n";
+    let sources = [gobo_core::project::ProjectSource {
+        module: "m".into(),
+        path: "m.gobo".into(),
+        text: "fn main() -> int { 1 }".into(),
+    }];
+    let e = match gobo_core::check_project(&sources, Some(host), &[], false, None) {
+        Ok(_) => panic!("two `Layer`s"),
+        Err(e) => e,
+    };
+    assert_eq!(e.diagnostics.len(), 1, "{}", e.render());
+    let text = e.render();
+    assert!(
+        text.contains("`Layer` twice") && text.contains("`motion`") && text.contains("`rapier`"),
+        "{text}"
+    );
+}
