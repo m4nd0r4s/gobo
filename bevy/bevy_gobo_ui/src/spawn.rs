@@ -490,6 +490,10 @@ fn watch(world: &mut World, ui: &mut GoboUi) {
         .map(|(i, _)| i)
         .collect();
     for i in stale {
+        // the part a fill put into a document that was just reloaded went away with the old widgets
+        if world.get_entity(ui.docs[i].root).is_err() {
+            continue;
+        }
         reload(world, ui, i);
     }
 }

@@ -533,18 +533,20 @@ pub fn paint_border_states(
     mut q: Query<(
         &Interaction,
         Has<UiDisabled>,
+        Has<crate::focus::UiFocused>,
         &UiStates,
         &UiBaseBorder,
         &mut BorderColor,
     )>,
 ) {
-    for (i, disabled, st, base, mut border) in &mut q {
+    for (i, disabled, focused, st, base, mut border) in &mut q {
         let want = if disabled {
             st.disabled_border
         } else {
             match i {
                 Interaction::Pressed => st.pressed_border.or(st.hover_border),
                 Interaction::Hovered => st.hover_border,
+                Interaction::None if focused => st.hover_border,
                 Interaction::None => None,
             }
         }
