@@ -1919,10 +1919,10 @@ impl GoboRuntime {
     /// Resume the coroutine tasks that are due, after the `on update` hooks: creation order,
     /// one pass per frame (the current version first, then versions with tasks finishing).
     fn run_task_pass(&mut self, world: &mut World, dt: f64) {
+        let _span = bevy::log::info_span!("gobo_tasks").entered();
         let GoboRuntime {
             loaded,
             retired,
-        let _span = bevy::log::info_span!("gobo_tasks").entered();
             arenas,
             problems,
             type_names,
@@ -2528,11 +2528,11 @@ impl GoboRuntime {
         let (Some(func), Some(arena)) = (sel(&bt.hooks), arenas.get_mut(&bt.name)) else {
             return 0;
         };
+        // a span per behaviour type: with a `trace` build of Bevy the trace says which scripts cost the frame
+        let _span = bevy::log::info_span!("gobo_hook", behaviour = %bt.name).entered();
         exec_all(rt, q, world, bt, arena, func, extra, problems, src, "hook")
     }
 
-        // a span per behaviour type: with a `trace` build of Bevy the trace says which scripts cost the frame
-        let _span = bevy::log::info_span!("gobo_hook", behaviour = %bt.name).entered();
     fn frame_dt(&self, world: &World) -> f64 {
         self.dt_override
             .or_else(|| world.get_resource::<Time>().map(|t| t.delta_secs_f64()))
@@ -2561,10 +2561,10 @@ impl GoboRuntime {
             q.dt = dt;
             let args = [dt.to_bits()];
             let args: &[u64] = if s.dt { &args } else { &[] };
+            let _span = bevy::log::info_span!("gobo_system", system = %s.name).entered();
             let mut ctx = HostCtx {
                 world: world as *mut World,
                 q: &mut **q as *mut QState,
-            let _span = bevy::log::info_span!("gobo_system", system = %s.name).entered();
             };
             // SAFETY: the context points at the live world and the runtime's state
             let r = unsafe {
@@ -2718,10 +2718,10 @@ impl GoboRuntime {
     /// `on change(c: C, of: field)`: run the handler of every instance whose watched component
     /// changed since the hook last ran.
     fn run_changes(&mut self, world: &mut World) {
+        let _span = bevy::log::info_span!("gobo_changes").entered();
         let n = self.loaded.as_ref().map_or(0, |l| l.btypes.len());
         for bi in 0..n {
             let nch = self.loaded.as_ref().unwrap().btypes[bi].hooks.changes.len();
-        let _span = bevy::log::info_span!("gobo_changes").entered();
             for c in 0..nch {
                 let (func, cid, of_off, codec, last_run, name) = {
                     let bt = &self.loaded.as_ref().unwrap().btypes[bi];
@@ -2796,10 +2796,10 @@ impl GoboRuntime {
     /// their event, every running instance with a handler gets each message. Handlers may send
     /// more; delivery repeats a few rounds.
     fn deliver(&mut self, world: &mut World) {
+        let _span = bevy::log::info_span!("gobo_deliver").entered();
         for _round in 0..8 {
             let Some(ld) = self.loaded.as_mut() else {
                 return;
-        let _span = bevy::log::info_span!("gobo_deliver").entered();
             };
             let mut events = std::mem::take(&mut ld.q.events);
             let msgs = std::mem::take(&mut ld.q.messages);
