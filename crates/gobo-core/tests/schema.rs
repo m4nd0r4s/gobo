@@ -312,3 +312,23 @@ fn f() -> int {
     unsafe { vm.call(std::ptr::null_mut(), id, &[], &mut ret).unwrap() };
     assert_eq!(ret[0], 11);
 }
+
+#[test]
+fn a_string_with_a_control_character_round_trips() {
+    let t = type_table(
+        "w",
+        "use editor::@data\n@data struct W { export c: string = \"\" }",
+        &[],
+    )
+    .unwrap();
+    let v = t.read_instance("W", "(c: \"a\u{0}b\u{1f}\")").unwrap();
+    let text = t.write_instance("W", &v).unwrap();
+    assert!(text.contains("a\\u{0}b\\u{1f}"), "{text}");
+    assert_eq!(t.read_instance("W", &text).unwrap(), v);
+    for bad in ["\\u{", "\\u{zz}", "\\u{d800}", "\\u{41", "\\u{}", "\\u"] {
+        assert!(
+            t.read_instance("W", &format!("(c: \"{bad}\")")).is_err(),
+            "{bad}"
+        );
+    }
+}

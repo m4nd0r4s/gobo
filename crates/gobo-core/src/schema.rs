@@ -1573,6 +1573,21 @@ fn ron_tokens(s: &str) -> Result<Vec<Tok>, String> {
                                 Some('r') => s.push('\r'),
                                 Some('"') => s.push('"'),
                                 Some('\\') => s.push('\\'),
+                                // `\u{1f}`: how a control character is written
+                                Some('u') if b.get(i + 2) == Some(&'{') => {
+                                    let hex: String =
+                                        b[i + 3..].iter().take_while(|c| **c != '}').collect();
+                                    let c = u32::from_str_radix(&hex, 16)
+                                        .ok()
+                                        .and_then(char::from_u32)
+                                        .filter(|_| {
+                                            b.get(i + 3 + hex.chars().count()) == Some(&'}')
+                                        })
+                                        .ok_or("a bad `\\u{..}` in a string")?;
+                                    s.push(c);
+                                    i += hex.chars().count() + 4;
+                                    continue;
+                                }
                                 _ => return Err("unknown escape in a string".into()),
                             }
                             i += 2;
