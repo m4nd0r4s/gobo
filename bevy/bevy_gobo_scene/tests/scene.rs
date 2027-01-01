@@ -36,6 +36,8 @@ fn run() {
     if op == 13 { asset::bind(asset::data_file("data/camp.data.ron")) }
     if op == 14 { c.b = asset::path(res<Camp>().first) == "levels/b.scene.ron" and asset::path(asset::prefab("prefabs/spinner.prefab.ron")) == "prefabs/spinner.prefab.ron" }
     if op == 11 { scene::change("levels/missing.scene.ron") }
+    if op == 15 { scene::change("levels/b.scene.ron"); c.b = scene::changing() }
+    if op == 16 { c.b = scene::changing() }
 }
 "#;
 
@@ -268,6 +270,24 @@ fn instantiate_places_a_prefab_and_applies_overrides_and_attaches_its_behaviour(
 }
 
 #[test]
+fn an_instance_belongs_to_the_current_scene_and_goes_with_it() {
+    let d = fixture("inst_owned");
+    let mut app = app_in(&d);
+    run_op(&mut app, 1);
+    run_op(&mut app, 4);
+    app.update();
+    let e = find(&mut app, "instance");
+    run_op(&mut app, 2);
+    assert!(app.world().get_entity(e).is_err(), "a unit summoned in level a is gone with it");
+    // one spawned in level b stays while b is the scene
+    run_op(&mut app, 4);
+    app.update();
+    let f = find(&mut app, "instance");
+    app.update();
+    assert!(app.world().get_entity(f).is_ok());
+}
+
+#[test]
 fn bind_fills_the_resource_a_data_asset_names_and_reloads_when_the_file_changes() {
     let d = fixture("bind");
     let mut app = app_in(&d);
@@ -444,4 +464,18 @@ fn a_reference_inside_a_prefab_is_the_part_of_that_instance() {
         assert_eq!(target(&mut app, one), Value::Int(head.to_bits() as i64));
         assert_eq!(target(&mut app, &format!("{one}.head")), Value::Int(root.to_bits() as i64));
     }
+}
+
+#[test]
+fn changing_is_true_from_the_change_until_it_is_done() {
+    let d = fixture("changing");
+    let mut app = app_in(&d);
+    run_op(&mut app, 1);
+    run_op(&mut app, 16);
+    assert!(!cmd_b(&app), "nothing pending once a scene is up");
+    run_op(&mut app, 15);
+    assert!(cmd_b(&app), "the frame of scene::change, the old scene is leaving");
+    run_op(&mut app, 16);
+    assert!(!cmd_b(&app), "the change was carried out at the end of that frame");
+    assert_eq!(app.world().resource::<GoboScenes>().current(), Some("levels/b.scene.ron"));
 }

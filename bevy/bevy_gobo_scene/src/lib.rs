@@ -124,6 +124,12 @@ pub type SpawnHook = fn(&mut World, &Scene, Entity);
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SceneMember(pub Entity);
 
+/// A prefab spawned by `scene::instantiate` while the scene under the root `.0` was the current one:
+/// it belongs to that scene, and `scene::change` takes it away with it (a unit summoned during a level
+/// does not outlive the level).
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SpawnedIn(pub Entity);
+
 /// "A scene was loaded": sent for `scene::change`, `scene::load` and `scene::fade_to`.
 #[derive(Message, GoboData, Default, Clone)]
 #[gobo(name = "SceneLoaded", module = "scene")]
@@ -199,6 +205,13 @@ impl GoboScenes {
     /// Ask for a change of scene (carried out at the end of the next script stage).
     pub fn change(&mut self, path: &str) {
         self.requests.push(Request::Change(path.to_string()));
+    }
+    /// Is a change of the current scene asked for and not done yet (a `change`, or a fade still going out)?
+    pub fn changing(&self) -> bool {
+        self.requests
+            .iter()
+            .any(|r| matches!(r, Request::Change(_) | Request::Fade(..)))
+            || self.fade.as_ref().is_some_and(|f| matches!(f.phase, Phase::Out))
     }
     /// Ask to bind a data asset to the resource its `type:` names.
     pub fn bind(&mut self, path: &str) {
@@ -288,7 +301,20 @@ fn unload(world: &mut World, root: Entity) {
         .filter(|(_, m)| m.0 == root)
         .map(|(e, _)| e)
         .collect();
-    for e in members {
+    // the prefabs instantiated while it was current, with their parts
+    let spawned: Vec<Entity> = world
+        .query::<(Entity, &SpawnedIn)>()
+        .iter(world)
+        .filter(|(_, s)| s.0 == root)
+        .map(|(e, _)| e)
+        .collect();
+    let parts: Vec<Entity> = world
+        .query::<(Entity, &SceneMember)>()
+        .iter(world)
+        .filter(|(_, m)| spawned.contains(&m.0))
+        .map(|(e, _)| e)
+        .collect();
+    for e in members.into_iter().chain(parts).chain(spawned) {
         if let Ok(em) = world.get_entity_mut(e) {
             em.despawn();
         }
@@ -397,6 +423,9 @@ fn instantiate(
     world.entity_mut(e).remove::<ChildOf>();
     for &m in ids.values() {
         world.entity_mut(m).insert(SceneMember(e));
+    }
+    if let Some((_, current)) = &sc.current {
+        world.entity_mut(e).insert(SpawnedIn(*current));
     }
     world.entity_mut(holder).despawn();
     sc.instances += 1;
@@ -808,12 +837,16 @@ impl SceneApi {
     pub fn current(ctx: &mut HostCtx) -> String {
         scenes(ctx).current().unwrap_or_default().to_string()
     }
+    /// Is a `change` or a `fade_to` on its way? The current scene is leaving: it is still there (its behaviours still run) until the change is carried out at the end of the frame, or until a fade is black. A behaviour of the old scene that would act on the new state (end a level, count a kill) holds while this is true.
+    pub fn changing(ctx: &mut HostCtx) -> bool {
+        scenes(ctx).changing()
+    }
     /// Is this the first frame after a scene was loaded?
     pub fn just_loaded(ctx: &mut HostCtx) -> bool {
         let sc = scenes(ctx);
         sc.loaded_for == Some(sc.tick)
     }
-    /// Spawn a prefab (a `.prefab.ron`, one root entity) at a position, now, and give back its root entity. Its behaviours attach at the end of the frame. A prefab that cannot be read faults the calling system.
+    /// Spawn a prefab (a `.prefab.ron`, one root entity) at a position, now, and give back its root entity. Its behaviours attach at the end of the frame. It belongs to the current scene: `scene::change` takes it away. A prefab that cannot be read faults the calling system.
     #[gobo(values, sig = "(prefab: Asset<Prefab>, at: Vec3) -> Entity")]
     pub fn instantiate(ctx: &mut HostCtx, prefab: GValue, at: GValue) -> Result<GValue, String> {
         spawn(ctx, prefab, at, &[])
