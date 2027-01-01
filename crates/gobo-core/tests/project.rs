@@ -85,6 +85,35 @@ fn main() -> int {
 }
 
 #[test]
+fn use_as_renames_a_module_or_an_item() {
+    // two packages that both ship `lib.gobo`
+    let sprites = "fn frames() -> int { 8 }";
+    let fx = "fn frames() -> int { 30 }\nfn shake() -> int { 2 }";
+    let m = r#"
+use sprites::lib as sp
+use effects::lib as fx
+use effects::lib::{shake as jolt}
+use util::double as twice
+fn main() -> int { sp::frames() + fx::frames() + jolt() + twice(1) }
+"#;
+    assert_eq!(
+        run_int(
+            &[
+                ("sprites::lib", sprites),
+                ("effects::lib", fx),
+                ("util", UTIL),
+                ("m", m)
+            ],
+            "m::main"
+        ),
+        8 + 30 + 2 + 2
+    );
+    // the original name is not imported by an `as`
+    let bad = "use util::double as twice\nfn main() -> int { double(1) }";
+    assert!(errors(&[("util", UTIL), ("m", bad)]).contains("double"));
+}
+
+#[test]
 fn the_same_name_in_two_modules_is_two_items() {
     let a = "struct Config { n: int }\nfn make() -> Config { Config { n: 1 } }\nfn get() -> int { make().n }";
     let b = "struct Config { n: int, m: int }\nfn make() -> Config { Config { n: 20, m: 3 } }\nfn get() -> int { let c = make()\n c.n + c.m }";

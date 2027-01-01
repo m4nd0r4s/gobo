@@ -334,3 +334,26 @@ mod l1_tree {
         assert!(d.iter().any(|d| d.code == "E0015"), "{:?}", d.len());
     }
 }
+
+#[test]
+fn use_as_renames() {
+    let src = "use pkg::x::lib as fx\nuse a::{b as c, d}\nuse e::f\n";
+    let p = parse_module(src);
+    assert!(p.diagnostics.is_empty(), "{:?}", p.diagnostics);
+    assert_eq!(p.tree.text_from_tokens(), src);
+    let uses: Vec<&UseDecl> = p
+        .module
+        .items
+        .iter()
+        .filter_map(|i| if let Item::Use(u) = i { Some(u) } else { None })
+        .collect();
+    let r = |u: &UseDecl| -> Vec<Option<String>> {
+        u.renames.iter().map(|r| r.as_ref().map(|i| i.name.clone())).collect()
+    };
+    assert_eq!(uses[0].names[0].name, "lib");
+    assert_eq!(r(uses[0]), vec![Some("fx".to_string())]);
+    assert_eq!(r(uses[1]), vec![Some("c".to_string()), None]);
+    assert_eq!(r(uses[2]), vec![None]);
+    // a name must follow `as`
+    assert!(!parse_module("use a::b as\n").diagnostics.is_empty());
+}

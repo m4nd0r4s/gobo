@@ -53,6 +53,7 @@ fn again() -> Bullet { bullets::make(bullets::Kind::Slow) }   // a qualified pat
 | `use bullets::{Bullet, Kind}` | several |
 | `use bullets::*` | every item of `bullets` (an explicit import or a local item wins over a glob) |
 | `use enemies::formation` | the module, so `formation::f` works |
+| `use sprites::lib as sp`, `use util::{double as twice}` | the same, under another name (two packages that both ship `lib.gobo`); the original name is not imported |
 | `bullets::Bullet`, `enemies::formation::Formation::new` | no import: the path says where |
 
 Items are structs, enums, traits, functions, components, resources, events, behaviours and systems. `use asset

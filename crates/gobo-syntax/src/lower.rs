@@ -221,8 +221,26 @@ pub fn lower(tree: &SyntaxTree, diags: &mut Vec<Diagnostic>, interface: bool) ->
                 let mut in_braces = false;
                 let mut glob = false;
                 let mut at = false;
+                let mut renames: Vec<Option<Ident>> = Vec::new();
+                let mut after_as = false;
                 for t in &toks {
+                    if after_as {
+                        if t.kind() == K::Ident {
+                            let id = Ident {
+                                name: t.text().to_string(),
+                                span: t.span(),
+                            };
+                            let n = if in_braces { names.len() } else { 1 };
+                            renames.resize(n.max(1), None);
+                            if let Some(r) = renames.last_mut() {
+                                *r = Some(id);
+                            }
+                        }
+                        after_as = false;
+                        continue;
+                    }
                     match t.kind() {
+                        K::AsKw => after_as = true,
                         K::LBrace => in_braces = true,
                         K::Star => glob = true,
                         K::At => at = true,
@@ -260,9 +278,12 @@ pub fn lower(tree: &SyntaxTree, diags: &mut Vec<Diagnostic>, interface: bool) ->
                 {
                     names.push(last);
                 }
+                // an `as` outside braces renames the one imported name
+                renames.resize(names.len(), None);
                 items.push(Item::Use(UseDecl {
                     path,
                     names,
+                    renames,
                     glob,
                     span: trimmed(n),
                 }));

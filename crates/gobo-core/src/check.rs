@@ -672,9 +672,10 @@ impl Checker<'_> {
                         .map(|p| p.name.as_str())
                         .collect::<Vec<_>>()
                         .join("::");
-                    for n in &u.names {
+                    for (i, n) in u.names.iter().enumerate() {
+                        let local = u.renames.get(i).and_then(Option::as_ref).unwrap_or(n);
                         self.imports
-                            .insert(n.name.clone(), format!("{prefix}::{}", n.name));
+                            .insert(local.name.clone(), format!("{prefix}::{}", n.name));
                     }
                 }
                 _ => {}

@@ -363,10 +363,11 @@ impl Linker<'_> {
             }
             if !self.is_module(&joined) {
                 // `use enemies::formation`: a module alias (the path is the parent module)
-                for n in &u.names {
+                for (i, n) in u.names.iter().enumerate() {
                     let full = qualify(&joined, &n.name);
                     if self.is_module(&full) {
-                        sc.aliases.insert(n.name.clone(), full);
+                        let local = local_name(u, i);
+                        sc.aliases.insert(local.name.clone(), full);
                         consumed.insert(ix);
                     }
                 }
@@ -374,14 +375,16 @@ impl Linker<'_> {
                 continue;
             }
             consumed.insert(ix);
-            for n in &u.names {
-                let declared = self.modules[&joined].contains(&n.name);
-                let full = qualify(&joined, &n.name);
+            for (i, orig) in u.names.iter().enumerate() {
+                let local = local_name(u, i);
+                let declared = self.modules[&joined].contains(&orig.name);
+                let full = qualify(&joined, &orig.name);
                 if !declared {
                     if self.is_module(&full) {
-                        sc.aliases.insert(n.name.clone(), full);
+                        sc.aliases.insert(local.name.clone(), full);
                         continue;
                     }
+                    let n = orig;
                     let mut d = Diagnostic::error(
                         "E0251",
                         format!("module `{joined}` has no item `{}`", n.name),
@@ -397,7 +400,8 @@ impl Linker<'_> {
                     self.diags.push(d);
                     continue;
                 }
-                let target = self.target(&joined, &n.name);
+                let target = self.target(&joined, &orig.name);
+                let n = local;
                 if sc.own.contains(&n.name) {
                     let own_span = m
                         .items
@@ -648,6 +652,9 @@ impl Walk<'_, '_> {
                     self.id(p);
                 }
                 for n in &mut u.names {
+                    self.id(n);
+                }
+                for n in u.renames.iter_mut().flatten() {
                     self.id(n);
                 }
             }
@@ -1113,4 +1120,12 @@ pub fn attach_hints(diags: &mut [Diagnostic], hints: &[Hint]) {
             });
         }
     }
+}
+
+/// The name the `i`th import of a `use` is known by in the file: its `as` name, else its own.
+fn local_name(u: &gobo_syntax::ast::UseDecl, i: usize) -> &Ident {
+    u.renames
+        .get(i)
+        .and_then(Option::as_ref)
+        .unwrap_or(&u.names[i])
 }

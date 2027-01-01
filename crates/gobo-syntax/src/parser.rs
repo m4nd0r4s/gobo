@@ -827,7 +827,7 @@ impl<'a> Parser<'a> {
         self.expect(K::RBrace, close);
     }
 
-    /// `use a::b`, `use a::b::{c, d}`, `use a::b::*`
+    /// `use a::b`, `use a::b::{c, d}`, `use a::b::*`, `use a::b as c`, `use a::{b as c}`
     fn use_inner(&mut self) {
         self.bump();
         // `use asset "materials/crystal.mat.ron" as crystal`: the schema of a project asset as types
@@ -867,6 +867,9 @@ impl<'a> Parser<'a> {
                     let before = self.pos;
                     self.attr_name_in_use();
                     self.expect_name_or_attr_kw();
+                    if self.eat(K::AsKw) {
+                        self.expect(K::Ident, "a local name after `as`");
+                    }
                     if !self.eat(K::Comma) || self.pos == before {
                         break;
                     }
@@ -876,6 +879,10 @@ impl<'a> Parser<'a> {
             }
             self.attr_name_in_use();
             self.expect_name_or_attr_kw();
+        }
+        // `use pkg::effects::lib as fx`
+        if self.eat(K::AsKw) {
+            self.expect(K::Ident, "a local name after `as`");
         }
     }
 

@@ -148,6 +148,9 @@ pub struct UseDecl {
     pub path: Vec<Ident>,
     /// The imported names; empty for `use a::b` (the last segment is then the imported name).
     pub names: Vec<Ident>,
+    /// `use a::b as c`, `use a::{b as c, d}`: the local name of each of `names` (same length;
+    /// `None` keeps the name).
+    pub renames: Vec<Option<Ident>>,
     /// `use a::b::*`: every item of the module `a::b` (then `path` is the whole module path).
     pub glob: bool,
     pub span: Span,

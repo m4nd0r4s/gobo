@@ -170,3 +170,11 @@ fn a_string_with_interpolation_is_spaced_inside_the_braces_only() {
     assert!(out.contains("\"x {a + 1} y {a}\""), "{out}");
     assert_eq!(fmt(&out), out);
 }
+
+#[test]
+fn use_as_keeps_its_spaces() {
+    assert_eq!(
+        fmt("use pkg::x::lib   as fx\nuse a::{b as c,d}\n"),
+        "use pkg::x::lib as fx\nuse a::{b as c, d}\n"
+    );
+}

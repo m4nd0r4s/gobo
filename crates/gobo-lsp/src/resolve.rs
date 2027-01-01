@@ -1128,17 +1128,26 @@ impl Resolver<'_> {
                 // `use game::{a, b}`: the imported names refer to the host's functions
                 let module: Vec<&str> = u.path.iter().map(|p| p.name.as_str()).collect();
                 let module = module.join("::");
-                for n in &u.names {
+                for (i, n) in u.names.iter().enumerate() {
+                    // `use game::play as p`: the file knows it as `p`
+                    let rename = u.renames.get(i).and_then(Option::as_ref);
                     let q = format!("{module}::{}", n.name);
                     if let Some(&id) = self.host_qualified.get(&q) {
                         self.add_ref(n.span, id, false);
-                        self.imports.insert(n.name.clone(), id);
+                        if let Some(r) = rename {
+                            self.add_ref(r.span, id, false);
+                        }
+                        self.imports
+                            .insert(rename.unwrap_or(n).name.clone(), id);
                     } else if self.modules.contains(&module)
                         && let Some(&id) = self.globals.get(&n.name)
                         && matches!(self.defs[id].origin, Origin::Project(_))
                     {
                         // `use bullets::Bullet`: the name goes to the item in the other file
                         self.add_ref(n.span, id, false);
+                        if let Some(r) = rename {
+                            self.add_ref(r.span, id, false);
+                        }
                     }
                 }
             }
