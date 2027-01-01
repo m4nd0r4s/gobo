@@ -27,6 +27,20 @@ mod save;
 mod scripts;
 mod state;
 pub mod text;
+
+/// Mount the pack a web build embeds (`GOBO_PACK` at build time; see `build.rs` and
+/// `gobo_core::vfs`), once. Empty on a desktop build: the files come from the disk.
+pub fn mount_embedded_pack() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        static PACK: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/gobo.pack"));
+        match gobo_core::vfs::mount_pack(PACK) {
+            Ok(0) => {}
+            Ok(n) => info!("mounted the embedded pack: {n} files"),
+            Err(e) => error!("the embedded pack: {e}"),
+        }
+    });
+}
 pub mod testing;
 
 pub use audio::{
@@ -85,6 +99,7 @@ pub struct GoboPlugin;
 
 impl Plugin for GoboPlugin {
     fn build(&self, app: &mut App) {
+        mount_embedded_pack();
         let mut rt = GoboRuntime::new();
         rt.register_codec(Arc::new(TransformCodec::new(app.world_mut())));
         app.insert_resource(rt);

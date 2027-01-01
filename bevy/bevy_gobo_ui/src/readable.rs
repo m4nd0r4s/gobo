@@ -707,7 +707,7 @@ fn load_font(
     mut r: ResMut<Readable>,
 ) {
     let (Some(file), Some(mut fonts)) = (file, fonts) else { return };
-    match std::fs::read(&file.0) {
+    match gobo_core::vfs::read(&file.0) {
         Ok(bytes) => r.font = Some(fonts.add(Font::from_bytes(bytes))),
         Err(e) => warn!("ui: the readable font {}: {e}", file.0.display()),
     }

@@ -1171,7 +1171,7 @@ pub struct LiveAction {
 struct InputFile {
     path: PathBuf,
     stamp: Option<std::time::SystemTime>,
-    checked: std::time::Instant,
+    checked: bevy::platform::time::Instant,
 }
 
 fn stamp_of(p: &std::path::Path) -> Option<std::time::SystemTime> {
@@ -1188,13 +1188,13 @@ fn reload_map(
     if file.checked.elapsed() < std::time::Duration::from_millis(250) {
         return;
     }
-    file.checked = std::time::Instant::now();
+    file.checked = bevy::platform::time::Instant::now();
     let now = stamp_of(&file.path);
     if now == file.stamp {
         return;
     }
     file.stamp = now;
-    let text = match std::fs::read_to_string(&file.path) {
+    let text = match gobo_core::vfs::read_to_string(&file.path) {
         Ok(t) => t,
         Err(e) => {
             warn!("cannot read the action map {}: {e}", file.path.display());
@@ -1258,7 +1258,7 @@ fn install(app: &mut App, text: &str, from: &str, file: Option<&std::path::Path>
         app.insert_resource(InputFile {
             path: path.to_path_buf(),
             stamp: stamp_of(path),
-            checked: std::time::Instant::now(),
+            checked: bevy::platform::time::Instant::now(),
         });
         app.add_systems(PreUpdate, reload_map.before(InputActionSet));
     }
@@ -1266,7 +1266,8 @@ fn install(app: &mut App, text: &str, from: &str, file: Option<&std::path::Path>
 
 impl Plugin for GoboInputPlugin {
     fn build(&self, app: &mut App) {
-        match std::fs::read_to_string(&self.path) {
+        crate::mount_embedded_pack();
+        match gobo_core::vfs::read_to_string(&self.path) {
             Ok(t) => install(app, &t, &self.path.display().to_string(), Some(&self.path)),
             Err(e) => error!("cannot read the action map {}: {e}", self.path.display()),
         }

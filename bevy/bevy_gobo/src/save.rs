@@ -98,7 +98,7 @@ impl GoboSave {
         let Some(path) = self.path.clone() else {
             return;
         };
-        let text = match std::fs::read_to_string(&path) {
+        let text = match gobo_core::vfs::read_to_string(&path) {
             Ok(t) => t,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
             Err(e) => {
@@ -254,6 +254,14 @@ impl GoboSave {
                 return;
             }
         };
+        // a web build keeps the save in the mounted pack (in memory, for the page's life)
+        if gobo_core::vfs::is_mounted() {
+            if let Err(e) = gobo_core::vfs::write(&path, text.as_bytes()) {
+                warn!("save: cannot write {}: {e}", path.display());
+            }
+            self.writes += 1;
+            return;
+        }
         if let Some(dir) = path.parent()
             && let Err(e) = std::fs::create_dir_all(dir)
         {

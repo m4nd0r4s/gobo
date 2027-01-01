@@ -409,7 +409,7 @@ pub(crate) struct Pending {
     pub(crate) id: u64,
     pub(crate) sound: Sound,
     /// When the game asked (the clock of the latency count).
-    pub(crate) asked: std::time::Instant,
+    pub(crate) asked: bevy::platform::time::Instant,
 }
 
 pub(crate) struct MusicRequest {
@@ -796,7 +796,7 @@ impl GoboAudio {
             pitch: sound.pitch,
             music: false,
         });
-        self.queue.push(Pending { id, sound, asked: std::time::Instant::now() });
+        self.queue.push(Pending { id, sound, asked: bevy::platform::time::Instant::now() });
         id
     }
 

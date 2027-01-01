@@ -32,7 +32,20 @@ fn documents(root: &Path) -> Vec<String> {
         }
     }
     let mut out = Vec::new();
-    walk(root, "", &mut out);
+    // a web build: the documents are in the mounted pack, not on a disk
+    if gobo_core::vfs::is_mounted()
+        && let Ok(files) = gobo_core::vfs::list_files(root)
+    {
+        out = files
+            .iter()
+            .filter_map(|p| p.strip_prefix(root).ok())
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .filter(|p| doc::is_ui(p.rsplit('/').next().unwrap_or(p)))
+            .collect();
+    }
+    if out.is_empty() {
+        walk(root, "", &mut out);
+    }
     out.sort();
     out
 }

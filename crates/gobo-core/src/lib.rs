@@ -31,6 +31,7 @@ pub mod sugar;
 pub mod testing;
 pub mod ty;
 pub mod verify;
+pub mod vfs;
 pub mod vm;
 
 pub use gobo_syntax as syntax;

@@ -12,7 +12,7 @@ use bevy_seedling::prelude::*;
 use bevy_seedling::SeedlingCorePlugin;
 use firewheel::dsp::distance_attenuation::DistanceAttenuation;
 use firewheel::nodes::peak_meter::PeakMeterState;
-use std::time::Instant;
+use bevy::platform::time::Instant;
 
 /// The listener's entity.
 #[derive(Component)]
@@ -278,7 +278,11 @@ fn db(v: f32) -> Volume {
 fn jitter() -> f64 {
     use std::sync::atomic::{AtomicU64, Ordering};
     static SEED: AtomicU64 = AtomicU64::new(0x9E37_79B9_7F4A_7C15);
+    // the web has no `SystemTime::now`: the seed still moves every call
+    #[cfg(not(target_arch = "wasm32"))]
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.subsec_nanos() as u64 | 1);
+    #[cfg(target_arch = "wasm32")]
+    let nanos = 1u64;
     let mut x = SEED.load(Ordering::Relaxed) ^ nanos.wrapping_mul(0xD1B5_4A32_D192_ED03);
     x ^= x << 13;
     x ^= x >> 7;

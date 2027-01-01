@@ -91,7 +91,7 @@ fn cached<T: Clone>(
     {
         return r.clone();
     }
-    let text = std::fs::read_to_string(files.root.join(path)).map_err(|e| format!("{path}: {e}"));
+    let text = gobo_core::vfs::read_to_string(&files.root.join(path)).map_err(|e| format!("{path}: {e}"));
     let r = text.and_then(|t| read(&t).map_err(|e| format!("{path}: {e}")));
     c.insert(path.to_string(), (now, r.clone()));
     r

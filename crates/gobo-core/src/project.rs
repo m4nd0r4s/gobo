@@ -125,19 +125,23 @@ pub fn open_absolute(path: &std::path::Path) -> Result<Vec<ProjectSource>, Strin
 /// The `.gobo` files under a script root (or one file), sorted by path, as sources. A single file
 /// is a lone script (module `""`); a directory gives every file its module name.
 pub fn discover(root: &std::path::Path) -> Result<Vec<ProjectSource>, String> {
-    if root.is_file() {
-        let text = std::fs::read_to_string(root)
+    // through `vfs`: a web build reads the scripts from the pack it embeds
+    if crate::vfs::is_file(root) {
+        let text = crate::vfs::read_to_string(root)
             .map_err(|e| format!("cannot read {}: {e}", root.display()))?;
         return Ok(vec![ProjectSource::single(&root.to_string_lossy(), &text)]);
     }
-    let mut paths = Vec::new();
-    walk(root, 0, &mut paths).map_err(|e| format!("cannot read {}: {e}", root.display()))?;
+    let mut paths: Vec<_> = crate::vfs::list_files(root)
+        .map_err(|e| format!("cannot read {}: {e}", root.display()))?
+        .into_iter()
+        .filter(|p| p.extension().is_some_and(|x| x == "gobo"))
+        .collect();
     paths.sort();
     let mut out = Vec::new();
     for p in paths {
         let module = module_name(root, &p)?;
-        let text =
-            std::fs::read_to_string(&p).map_err(|e| format!("cannot read {}: {e}", p.display()))?;
+        let text = crate::vfs::read_to_string(&p)
+            .map_err(|e| format!("cannot read {}: {e}", p.display()))?;
         out.push(ProjectSource {
             path: p.to_string_lossy().into_owned(),
             module,
@@ -145,32 +149,6 @@ pub fn discover(root: &std::path::Path) -> Result<Vec<ProjectSource>, String> {
         });
     }
     Ok(out)
-}
-
-fn walk(
-    dir: &std::path::Path,
-    depth: u32,
-    out: &mut Vec<std::path::PathBuf>,
-) -> std::io::Result<()> {
-    if depth > 12 {
-        return Ok(());
-    }
-    for e in std::fs::read_dir(dir)? {
-        let p = e?.path();
-        let name = p
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        if name.starts_with('.') || name == "target" || name == "node_modules" {
-            continue;
-        }
-        if p.is_dir() {
-            walk(&p, depth + 1, out)?;
-        } else if p.extension().is_some_and(|x| x == "gobo") {
-            out.push(p);
-        }
-    }
-    Ok(())
 }
 
 /// A name used in a file that is not in scope there but is declared in another file: the checker's

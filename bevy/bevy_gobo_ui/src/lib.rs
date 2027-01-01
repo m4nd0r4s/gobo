@@ -201,7 +201,7 @@ impl GoboUi {
         {
             return r.clone();
         }
-        let r = std::fs::read_to_string(self.root.join(path))
+        let r = gobo_core::vfs::read_to_string(&self.root.join(path))
             .map_err(|e| format!("{path}: {e}"))
             .and_then(|t| StyleSheet::read(&t).map_err(|e| format!("{path}: {e}")))
             .map(Arc::new);

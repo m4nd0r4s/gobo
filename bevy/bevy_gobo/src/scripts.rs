@@ -22,7 +22,8 @@ use crate::{GoboRuntime, GoboWorld, ScriptSet};
 use bevy::prelude::*;
 use gobo_core::project::{self, ProjectSource};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime};
+use bevy::platform::time::Instant;
+use std::time::{Duration, SystemTime};
 
 /// Loads a script root, optionally watches it, optionally writes the host interface.
 pub struct GoboScriptsPlugin {
@@ -79,6 +80,7 @@ struct ScriptsConfig {
 
 impl Plugin for GoboScriptsPlugin {
     fn build(&self, app: &mut App) {
+        crate::mount_embedded_pack();
         app.insert_resource(ScriptsConfig {
             dir: self.dir.clone(),
             interface: self.interface.clone(),

@@ -18,7 +18,8 @@ use gobo_core::ty::Ty;
 use gobo_core::vm::{ScriptError, TaskHost, Wait};
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Instant;
+// `std::time::Instant` panics on the web; Bevy's works everywhere
+use bevy::platform::time::Instant;
 
 /// The component a behaviour type is stored as: a generational handle into the arena.
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
