@@ -553,7 +553,53 @@ use math::Vec3
 #[derive(Component, Reflect, Default)]
 #[reflect(Component, Default)]
 struct Named {
-    label: String,
+    label: Vec<f32>,
+}
+
+#[derive(Component, Reflect, Default, Clone)]
+#[reflect(Component, Default)]
+struct Flip {
+    sheet: String,
+    clip: String,
+    frame: u32,
+}
+
+#[test]
+fn string_fields_of_reflected_components_cross_as_str() {
+    let mut app = app();
+    app.register_gobo_reflected::<Flip>();
+    load(
+        &mut app,
+        r#"use str
+use ecs::{query, @system, Flip}
+@system fn swap(dt: float) {
+    for f in query<mut Flip>() {
+        if str::get(f.clip) == "idle" {
+            f.clip = str::of("walk")
+            f.frame = 7
+        }
+        if f.sheet.id == str::of("").id { f.sheet = str::of("hero.png") }
+    }
+}
+"#,
+    );
+    let e = app
+        .world_mut()
+        .spawn(Flip {
+            sheet: String::new(),
+            clip: "idle".into(),
+            frame: 0,
+        })
+        .id();
+    frames(&mut app, 2);
+    let f = app.world().get::<Flip>(e).unwrap();
+    assert_eq!((f.clip.as_str(), f.sheet.as_str(), f.frame), ("walk", "hero.png", 7));
+    let g = goboi_from_registry(app.world());
+    assert!(
+        g.text.contains("    clip: Str,"),
+        "{}",
+        g.text
+    );
 }
 
 #[test]
@@ -567,7 +613,7 @@ fn the_goboi_generator_says_why_a_type_was_left_out() {
         .find(|(p, _)| p.contains("Named"))
         .expect("listed");
     assert!(
-        skipped.1.contains("label") && skipped.1.contains("String"),
+        skipped.1.contains("label") && skipped.1.contains("Vec"),
         "{skipped:?}"
     );
 }

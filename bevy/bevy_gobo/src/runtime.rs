@@ -820,6 +820,7 @@ impl GoboRuntime {
                 s.push_str(&self.codecs[i].goboi());
             }
         }
+        s.push_str(crate::text::GOBOI);
         s.push_str(crate::audio::interface());
         s.push_str(&self.extra_interface);
         for part in self.interface_parts.values() {
@@ -866,6 +867,7 @@ impl GoboRuntime {
             .module(crate::audio::AudioApi::module())
             .module(crate::camera::CameraApi::module())
             .module(crate::save::SaveApi::module())
+            .module(crate::text::StrApi::module())
             .module(crate::host::AppApi::module());
         for (name, fns) in &self.extra_modules {
             e = e.module(gobo::Module::new(name, fns.clone()));

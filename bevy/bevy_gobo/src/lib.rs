@@ -26,6 +26,7 @@ mod runtime;
 mod save;
 mod scripts;
 mod state;
+pub mod text;
 pub mod testing;
 
 pub use audio::{

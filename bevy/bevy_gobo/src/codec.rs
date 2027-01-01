@@ -7,7 +7,7 @@
 //!   a few nanoseconds, no reflection (the fast path);
 //! * [`ScriptCodec`]: a `component` declared in Gobo: a dynamic Bevy component whose bytes *are*
 //!   the slots, so reading and writing are a copy;
-//! * [`ReflectCodec`]: any reflected component of plain numbers and math types, through
+//! * [`ReflectCodec`]: any reflected component of plain numbers, math types and `String`s (as `Str`), through
 //!   `bevy_reflect` with the field indices resolved once: no derive and no Rust change, slower.
 //!
 //! `Transform` has a hand-written codec (it is Bevy's, so the derive cannot be put on it).
@@ -269,6 +269,8 @@ enum FieldKind {
     Vec2,
     Quat,
     Entity,
+    /// A `String`: one slot, the id of the text in [`crate::text`]'s table (`Str` in Gobo).
+    Str,
 }
 
 impl FieldKind {
@@ -297,6 +299,8 @@ impl FieldKind {
             FieldKind::Quat
         } else if t == TypeId::of::<Entity>() {
             FieldKind::Entity
+        } else if t == TypeId::of::<String>() {
+            FieldKind::Str
         } else {
             return None;
         })
@@ -314,6 +318,7 @@ impl FieldKind {
             FieldKind::Vec2 => "Vec2",
             FieldKind::Quat => "Quat",
             FieldKind::Entity => "Entity",
+            FieldKind::Str => "Str",
         }
     }
     fn slots(self) -> usize {
@@ -494,6 +499,11 @@ fn read_field(kind: FieldKind, v: &dyn PartialReflect, out: &mut [u64]) {
                 .unwrap_or(Entity::PLACEHOLDER)
                 .to_bits()
         }
+        FieldKind::Str => {
+            out[0] = v
+                .try_downcast_ref::<String>()
+                .map_or(0, |s| crate::text::intern(s))
+        }
     }
 }
 
@@ -524,6 +534,15 @@ fn write_field(kind: FieldKind, v: &mut dyn PartialReflect, w: &[u64]) {
         ),
         FieldKind::Quat => set!(Quat, Quat::from_array(gobo::codec::read_quat(w))),
         FieldKind::Entity => set!(Entity, Entity::from_bits(w[0])),
+        FieldKind::Str => {
+            if let Some(x) = v.try_downcast_mut::<String>() {
+                let id = w[0];
+                // unchanged: no allocation, no table lookup
+                if crate::text::intern(x) != id {
+                    *x = crate::text::resolve(id);
+                }
+            }
+        }
     }
 }
 
