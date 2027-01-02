@@ -10,7 +10,7 @@ publish.workspace = true
 # crate the Studio reads and writes scenes and UI documents with (`prism_scene::ui`).
 [dependencies]
 bevy = { workspace = true, features = ["bevy_log", "bevy_window", "bevy_asset", "bevy_ui", "bevy_text", "bevy_camera", "bevy_render"] }
-bevy_gobo = { workspace = true }
+bevy_gobo = { workspace = true, features = ["audio"] }
 bevy_gobo_scene = { path = "../bevy_gobo_scene" }
 gobo = { workspace = true }
 gobo-core = { workspace = true }

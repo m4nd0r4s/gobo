@@ -19,7 +19,8 @@ gobo-core = { path = "../crates/gobo-core" }
 gobo-host = { path = "../crates/gobo-host" }
 gobo-dap = { path = "../crates/gobo-dap" }
 gobo-lsp = { path = "../crates/gobo-lsp" }
-bevy_gobo = { path = "bevy_gobo" }
+# `audio` (the sound engine, and with it alsa on Linux) is the dependants' choice: a headless game server leaves it off
+bevy_gobo = { path = "bevy_gobo", default-features = false }
 # the scene and prefab format and loader the Studio writes (prism-studio is a sibling checkout)
 prism_scene = { path = "../../prism-studio/crates/prism_scene" }
 

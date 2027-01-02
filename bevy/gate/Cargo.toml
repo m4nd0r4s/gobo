@@ -8,7 +8,7 @@ publish.workspace = true
 
 [dependencies]
 bevy = { workspace = true }
-bevy_gobo = { workspace = true }
+bevy_gobo = { workspace = true, features = ["audio"] }
 gobo = { workspace = true }
 gobo-core = { workspace = true }
 mlua = { version = "0.12", features = ["luau-jit", "vendored"] }
