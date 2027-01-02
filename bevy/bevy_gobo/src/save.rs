@@ -137,6 +137,20 @@ impl GoboSave {
         &self.profile
     }
 
+    /// The progress of the profile in use: every key that is not a preference. For a host that keeps the progress somewhere else (a server) and compares it with what it last sent.
+    pub fn progress(&self) -> &BTreeMap<String, SaveValue> {
+        static EMPTY: BTreeMap<String, SaveValue> = BTreeMap::new();
+        self.file.profiles.get(&self.profile).unwrap_or(&EMPTY)
+    }
+
+    /// Makes the progress of the profile in use exactly `keys` (what was there and is not in `keys` is forgotten; preferences stay).
+    pub fn replace_progress(&mut self, keys: BTreeMap<String, SaveValue>) {
+        if self.progress() != &keys {
+            self.file.profiles.insert(self.profile.clone(), keys);
+            self.dirty = true;
+        }
+    }
+
     /// Every profile that has progress, and the current one even if it has none yet.
     pub fn profiles(&self) -> Vec<String> {
         let mut v: Vec<String> = self.file.profiles.keys().cloned().collect();
