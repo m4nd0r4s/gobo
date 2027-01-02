@@ -85,6 +85,10 @@ columns overflow radius background color border_color font_size font text_align 
 glyph the first font lacks (`Ã`, `ç`, `é`, `·` in a pixel font) is drawn from the next font that has it, instead of a box.
 (The readable font, Shift over a panel, replaces the whole chain while it is shown.)
 
+Text that names no font is drawn in Bevy's own, which has **only the letters of English**: `ç`, `ã` and `é` are boxes. A token called
+`font` in the game's style sheet takes its place everywhere, also in what a package or Rust code writes:
+`tokens: { "font": "fonts/FiraSans-Regular.ttf" }` (of a chain, the last one).
+
 ## Controllers and typed ids
 
 * **The controller** is the behaviour whose stable name (`hud::Hud`) is an entry of the root, like any behaviour of a scene.

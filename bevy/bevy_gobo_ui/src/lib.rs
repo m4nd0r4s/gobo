@@ -62,6 +62,7 @@ mod api;
 mod shaders;
 pub use shaders::ShaderWork;
 mod focus;
+mod font;
 mod iface;
 mod readable;
 mod spawn;
@@ -314,6 +315,7 @@ impl Plugin for GoboUiPlugin {
         app.insert_resource(ui);
         app.add_plugins(shaders::plugin);
         app.add_plugins(readable::plugin);
+        app.add_systems(Startup, font::of_the_game);
         if let Some(p) = &self.readable_font {
             app.insert_resource(readable::ReadableFontFile(self.root.join(p)));
         }

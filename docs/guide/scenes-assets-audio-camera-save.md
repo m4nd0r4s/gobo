@@ -126,7 +126,7 @@ let any = save::has_profile("slot-2")             // has that profile progress s
 
 Typed values (`int float bool string`) with a default on the way out, keys are free text, and everything not under `prefs.`
 belongs to the current **profile**. The file is RON (`save.ron`) under the platform's data dir (macOS
-`~/Library/Application Support/<app>`, Windows `%APPDATA%`, else `$XDG_DATA_HOME` or `~/.local/share`); `GOBO_SAVE_PATH`
+`~/Library/Application Support/<app>`, Windows `%APPDATA%`, else `$XDG_DATA_HOME` or `~/.local/share`); On a phone it is in the app's own folder, on the web in the browser's `localStorage`. `GOBO_SAVE_PATH`
 overrides it (tests), `GoboSavePlugin::new(app).at(path)` too, and `.in_memory()` keeps it off the disk. Writes are coalesced
 (half a second) and made on exit; they go through a temporary file and a rename; a file that does not parse is moved to
 `save.ron.bad` and the game starts empty. `save::flush()` writes now.

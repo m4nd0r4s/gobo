@@ -24,6 +24,8 @@ gobo-dap = { path = "../../crates/gobo-dap" }
 # A web build (`prism export --target web`): the random numbers come from the browser.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 getrandom = { version = "0.4", features = ["wasm_js"] }
+# The save of a game in a browser (`localStorage`).
+web-sys = { version = "0.3", features = ["Window", "Storage"] }
 # WebGPU, not WebGL 2: Prism's materials and kernels need compute shaders and storage buffers.
 bevy = { version = "0.20.1", default-features = false, features = ["webgpu"] }
 

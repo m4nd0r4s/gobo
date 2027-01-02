@@ -228,6 +228,24 @@ fn quantize(min: f32, max: f32, step: f32, t: f32) -> f32 {
     }
 }
 
+/// Where fingers left the screen in this frame, in its pixels. Bevy knows no pointer any more when the finger is gone, and says
+/// that the button it was on is not under one.
+fn lifted(world: &mut World) -> Vec<Vec2> {
+    let Some(touches) = world.get_resource::<bevy::input::touch::Touches>() else {
+        return Vec::new();
+    };
+    let at: Vec<Vec2> = touches.iter_just_released().map(|t| t.position()).collect();
+    if at.is_empty() {
+        return at;
+    }
+    let scale = world
+        .query_filtered::<&Window, With<bevy::window::PrimaryWindow>>()
+        .iter(world)
+        .next()
+        .map_or(1.0, |w| w.scale_factor());
+    at.into_iter().map(|p| p * scale).collect()
+}
+
 /// Presses, releases, dragging, and the changes typing made: methods and events go to the controller.
 pub fn interact(world: &mut World) {
     for node in std::mem::take(&mut world.resource_mut::<GoboUi>().pending_clicks) {
@@ -241,6 +259,7 @@ pub fn interact(world: &mut World) {
         kind: UiKind,
         x: Option<f32>,
     }
+    let lifted = lifted(world);
     let rows: Vec<Row> = world
         .query_filtered::<(
             Entity,
@@ -248,13 +267,15 @@ pub fn interact(world: &mut World) {
             &UiWidget,
             Option<&RelativeCursorPosition>,
             Has<UiPress>,
+            Option<(&bevy::ui::ComputedNode, &bevy::ui::UiGlobalTransform)>,
         ), Without<UiDisabled>>()
         .iter(world)
-        .map(|(e, i, w, rel, was)| Row {
+        .map(|(e, i, w, rel, was, area)| Row {
             e,
             pressed: *i == Interaction::Pressed,
             was,
-            over: *i != Interaction::None,
+            over: *i != Interaction::None
+                || area.is_some_and(|(n, t)| lifted.iter().any(|at| n.contains_point(*t, *at))),
             kind: w.kind,
             x: rel.and_then(|r| r.normalized).map(|n| n.x + 0.5),
         })

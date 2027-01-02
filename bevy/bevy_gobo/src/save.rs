@@ -14,7 +14,7 @@
 //!
 //! **Where.** `GoboSavePlugin::new("volley")` keeps `save.ron` under the platform's data
 //! directory: `~/Library/Application Support/volley/` on macOS, `%APPDATA%\volley\` on Windows,
-//! `$XDG_DATA_HOME/volley/` (or `~/.local/share/volley/`) elsewhere, the app's own folder on a phone. `GOBO_SAVE_PATH=<file>`
+//! `$XDG_DATA_HOME/volley/` (or `~/.local/share/volley/`) elsewhere, the app's own folder on a phone, the browser's `localStorage` on the web. `GOBO_SAVE_PATH=<file>`
 //! overrides the place for a run (a test, a check), [`GoboSavePlugin::at`] for a plugin, and
 //! [`GoboSavePlugin::in_memory`] saves nothing. A file that does not parse is moved to `save.ron.bad`
 //! and the game starts empty.
@@ -99,7 +99,7 @@ impl GoboSave {
         let Some(path) = self.path.clone() else {
             return;
         };
-        let text = match gobo_core::vfs::read_to_string(&path) {
+        let text = match place::read(&path) {
             Ok(t) => t,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
             Err(e) => {
@@ -122,7 +122,7 @@ impl GoboSave {
                     path.display(),
                     bad.display()
                 );
-                let _ = std::fs::rename(&path, &bad);
+                place::rename(&path, &bad);
             }
         }
     }
@@ -255,26 +255,73 @@ impl GoboSave {
                 return;
             }
         };
-        // a web build keeps the save in the mounted pack (in memory, for the page's life)
-        if gobo_core::vfs::is_mounted() {
-            if let Err(e) = gobo_core::vfs::write(&path, text.as_bytes()) {
-                warn!("save: cannot write {}: {e}", path.display());
-            }
-            self.writes += 1;
-            return;
-        }
-        if let Some(dir) = path.parent()
-            && let Err(e) = std::fs::create_dir_all(dir)
-        {
-            warn!("save: cannot create {}: {e}", dir.display());
-            return;
-        }
-        let tmp = path.with_extension("ron.tmp");
-        if let Err(e) = std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, &path)) {
+        if let Err(e) = place::write(&path, &text) {
             warn!("save: cannot write {}: {e}", path.display());
             return;
         }
         self.writes += 1;
+    }
+}
+
+/// Where the file is kept: on the disk. Never in the pack an exported game embeds: that one is only memory.
+#[cfg(not(target_arch = "wasm32"))]
+mod place {
+    use std::io;
+    use std::path::Path;
+
+    pub fn read(path: &Path) -> io::Result<String> {
+        std::fs::read_to_string(path)
+    }
+
+    pub fn write(path: &Path, text: &str) -> io::Result<()> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let tmp = path.with_extension("ron.tmp");
+        std::fs::write(&tmp, text)?;
+        std::fs::rename(&tmp, path)
+    }
+
+    pub fn rename(from: &Path, to: &Path) {
+        let _ = std::fs::rename(from, to);
+    }
+}
+
+/// Where the file is kept: in the storage the browser has for the page's address (`localStorage`), under its path.
+#[cfg(target_arch = "wasm32")]
+mod place {
+    use std::io;
+    use std::path::Path;
+
+    fn storage() -> io::Result<web_sys::Storage> {
+        web_sys::window()
+            .and_then(|w| w.local_storage().ok().flatten())
+            .ok_or_else(|| io::Error::other("the browser keeps nothing for this page"))
+    }
+
+    fn key(path: &Path) -> String {
+        path.to_string_lossy().into_owned()
+    }
+
+    pub fn read(path: &Path) -> io::Result<String> {
+        storage()?
+            .get_item(&key(path))
+            .ok()
+            .flatten()
+            .ok_or_else(|| io::ErrorKind::NotFound.into())
+    }
+
+    pub fn write(path: &Path, text: &str) -> io::Result<()> {
+        storage()?
+            .set_item(&key(path), text)
+            .map_err(|_| io::Error::other("the browser's storage for this page is full"))
+    }
+
+    pub fn rename(from: &Path, to: &Path) {
+        if let Ok(text) = read(from) {
+            let _ = write(to, &text);
+            let _ = storage().map(|s| s.remove_item(&key(from)));
+        }
     }
 }
 

@@ -379,6 +379,47 @@ fn a_style_hover_and_pressed_set_the_border_colour() {
 }
 
 #[test]
+fn a_finger_that_goes_up_on_a_button_clicks_it() {
+    use bevy::input::touch::{TouchInput, TouchPhase, Touches, touch_screen_input_system};
+    let d = fixture("finger", HUD_UI);
+    let mut app = app_in(&d);
+    app.init_resource::<Touches>()
+        .add_message::<TouchInput>()
+        .add_systems(PreUpdate, touch_screen_input_system);
+    cmd(&mut app, 1);
+    let play = widget(&app, "play");
+    let mut tap = |x: f32| {
+        // (no layout here: the button is 100 pixels wide and has its middle at 50, 50)
+        app.world_mut().entity_mut(play).insert((
+            bevy::ui::ComputedNode {
+                size: Vec2::splat(100.0),
+                ..bevy::ui::ComputedNode::DEFAULT
+            },
+            bevy::ui::UiGlobalTransform::from_xy(50.0, 50.0),
+        ));
+        // Bevy's own answer when the finger is gone is `None`: there is no pointer any more
+        for (phase, state) in [
+            (TouchPhase::Started, Interaction::Pressed),
+            (TouchPhase::Ended, Interaction::None),
+        ] {
+            app.world_mut().write_message(TouchInput {
+                phase,
+                position: Vec2::new(x, 50.0),
+                window: Entity::PLACEHOLDER,
+                force: None,
+                id: 1,
+            });
+            *app.world_mut().get_mut::<Interaction>(play).unwrap() = state;
+            app.update();
+        }
+        app.update();
+        seen(&app, "clicks")
+    };
+    assert_eq!(tap(40.0), 1);
+    assert_eq!(tap(400.0), 1, "the finger slid off the button");
+}
+
+#[test]
 fn a_click_calls_the_method_and_sends_the_event() {
     let d = fixture("click", HUD_UI);
     let mut app = app_in(&d);
@@ -760,4 +801,28 @@ fn ui_click_clicks_a_button_as_the_mouse_would() {
         1,
         "the script's click reached the behaviour that built the button"
     );
+}
+
+#[test]
+fn the_font_token_of_the_sheet_is_the_font_of_text_that_names_none() {
+    let d = fixture("font", HUD_UI);
+    for (sheet, want) in [
+        (r#"(tokens: {"font": "fonts/a.ttf"})"#, "a"),
+        (r#"(tokens: {"font": ["fonts/a.ttf", "fonts/b.ttf"]})"#, "b"),
+        ("()", "bevy"),
+    ] {
+        write(&d, "assets/ui/theme.style.ron", sheet);
+        write(&d, "assets/fonts/a.ttf", "a");
+        write(&d, "assets/fonts/b.ttf", "b");
+        let mut app = App::new();
+        let mut fonts = Assets::<Font>::default();
+        let _ = fonts.insert(AssetId::default(), Font::from_bytes(b"bevy".to_vec()));
+        app.insert_resource(fonts);
+        app.add_plugins((bevy::time::TimePlugin, GoboPlugin));
+        app.add_plugins(GoboUiPlugin::new(d.join("assets")).style("ui/theme.style.ron"));
+        app.update();
+        let fonts = app.world().resource::<Assets<Font>>();
+        let font = fonts.get(AssetId::default()).unwrap();
+        assert_eq!(font.data.as_ref(), want.as_bytes());
+    }
 }
