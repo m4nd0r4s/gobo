@@ -30,6 +30,7 @@ use crate::verify::{VerifyError, verify};
 use std::sync::Arc;
 
 pub use obj::{ListObj, heap_bytes, live_lists, live_objects, reset_live_objects};
+pub use values::NO_ENTITY;
 pub use task::{PassStats, TaskHost, TaskInfo, TaskPool, TaskRef, Wait};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

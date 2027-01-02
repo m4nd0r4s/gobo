@@ -11,6 +11,9 @@
 use super::obj::*;
 use super::{ErrorKind, ScriptError, Vm};
 use crate::schema::Value;
+
+/// What a function the host does not implement gives for an entity: nobody (the bits of Bevy's `Entity::PLACEHOLDER`: no world makes it alive, and a host reads it without panicking, which all zeros makes it do).
+pub const NO_ENTITY: u64 = 1;
 use crate::ty::{Shape, Ty, Types};
 
 fn bad(m: impl Into<String>) -> ScriptError {
@@ -450,7 +453,11 @@ impl Cx<'_> {
 
     /// The zero value of a type: what a function the host does not implement gives back (`None`: a closure has none).
     fn zero(&self, t: Ty) -> Option<Value> {
-        if !self.tys.is_rc(t) {
+        // an entity that is nobody: the bits of `Entity::PLACEHOLDER`, which no world makes alive and every host reads without panicking (all zeros is not an entity)
+        if t == Ty::Entity {
+            return Some(Value::Int(NO_ENTITY as i64));
+        }
+        if !self.tys.is_rc(t) && !matches!(t, Ty::Struct(_)) {
             let width = self.tys.width(t) as usize;
             return Some(self.decode_flat(t, &vec![0u64; width.max(2)]));
         }
@@ -865,8 +872,13 @@ impl Vm {
                     }
                 }
             } else {
-                for k in 0..cx.tys.width(sig.ret) as usize {
-                    *args.add(k) = 0;
+                let width = cx.tys.width(sig.ret) as usize;
+                let mut words = Vec::with_capacity(width);
+                if cx.flat(&zero, sig.ret, &mut words).is_err() {
+                    words.clear();
+                }
+                for k in 0..width {
+                    *args.add(k) = words.get(k).copied().unwrap_or(0);
                 }
             }
             Ok(())

@@ -87,3 +87,27 @@ fn the_audio_module_is_there_with_no_engine() {
     }
     assert!(app.world().resource::<GoboRuntime>().last_report.as_ref().is_some_and(|r| r.rejected.is_none()));
 }
+
+/// A stubbed function that gives an entity gives nobody: bits every host reads without panicking (`Entity::from_bits(0)` panics), and no world has alive.
+#[test]
+fn a_stubbed_entity_is_nobody_and_can_be_read() {
+    assert_eq!(gobo_core::vm::NO_ENTITY, Entity::PLACEHOLDER.to_bits());
+    let d = dir("entity");
+    std::fs::write(d.join("host.goboi"), "module screen\nfn root() -> Entity\n").unwrap();
+    std::fs::write(
+        d.join("main.gobo"),
+        "use ecs::{@resource, @system, res, Entity}\nuse screen\n@resource struct Seen { alive: bool = true, frames: int = 0 }\n@system(Update)\nfn run() {\n    var s = res<mut Seen>()\n    s.frames += 1\n    s.alive = screen::root().is_alive()\n}\n",
+    )
+    .unwrap();
+    let mut app = App::new();
+    app.add_plugins(MinimalPlugins);
+    app.add_plugins((GoboPlugin, GoboScriptsPlugin::new(&d).stub_rest_from(d.join("host.goboi"))));
+    app.finish();
+    app.cleanup();
+    for _ in 0..3 {
+        app.update();
+    }
+    let seen = app.world().resource::<GoboRuntime>().resource_value("main::Seen").expect("the resource is there");
+    assert_eq!(seen.field("frames"), Some(&Value::Int(3)));
+    assert_eq!(seen.field("alive"), Some(&Value::Bool(false)), "nobody is alive");
+}
