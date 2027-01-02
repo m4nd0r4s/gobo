@@ -41,6 +41,11 @@ impl HostCtx {
     pub fn caller(&self) -> Option<Entity> {
         self.q().caller
     }
+    /// Who set off the event being handled: the entity whose behaviour triggered it, or the first one of a chain of events.
+    /// None outside a handler, and when a system or a task triggered it.
+    pub fn cause(&self) -> Option<Entity> {
+        self.q().cause
+    }
     #[allow(clippy::mut_from_ref)]
     pub(crate) fn q(&self) -> &mut QState {
         // SAFETY: as above, for the runtime's own state
@@ -86,7 +91,12 @@ pub(crate) struct RemovedRt {
 pub(crate) struct PendingEvent {
     pub ty: usize,
     pub target: Entity,
+    pub cause: Option<Entity>,
     pub words: Vec<u64>,
+    /// Another process sent it.
+    pub received: bool,
+    /// Set off while handling one that another process sent.
+    pub echo: bool,
 }
 pub(crate) struct PendingMessage {
     pub ty: usize,
@@ -189,6 +199,10 @@ pub(crate) struct QState {
     pub states: Vec<Arc<crate::state::StateMap>>,
     /// The behaviour instance whose hook, handler or method is running (none in a system or a task).
     pub caller: Option<Entity>,
+    /// Who set off the event being handled (see [`HostCtx::cause`]).
+    pub cause: Option<Entity>,
+    /// The event being handled came from another process.
+    pub echo: bool,
     pub dt: f64,
     pub elapsed: f64,
     pub last_run: Tick,
@@ -698,7 +712,10 @@ pub(crate) unsafe fn command(ctx: *mut (), args: *const u64, payload: &[u64]) ->
             q.events.push(PendingEvent {
                 ty,
                 target,
+                cause: crate::relay::cause_of(world, q.cause, q.caller),
                 words: payload.to_vec(),
+                received: false,
+                echo: q.echo,
             });
         }
         OP_SET_RES => {

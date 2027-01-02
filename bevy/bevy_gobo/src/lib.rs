@@ -19,9 +19,11 @@ mod camera;
 mod codec;
 mod columns;
 mod debug;
+mod facts;
 mod host;
 mod input;
 mod log;
+mod relay;
 mod runtime;
 mod save;
 mod scripts;
@@ -53,12 +55,14 @@ pub use audio::{
 pub use camera::{CameraRig, main_camera, screen_to_world, world_to_screen};
 pub use codec::*;
 pub use debug::{GoboDebugPlugin, GoboDebugServer};
+pub use facts::Fact;
 pub use host::HostCtx;
 pub use input::{
     ActionDef, ActionKind, ActionState, Binding, GoboInput, GoboInputPlugin, InputActionSet,
     InputFromText, InputLive, LiveAction,
 };
 pub use log::LogRouter;
+pub use relay::{Away, EventRelay, Outgoing, Proxy, Shared};
 pub use runtime::*;
 // Explicit so it wins over the `State` of bevy_state (a glob of the prelude below).
 pub use runtime::State;
@@ -268,8 +272,7 @@ impl GoboAppExt for App {
         self.add_observer(|ev: On<T>, mut rt: ResMut<GoboRuntime>| {
             let mut words = vec![0u64; T::SLOTS];
             ev.event().to_words(&mut words);
-            rt.ext_events
-                .push((T::NAME.to_string(), ev.event_target(), words));
+            rt.push_event(T::NAME, ev.event_target(), None, words, false);
         });
         self
     }

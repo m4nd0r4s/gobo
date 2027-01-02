@@ -449,6 +449,16 @@ impl std::fmt::Display for ReloadReport {
 /// Writes the words of a message into Bevy's `Messages<M>`; returns the message's id.
 pub(crate) type MsgWriter = Arc<dyn Fn(&mut World, &[u64]) -> usize + Send + Sync>;
 
+/// An event from outside the scripts, waiting for the next stage.
+pub(crate) struct ExtEvent {
+    name: String,
+    target: Entity,
+    cause: Option<Entity>,
+    words: Vec<u64>,
+    /// Another process sent it: it is not relayed again.
+    received: bool,
+}
+
 /// The scripting runtime: one VM for gameplay, the behaviour arenas, the problems. A Bevy
 /// resource; the script stage takes it out of the world while a script runs.
 #[derive(Resource)]
@@ -482,8 +492,8 @@ pub struct GoboRuntime {
     rc: Box<RcStore>,
     graveyard: Vec<Dead>,
     toggles: Vec<(String, u32, bool)>,
-    /// Events Rust code sent to scripts: `(event name, target, words)`.
-    pub(crate) ext_events: Vec<(String, Entity, Vec<u64>)>,
+    /// Events Rust code sent to scripts.
+    pub(crate) ext_events: Vec<ExtEvent>,
     /// Messages Rust wrote that scripts have not seen yet: `(message name, words)`.
     pub(crate) ext_messages: Vec<(String, Vec<u64>)>,
     /// How a script's `send(M { .. })` of a Rust-registered message type reaches Bevy: writes it
@@ -2824,10 +2834,17 @@ impl GoboRuntime {
             };
             let mut events = std::mem::take(&mut ld.q.events);
             let msgs = std::mem::take(&mut ld.q.messages);
-            for (name, target, words) in std::mem::take(&mut self.ext_events) {
+            for ext in std::mem::take(&mut self.ext_events) {
                 let ld = self.loaded.as_ref().unwrap();
-                if let Some(ty) = ld.prog.ecs.events.iter().position(|e| e.name == name) {
-                    events.push(PendingEvent { ty, target, words });
+                if let Some(ty) = ld.prog.ecs.events.iter().position(|e| e.name == ext.name) {
+                    events.push(PendingEvent {
+                        ty,
+                        target: ext.target,
+                        cause: ext.cause,
+                        words: ext.words,
+                        received: ext.received,
+                        echo: false,
+                    });
                 }
             }
             let mut msgs = msgs;
@@ -2856,6 +2873,13 @@ impl GoboRuntime {
             }
             let nb = self.loaded.as_ref().unwrap().btypes.len();
             for ev in &events {
+                let ld = self.loaded.as_mut().unwrap();
+                if crate::relay::leaves(world, &ld.prog, ev) {
+                    continue;
+                }
+                ld.q.cause = ev.cause;
+                ld.q.echo = (ev.received || ev.echo)
+                    && world.get::<crate::relay::Proxy>(ev.target).is_some();
                 for bi in 0..nb {
                     let GoboRuntime {
                         loaded,
@@ -2894,6 +2918,8 @@ impl GoboRuntime {
                     }
                 }
             }
+            let q = &mut self.loaded.as_mut().unwrap().q;
+            (q.cause, q.echo) = (None, false);
             for m in &msgs {
                 for bi in 0..nb {
                     let func = self.loaded.as_ref().unwrap().btypes[bi]
@@ -3088,8 +3114,25 @@ impl GoboRuntime {
             .struct_ty(name)
             .ok_or_else(|| format!("no event named `{name}`"))?;
         let words = ld.prog.encode_flat(ty, v)?;
-        self.ext_events.push((name.to_string(), target, words));
+        self.push_event(name, target, None, words, false);
         Ok(())
+    }
+
+    pub(crate) fn push_event(
+        &mut self,
+        name: &str,
+        target: Entity,
+        cause: Option<Entity>,
+        words: Vec<u64>,
+        received: bool,
+    ) {
+        self.ext_events.push(ExtEvent {
+            name: name.to_string(),
+            target,
+            cause,
+            words,
+            received,
+        });
     }
 
     /// Does the behaviour `name` have a plain method `method` (`fn pause(var self)`, no other
@@ -3364,6 +3407,10 @@ impl GoboRuntime {
             .struct_ty(name)
             .ok_or_else(|| format!("no component named `{name}`"))?;
         Ok((ld.prog.encode_flat(ty, &v)?, codec))
+    }
+
+    pub(crate) fn codec(&self, name: &str) -> Option<&Arc<dyn ComponentCodec>> {
+        self.codec_ix.get(name).map(|&i| &self.codecs[i])
     }
 
     pub(crate) fn component_value(&self, world: &World, e: Entity, name: &str) -> Option<Value> {
