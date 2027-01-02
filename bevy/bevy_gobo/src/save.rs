@@ -32,6 +32,7 @@ use crate::{GoboInput, HostCtx};
 use bevy::app::AppExit;
 use bevy::ecs::world::Mut;
 use bevy::prelude::*;
+use bevy::window::AppLifecycle;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -436,6 +437,7 @@ fn persist(
     audio: Option<Res<GoboAudio>>,
     time: Res<Time<Real>>,
     mut exits: MessageReader<AppExit>,
+    mut life: MessageReader<AppLifecycle>,
 ) {
     if let Some(input) = input
         && input.version() != save.input_seen
@@ -475,7 +477,11 @@ fn persist(
         );
     }
     let now = time.elapsed_secs_f64();
-    let exiting = exits.read().count() > 0;
+    // a phone stops an app that is in the background without a word: the last frame before is the last chance
+    let leaves = life
+        .read()
+        .any(|l| matches!(l, AppLifecycle::WillSuspend | AppLifecycle::Suspended));
+    let exiting = exits.read().count() > 0 || leaves;
     if save.dirty && (exiting || now - save.last_write >= 0.5) {
         save.last_write = now;
         save.flush();
@@ -508,6 +514,7 @@ impl Plugin for GoboSavePlugin {
                 .run_if(resource_exists::<GoboAudio>)
                 .run_if(|a: Res<GoboAudio>| a.defaults.is_some()),
         );
+        app.add_message::<AppLifecycle>();
         app.add_systems(Update, persist.after(crate::ScriptSet::Update));
     }
 }

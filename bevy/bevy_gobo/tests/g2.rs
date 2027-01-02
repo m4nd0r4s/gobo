@@ -441,6 +441,29 @@ fn a_file_that_does_not_parse_is_kept_aside_and_the_game_starts_empty() {
 }
 
 #[test]
+fn an_app_that_goes_to_the_background_writes_what_it_still_has() {
+    let dir = tmp("background");
+    let mut app = app_with(Some(GoboSavePlugin::new("g2test").at(dir.join("save.ron"))));
+    app.update();
+    let n = bevy_gobo::SaveValue::Int;
+    app.world_mut().resource_mut::<GoboSave>().set("n", n(1));
+    app.update();
+    let before = app.world().resource::<GoboSave>().writes;
+    app.world_mut().resource_mut::<GoboSave>().set("n", n(2));
+    app.update();
+    assert_eq!(
+        app.world().resource::<GoboSave>().writes,
+        before,
+        "too soon after the last write"
+    );
+    app.world_mut()
+        .write_message(bevy::window::AppLifecycle::WillSuspend);
+    app.update();
+    assert_eq!(app.world().resource::<GoboSave>().writes, before + 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn an_in_memory_save_writes_nothing_and_app_env_gives_the_default() {
     let mut app = app_with(Some(GoboSavePlugin::new("g2test").in_memory()));
     app.update();
