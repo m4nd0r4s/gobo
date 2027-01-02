@@ -261,7 +261,7 @@ fn spawn_flat(
     flat: &Scene,
     root: Entity,
 ) -> HashMap<String, Entity> {
-    prism_scene::spawn::spawn_scene(
+    let report = prism_scene::spawn::spawn_scene(
         world,
         flat,
         root,
@@ -269,6 +269,13 @@ fn spawn_flat(
             deactivate_cameras: false,
         },
     );
+    // a field that does not exist leaves the whole component out: say so, or a sun that is not there is a riddle
+    let file = world
+        .get::<SpawnedScene>(root)
+        .map_or_else(|| flat.name.clone(), |s| s.rel.clone());
+    for (id, what) in &report.problems {
+        error!("{file}: `{id}` is without a component: {what}");
+    }
     if let Some(hook) = sc.hook {
         hook(world, flat, root);
     }

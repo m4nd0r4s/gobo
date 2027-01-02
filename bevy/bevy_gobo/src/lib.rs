@@ -28,7 +28,7 @@ mod scripts;
 mod state;
 pub mod text;
 
-/// Mount the pack a web build embeds (`GOBO_PACK` at build time; see `build.rs` and
+/// Mount the pack a web or Android build embeds (`GOBO_PACK` at build time; see `build.rs` and
 /// `gobo_core::vfs`), once. Empty on a desktop build: the files come from the disk.
 pub fn mount_embedded_pack() {
     static ONCE: std::sync::Once = std::sync::Once::new();

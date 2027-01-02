@@ -14,7 +14,7 @@
 //!
 //! **Where.** `GoboSavePlugin::new("volley")` keeps `save.ron` under the platform's data
 //! directory: `~/Library/Application Support/volley/` on macOS, `%APPDATA%\volley\` on Windows,
-//! `$XDG_DATA_HOME/volley/` (or `~/.local/share/volley/`) elsewhere. `GOBO_SAVE_PATH=<file>`
+//! `$XDG_DATA_HOME/volley/` (or `~/.local/share/volley/`) elsewhere, the app's own folder on a phone. `GOBO_SAVE_PATH=<file>`
 //! overrides the place for a run (a test, a check), [`GoboSavePlugin::at`] for a plugin, and
 //! [`GoboSavePlugin::in_memory`] saves nothing. A file that does not parse is moved to `save.ron.bad`
 //! and the game starts empty.
@@ -279,8 +279,16 @@ impl GoboSave {
 
 /// The platform's data directory for an app (`save.ron` goes inside).
 pub fn data_dir(app: &str) -> PathBuf {
+    // the folder Android gives the app, which goes when the app is removed
+    #[cfg(target_os = "android")]
+    if let Some(dir) = bevy::android::ANDROID_APP
+        .get()
+        .and_then(|a| a.internal_data_path())
+    {
+        return dir.join(app);
+    }
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    if cfg!(target_os = "macos") {
+    if cfg!(any(target_os = "macos", target_os = "ios")) {
         home.unwrap_or_default()
             .join("Library/Application Support")
             .join(app)
