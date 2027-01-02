@@ -176,6 +176,30 @@ fn entity_words(prog: &Program, ty: Ty, words: &[u64], at: usize, out: &mut Vec<
 }
 
 impl GoboRuntime {
+    /// The names of every event the scripts have, in a fixed order: two processes with the same scripts agree on the numbers.
+    pub fn event_names(&self) -> Vec<String> {
+        let Some(prog) = self.program() else {
+            return Vec::new();
+        };
+        let mut names: Vec<String> = prog.ecs.events.iter().map(|e| e.name.clone()).collect();
+        names.sort();
+        names
+    }
+    /// Which words of an event `name` are entities, when they are as many as the event has.
+    pub fn event_entities(&self, name: &str, words: &[u64]) -> Option<Vec<usize>> {
+        let prog = self.program()?;
+        let ty = prog.struct_ty(name)?;
+        let types = Types {
+            structs: &prog.structs,
+            tab: &prog.tab,
+        };
+        if types.width(ty) as usize != words.len() {
+            return None;
+        }
+        let mut out = Vec::new();
+        entity_words(prog, ty, words, 0, &mut out);
+        Some(out)
+    }
     /// Put in an event another process sent: it reaches the local handlers at the next script stage, even on a [`Proxy`].
     /// `words` come from outside, so they are checked against the event's type; `entities` are already this process's.
     pub fn receive_event(

@@ -8,7 +8,7 @@ use gobo_core::ty::Ty;
 /// Where one number of a flat component is, and how it is kept.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fact {
-    /// An `int`, a `bool` or an enum without payloads (the number of its variant).
+    /// An `int`, a `bool`, an entity (read and write its word as it is: the bits do not fit a number) or an enum without payloads (the number of its variant).
     Whole(usize),
     Float(usize),
     /// A coordinate of a `Vec3` (0 x, 1 y, 2 z).
@@ -56,7 +56,7 @@ impl GoboRuntime {
             .find(|f| f.name == field)?;
         let at = info.offset as usize;
         match (info.ty, axis) {
-            (Ty::Int | Ty::Bool, None) => Some(Fact::Whole(at)),
+            (Ty::Int | Ty::Bool | Ty::Entity, None) => Some(Fact::Whole(at)),
             (Ty::Enum(e), None) if !prog.tab.enums[e as usize].payload => Some(Fact::Whole(at)),
             (Ty::Float, None) => Some(Fact::Float(at)),
             (Ty::Vec3, Some(axis)) => Some(Fact::Axis(at, axis as u8)),
@@ -87,5 +87,13 @@ impl GoboRuntime {
         }
         codec.insert(&mut body, words);
         true
+    }
+    /// Takes the script component `name` off `e`.
+    pub fn remove_component(&self, world: &mut World, e: Entity, name: &str) {
+        if let Some(codec) = self.codec(name)
+            && let Ok(mut body) = world.get_entity_mut(e)
+        {
+            body.remove_by_id(codec.component_id());
+        }
     }
 }
