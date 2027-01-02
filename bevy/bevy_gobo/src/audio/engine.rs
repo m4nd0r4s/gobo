@@ -5,6 +5,7 @@ use super::*;
 use bevy::camera::Camera;
 use bevy::platform::time::Instant;
 use bevy::transform::TransformSystems;
+use super::bank_text;
 use bevy_seedling::SeedlingCorePlugin;
 use bevy_seedling::context::graph::SeedlingStartupSystems;
 use bevy_seedling::node::AudioState;
@@ -582,15 +583,6 @@ fn here(sound: &Sound, listener_at: Vec3) -> Sound {
         placed.place = Place::At(listener_at);
     }
     placed
-}
-
-/// The extra fields of a log line: the bank and which variation of it.
-fn bank_text(sound: &Sound) -> String {
-    match &sound.bank {
-        Some(b) if sound.detail.is_empty() => format!(" bank={b}"),
-        Some(b) => format!(" bank={b} var={}", sound.detail),
-        None => String::new(),
-    }
 }
 
 /// Spawn what scripts queued, keeping within 48 voices (the least important and oldest goes).
@@ -1353,27 +1345,6 @@ fn update_listener(
         audio.listener_rot = r;
     }
     *g = GlobalTransform::from(*t);
-}
-
-/// With no engine the books are all there is: the queues are emptied and what was stopped is gone.
-pub(crate) fn books_only(mut audio: ResMut<GoboAudio>, time: Option<Res<Time<Real>>>) {
-    let now = time.map_or(0.0, |t| t.elapsed_secs());
-    for p in std::mem::take(&mut audio.queue) {
-        audio.log.line(format!(
-            "{now:.3} play id={} path={} ch={} vol={:.2} pitch={:.2}{} (no engine)",
-            p.id,
-            p.sound.path,
-            p.sound.channel.name(),
-            p.sound.volume,
-            p.sound.pitch,
-            bank_text(&p.sound)
-        ));
-    }
-    audio.music = None;
-    audio.stop_music = None;
-    audio.preload.clear();
-    audio.loop_moves.clear();
-    audio.loops.retain(|_, l| l.target > 0.0);
 }
 
 /// Frames of one block of the audio device.

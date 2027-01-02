@@ -30,6 +30,7 @@ pub struct GoboScriptsPlugin {
     dir: PathBuf,
     watch: Option<Duration>,
     interface: Option<PathBuf>,
+    stub_from: Option<PathBuf>,
 }
 
 impl GoboScriptsPlugin {
@@ -40,6 +41,7 @@ impl GoboScriptsPlugin {
             dir: dir.into(),
             watch: None,
             interface: None,
+            stub_from: None,
         }
     }
 
@@ -51,6 +53,14 @@ impl GoboScriptsPlugin {
 
     pub fn watch_every(mut self, every: Duration) -> GoboScriptsPlugin {
         self.watch = Some(every);
+        self
+    }
+
+    /// A build that has only part of the game's host (a server with no window, sound or screen): the scripts are the game's, and `interface` is the `.goboi` the full build
+    /// wrote. What this build has not got is stubbed, a function doing nothing and giving zero (`GoboRuntime::stub_rest`). A missing file is an error in the log and
+    /// the scripts will not compile.
+    pub fn stub_rest_from(mut self, interface: impl Into<PathBuf>) -> GoboScriptsPlugin {
+        self.stub_from = Some(interface.into());
         self
     }
 
@@ -76,6 +86,7 @@ struct ScriptsWatch {
 struct ScriptsConfig {
     dir: PathBuf,
     interface: Option<PathBuf>,
+    stub_from: Option<PathBuf>,
 }
 
 impl Plugin for GoboScriptsPlugin {
@@ -84,6 +95,7 @@ impl Plugin for GoboScriptsPlugin {
         app.insert_resource(ScriptsConfig {
             dir: self.dir.clone(),
             interface: self.interface.clone(),
+            stub_from: self.stub_from.clone(),
         });
         // before every `Startup` system, so a system that spawns behaviours finds them loaded
         app.add_systems(PreStartup, load_scripts);
@@ -101,10 +113,16 @@ impl Plugin for GoboScriptsPlugin {
 }
 
 fn load_scripts(world: &mut World) {
-    let (dir, interface) = {
+    let (dir, interface, stub_from) = {
         let c = world.resource::<ScriptsConfig>();
-        (c.dir.clone(), c.interface.clone())
+        (c.dir.clone(), c.interface.clone(), c.stub_from.clone())
     };
+    if let Some(path) = stub_from {
+        match std::fs::read_to_string(&path) {
+            Ok(text) => world.resource_mut::<GoboRuntime>().stub_rest(text),
+            Err(e) => error!("cannot read the host interface {}: {e}", path.display()),
+        }
+    }
     // the interface first: the editor has it even when the scripts do not compile yet
     if let Some(path) = interface {
         match world.gobo_write_interface(&path) {
@@ -116,7 +134,14 @@ fn load_scripts(world: &mut World) {
     let report = world.gobo_load_dir(&dir);
     match report.rejected {
         Some(why) => error!("the scripts under {} do not compile:\n{why}", dir.display()),
-        None => info!("loaded the scripts under {}: {report}", dir.display()),
+        None => {
+            info!("loaded the scripts under {}: {report}", dir.display());
+            let stubbed = world.resource::<GoboRuntime>().stubbed();
+            if !stubbed.is_empty() {
+                let (modules, fns) = (stubbed.len(), stubbed.iter().map(|(_, n)| n).sum::<usize>());
+                info!("stubbed host functions (no window, sound or screen here): {fns} in {modules} modules");
+            }
+        }
     }
 }
 

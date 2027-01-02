@@ -46,9 +46,16 @@
 //!
 //! The buses' volumes and mutes are saved by the `save` module as the preferences `prefs.audio.*`.
 #![allow(non_snake_case)]
+// without the engine the fields and methods only it reads are unused
+#![cfg_attr(not(feature = "audio"), allow(dead_code))]
+#[cfg(feature = "audio")]
 mod engine;
 mod mix;
+#[cfg(feature = "audio")]
 mod offline;
+#[cfg(not(feature = "audio"))]
+mod silent;
+#[cfg(feature = "audio")]
 mod stream;
 
 use crate::HostCtx;
@@ -57,10 +64,19 @@ use gobo_core::schema::Value;
 use std::collections::HashMap;
 use std::io::Write as _;
 
+#[cfg(feature = "audio")]
 pub use bevy_seedling::prelude::AudioSample;
+#[cfg(feature = "audio")]
 pub use engine::{GoboListener, GoboVoice};
 pub use mix::{Channel, EchoSettings, Group, MixState, OPEN_HZ, SILENT_DB, default_states};
+#[cfg(feature = "audio")]
 pub use offline::{BLOCK, OFFLINE_RATE, OfflineAudio, level_db, write_wav};
+#[cfg(not(feature = "audio"))]
+pub use silent::{
+    AudioSample, BLOCK, GoboListener, GoboVoice, OFFLINE_RATE, OfflineAudio, STEM_EXTENSION,
+    StreamedOgg, level_db, write_wav,
+};
+#[cfg(feature = "audio")]
 pub use stream::{STEM_EXTENSION, StreamedOgg};
 
 /// What a game's audio is played with (`GOBO_AUDIO` names it when the game does not).
@@ -1215,11 +1231,42 @@ pub(crate) fn build(app: &mut App) {
         .copied()
         .unwrap_or_else(AudioBackend::from_env);
     app.insert_resource(backend);
+    #[cfg(feature = "audio")]
     if backend != AudioBackend::Off && app.is_plugin_added::<bevy::asset::AssetPlugin>() {
         engine::build(app, backend);
-    } else {
-        app.add_systems(Update, engine::books_only.after(crate::ScriptSet::Update));
+        return;
     }
+    app.add_systems(Update, books_only.after(crate::ScriptSet::Update));
+}
+
+/// The extra fields of a log line: the bank and which variation of it.
+pub(crate) fn bank_text(sound: &Sound) -> String {
+    match &sound.bank {
+        Some(b) if sound.detail.is_empty() => format!(" bank={b}"),
+        Some(b) => format!(" bank={b} var={}", sound.detail),
+        None => String::new(),
+    }
+}
+
+/// With no engine the books are all there is: the queues are emptied and what was stopped is gone.
+pub(crate) fn books_only(mut audio: ResMut<GoboAudio>, time: Option<Res<Time<Real>>>) {
+    let now = time.map_or(0.0, |t| t.elapsed_secs());
+    for p in std::mem::take(&mut audio.queue) {
+        audio.log.line(format!(
+            "{now:.3} play id={} path={} ch={} vol={:.2} pitch={:.2}{} (no engine)",
+            p.id,
+            p.sound.path,
+            p.sound.channel.name(),
+            p.sound.volume,
+            p.sound.pitch,
+            bank_text(&p.sound)
+        ));
+    }
+    audio.music = None;
+    audio.stop_music = None;
+    audio.preload.clear();
+    audio.loop_moves.clear();
+    audio.loops.retain(|_, l| l.target > 0.0);
 }
 
 /// What scripts compile against besides the functions: the `Bus` enum.

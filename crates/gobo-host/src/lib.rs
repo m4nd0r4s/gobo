@@ -16,6 +16,8 @@ use gobo_syntax::Diagnostic;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
+pub mod stubs;
+
 pub use gobo_core;
 pub use gobo_core::schema::Value;
 pub use gobo_core::vm::{Dispatch, Limits, ScriptError, Trap};
@@ -590,6 +592,63 @@ impl<C> Engine<C> {
     pub fn ecs_values(mut self, f: gobo_core::vm::ValuesHostFn) -> Engine<C> {
         self.rc_values = Some(f);
         self
+    }
+    /// Bind everything a host interface declares that this engine has not got (a function no module here implements, a type no text declares) to nothing: a function
+    /// does nothing and gives the zero value of its result (`HostEntry::Zero`). A build with no window or sound uses it to run scripts written for the whole game.
+    /// Call it after the modules and the interface texts. Returns the engine and what it stubbed.
+    pub fn stub_rest(mut self, full_interface: &str) -> Engine<C> {
+        let stubs = stubs::Stubs::read(full_interface);
+        let mut have = String::new();
+        for t in &self.interface {
+            have.push_str(t);
+            have.push('\n');
+        }
+        let (types, _) = stubs::declared(&have);
+        let mut new_types = String::new();
+        for t in stubs.types.iter().filter(|t| !types.contains(&t.name)) {
+            new_types.push_str(&t.text);
+        }
+        if !new_types.is_empty() {
+            self.interface.push(new_types);
+        }
+        for f in stubs.fns {
+            if self
+                .fns
+                .iter()
+                .any(|(m, g)| *m == f.module && g.name == f.name)
+            {
+                continue;
+            }
+            let module: &'static str = match self.fns.iter().find(|(m, _)| *m == f.module) {
+                Some((m, _)) => m,
+                None => stubs::intern(&f.module),
+            };
+            let desc = HostFnDesc {
+                name: stubs::intern(&f.name),
+                signature: f.signature,
+                entry: HostEntry::Zero,
+                doc: f.doc,
+            };
+            // next to the others of its module: `goboi()` prints a module once
+            match self.fns.iter().rposition(|(m, _)| *m == module) {
+                Some(i) => self.fns.insert(i + 1, (module, desc)),
+                None => self.fns.push((module, desc)),
+            }
+        }
+        self
+    }
+    /// How many functions of each module are stubs, for a start-up line.
+    pub fn stubbed(&self) -> Vec<(&'static str, usize)> {
+        let mut out: Vec<(&'static str, usize)> = Vec::new();
+        for (m, f) in &self.fns {
+            if matches!(f.entry, HostEntry::Zero) {
+                match out.iter_mut().find(|(n, _)| n == m) {
+                    Some((_, k)) => *k += 1,
+                    None => out.push((m, 1)),
+                }
+            }
+        }
+        out
     }
     pub fn module(mut self, m: Module<C>) -> Engine<C> {
         let name = m.name;

@@ -5098,7 +5098,7 @@ dependencies = [
 
 [[package]]
 name = "prism_doc"
-version = "0.0.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "ron",
  "serde",
@@ -5107,11 +5107,12 @@ dependencies = [
 
 [[package]]
 name = "prism_scene"
-version = "0.0.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "bevy",
  "prism_doc",
  "ron",
+ "serde",
  "thiserror 2.0.21",
 ]
 

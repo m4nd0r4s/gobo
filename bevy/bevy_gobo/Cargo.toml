@@ -6,15 +6,21 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+default = ["audio"]
+# The audio engine (Firewheel through bevy_seedling, and the cpal device behind it). A server or a tool with no sound builds without it: `GoboAudio` is then only books
+# (what was asked to play is written to the log and forgotten) and nothing links the system audio library (alsa on Linux).
+audio = ["dep:bevy_seedling", "dep:firewheel", "dep:symphonia", "dep:audioadapter-buffers"]
+
 [dependencies]
 bevy = { version = "0.20.1", default-features = false, features = ["bevy_log", "bevy_window", "bevy_state", "gamepad", "bevy_camera"] }
 # The audio engine (S1 of the sound sessions): Firewheel through bevy_seedling, with the effects and the loudness analyser.
 # Bevy's own `audio` feature must stay off in the game (two engines would open two devices).
-bevy_seedling = { version = "0.9.0", features = ["effects", "loudness", "hrtf"] }
-firewheel = { version = "0.15", default-features = false }
+bevy_seedling = { version = "0.9.0", features = ["effects", "loudness", "hrtf"], optional = true }
+firewheel = { version = "0.15", default-features = false, optional = true }
 # The streamed music stems (`*.stem.ogg`, audio/stream.rs): the same decoder the sample loader uses, read a little at a time.
-symphonia = { version = "0.6", default-features = false, features = ["ogg", "vorbis"] }
-audioadapter-buffers = { version = "5.2", default-features = false, features = ["std"] }
+symphonia = { version = "0.6", default-features = false, features = ["ogg", "vorbis"], optional = true }
+audioadapter-buffers = { version = "5.2", default-features = false, features = ["std"], optional = true }
 ron = "0.12"
 serde = { version = "1", features = ["derive"] }
 gobo = { path = "../../crates/gobo" }

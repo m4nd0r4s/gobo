@@ -448,6 +448,45 @@ impl Cx<'_> {
         }
     }
 
+    /// The zero value of a type: what a function the host does not implement gives back (`None`: a closure has none).
+    fn zero(&self, t: Ty) -> Option<Value> {
+        if !self.tys.is_rc(t) {
+            let width = self.tys.width(t) as usize;
+            return Some(self.decode_flat(t, &vec![0u64; width.max(2)]));
+        }
+        Some(match t {
+            Ty::Str => Value::Str(String::new()),
+            Ty::List(_) => Value::List(vec![]),
+            Ty::Opt(_) => Value::None,
+            Ty::Map(_) => Value::Map(vec![]),
+            Ty::Set(_) => Value::Set(vec![]),
+            Ty::Struct(sid) => {
+                let info = &self.tys.structs[sid as usize];
+                let fields = info
+                    .fields
+                    .iter()
+                    .map(|f| Some((f.name.clone(), self.zero(f.ty)?)))
+                    .collect::<Option<Vec<_>>>()?;
+                self.shape_struct(sid, fields)
+            }
+            Ty::Enum(en) => {
+                let info = &self.tys.tab.enums[en as usize];
+                let first = info.variants.first()?;
+                let fields = first
+                    .fields
+                    .iter()
+                    .map(|f| Some((f.name.clone(), self.zero(f.ty)?)))
+                    .collect::<Option<Vec<_>>>()?;
+                Value::Enum {
+                    variant: first.name.clone(),
+                    fields,
+                    named: first.named,
+                }
+            }
+            _ => return None,
+        })
+    }
+
     /// A decoded struct as the value the host expects: tuples, curves and gradients get their
     /// own shapes, everything else stays a struct.
     fn shape_struct(&self, sid: u32, fields: Vec<(String, Value)>) -> Value {
@@ -706,6 +745,9 @@ impl Vm {
             if let Some(k) = self.host_rows.get(idx).copied().flatten() {
                 return self.call_host_rows(idx, k, ctx, args, out);
             }
+            if self.host_zero.get(idx).copied().unwrap_or(false) {
+                return self.call_host_zero(idx, args, out);
+            }
             let Some(f) = self.host_values.get(idx).copied().flatten() else {
                 return Err(Trap::BadObject);
             };
@@ -774,6 +816,60 @@ impl Vm {
                     Err(Trap::Host)
                 }
             }
+        }
+    }
+
+    /// Run a function bound with `HostEntry::Zero`: release the rc arguments and give the zero value of the result type.
+    unsafe fn call_host_zero(
+        &mut self,
+        idx: usize,
+        args: *mut u64,
+        out: *mut usize,
+    ) -> Result<(), super::Trap> {
+        use super::Trap;
+        unsafe {
+            let prog = self.prog.clone();
+            let sig = &prog.host[idx];
+            let cx = Cx {
+                tys: Types {
+                    structs: &prog.structs,
+                    tab: &prog.tab,
+                },
+            };
+            let mut rslot = 0usize;
+            for &t in &sig.params {
+                if cx.tys.is_rc(t) {
+                    let p = *out.add(rslot);
+                    *out.add(rslot) = 0;
+                    release(p);
+                    rslot += 1;
+                }
+            }
+            let Some(zero) = cx.zero(sig.ret) else {
+                self.host_error = Some(format!(
+                    "`{}` is not implemented here and its result has no zero value",
+                    sig.name
+                ));
+                return Err(Trap::Host);
+            };
+            if cx.tys.is_rc(sig.ret) {
+                match cx.obj(&zero, sig.ret) {
+                    Ok(p) => {
+                        let old = *out;
+                        *out = p;
+                        release(old);
+                    }
+                    Err(e) => {
+                        self.host_error = Some(format!("bad zero result: {e}"));
+                        return Err(Trap::Host);
+                    }
+                }
+            } else {
+                for k in 0..cx.tys.width(sig.ret) as usize {
+                    *args.add(k) = 0;
+                }
+            }
+            Ok(())
         }
     }
 

@@ -131,6 +131,9 @@ pub enum HostEntry {
     RowsOut(RowsOutFn),
     /// Reads a list of rows (see [`RowsInFn`]).
     RowsIn(RowsInFn),
+    /// A function the host does not implement (a presentation function on a server): it does nothing and gives the zero value of its result type
+    /// (`0`, `0.0`, `false`, `""`, `[]`, `none`, the first variant of an enum, a struct of zeros).
+    Zero,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -206,6 +209,8 @@ pub struct Vm {
     /// The row-mode host functions, by host index (they also have a `host_values` marker so the
     /// call takes the slow path, where this table is read).
     pub(crate) host_rows: Vec<Option<RowsKind>>,
+    /// The functions bound with [`HostEntry::Zero`].
+    pub(crate) host_zero: Vec<bool>,
     /// The message of the last failed host function (read when the trap is reported).
     pub(crate) host_error: Option<String>,
     /// Bytes calls of this VM left alive (leaked reference cycles): charged against the budget.
@@ -397,7 +402,9 @@ impl Vm {
             .iter()
             .map(|e| match e {
                 HostEntry::Values(f) => Some(*f),
-                HostEntry::RowsOut(_) | HostEntry::RowsIn(_) => Some(rows_marker as ValuesHostFn),
+                HostEntry::RowsOut(_) | HostEntry::RowsIn(_) | HostEntry::Zero => {
+                    Some(rows_marker as ValuesHostFn)
+                }
                 HostEntry::Raw(_) => None,
             })
             .collect();
@@ -409,6 +416,7 @@ impl Vm {
                 _ => None,
             })
             .collect();
+        let host_zero: Vec<bool> = entries.iter().map(|e| matches!(e, HostEntry::Zero)).collect();
         fn unbound(_: *mut (), _: *mut u64) -> Result<(), Trap> {
             Err(Trap::Host)
         }
@@ -456,6 +464,7 @@ impl Vm {
             host,
             host_values,
             host_rows,
+            host_zero,
             host_error: None,
             leaked_bytes: 0,
             p_cap: p.len(),

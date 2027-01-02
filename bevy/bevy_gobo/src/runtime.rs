@@ -460,6 +460,8 @@ pub struct GoboRuntime {
     /// Names of the codecs the host registered (their `.goboi` is part of the interface).
     host_codecs: Vec<String>,
     extra_interface: String,
+    /// The host interface of the whole game (its `.goboi`), when this build implements only part of it: what it has not got is stubbed (see `stub_rest`).
+    stub_interface: Option<String>,
     /// Named parts of the interface a host regenerates while the game runs (the widget ids of the UI
     /// documents): see [`GoboRuntime::set_interface_part`].
     interface_parts: std::collections::BTreeMap<String, String>,
@@ -581,6 +583,7 @@ impl GoboRuntime {
             codec_ix: HashMap::new(),
             host_codecs: Vec::new(),
             extra_interface: String::new(),
+            stub_interface: None,
             interface_parts: std::collections::BTreeMap::new(),
             extra_modules: Vec::new(),
             behaviour_cids: HashMap::new(),
@@ -664,6 +667,18 @@ impl GoboRuntime {
     /// scripts loaded afterwards.
     pub fn add_module(&mut self, m: gobo::Module<HostCtx>) {
         self.extra_modules.push((m.name, m.fns));
+    }
+
+    /// For a build with no window, sound or screen: the scripts are the game's, written against the whole host interface (`interface`, the text `write_interface` made in the
+    /// full build). Every type and function of it that this build has not got is stubbed: a function does nothing and gives the zero value of its result. Call it before the
+    /// scripts load. `stubbed` lists what was left out.
+    pub fn stub_rest(&mut self, interface: String) {
+        self.stub_interface = Some(interface);
+    }
+
+    /// `(module, functions)` of the host functions that are stubs (see `stub_rest`).
+    pub fn stubbed(&self) -> Vec<(&'static str, usize)> {
+        self.engine().stubbed()
     }
 
     /// Queue a script version; the next script stage applies it first.
@@ -872,6 +887,9 @@ impl GoboRuntime {
             .module(crate::host::AppApi::module());
         for (name, fns) in &self.extra_modules {
             e = e.module(gobo::Module::new(name, fns.clone()));
+        }
+        if let Some(full) = &self.stub_interface {
+            e = e.stub_rest(full);
         }
         let router = self.log.clone();
         e.ecs_hooks(fetch, commit, command)
