@@ -46,6 +46,10 @@ impl HostCtx {
     pub fn cause(&self) -> Option<Entity> {
         self.q().cause
     }
+    /// Is the event being handled on a [`crate::Proxy`] one that another process sent, or one that followed from it?
+    pub fn received(&self) -> bool {
+        self.q().echo
+    }
     #[allow(clippy::mut_from_ref)]
     pub(crate) fn q(&self) -> &mut QState {
         // SAFETY: as above, for the runtime's own state

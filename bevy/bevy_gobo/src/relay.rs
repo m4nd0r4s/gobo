@@ -62,6 +62,8 @@ pub struct EventRelay {
     /// The proxies here only draw what happens elsewhere: an event their own scripts set off, or one that follows from a
     /// received one, is dropped instead of leaving.
     pub quiet: bool,
+    /// What a quiet proxy may still say: events of a script that runs only here (the real one has no such state).
+    pub own: HashSet<String>,
     outbox: Vec<Outgoing>,
 }
 
@@ -71,12 +73,19 @@ impl EventRelay {
             away,
             copy: copy.iter().map(|name| name.to_string()).collect(),
             quiet: false,
+            own: HashSet::new(),
             outbox: Vec::new(),
         }
     }
     pub fn quiet(self) -> EventRelay {
         EventRelay {
             quiet: true,
+            ..self
+        }
+    }
+    pub fn with_own(self, names: &[&str]) -> EventRelay {
+        EventRelay {
+            own: names.iter().map(|name| name.to_string()).collect(),
             ..self
         }
     }
@@ -110,7 +119,9 @@ pub(crate) fn leaves(world: &mut World, prog: &Program, event: &PendingEvent) ->
     // what a proxy's own scripts set off while they draw it: the real one does the same where it lives
     if away
         && relay.quiet
-        && (event.echo || cause.is_some_and(|by| world.get::<Proxy>(by).is_some()))
+        && (event.echo
+            || !relay.own.contains(name)
+                && cause.is_some_and(|by| world.get::<Proxy>(by).is_some()))
     {
         return true;
     }

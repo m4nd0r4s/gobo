@@ -176,3 +176,27 @@ fn numbers_are_read_and_written_by_name() {
         [1.5, -2.0, 3.25]
     );
 }
+
+#[test]
+fn a_quiet_proxy_says_what_only_it_knows() {
+    let relay = EventRelay::new(Away::All, &[]).quiet().with_own(&["Hurt"]);
+    let (mut app, hero, beast) = app(relay);
+    app.world_mut().entity_mut(beast).insert(Proxy);
+    let sent = |app: &mut App| -> Vec<String> {
+        let out = app.world_mut().resource_mut::<EventRelay>().take();
+        out.into_iter().map(|e| e.name).collect()
+    };
+    let amount = Value::strukt(&[("damage", Value::Float(1.0))]);
+    let mut runtime = app.world_mut().resource_mut::<GoboRuntime>();
+    runtime.send_event("Hurt", beast, &amount).unwrap();
+    app.update();
+    assert_eq!(sent(&mut app), ["Hurt"]);
+    // but not as the echo of what came from the other side
+    let words = vec![hero.to_bits(), 0, 0, 4.0f64.to_bits()];
+    app.world_mut()
+        .resource_mut::<GoboRuntime>()
+        .receive_event("Struck", beast, Some(hero), words)
+        .unwrap();
+    app.update();
+    assert!(sent(&mut app).is_empty());
+}
